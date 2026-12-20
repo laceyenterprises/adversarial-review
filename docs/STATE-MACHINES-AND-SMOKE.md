@@ -1282,6 +1282,10 @@ only while a pending/in-progress remediation job exists, including historical
 with the recorded stop or failure details and decision needed.
 A retained `remediation-job-missing` route is ownerless for accounting; it cannot
 claim an active hammer lane. Closer-owned work with a live closer still holds.
+An explicit remediation stop with `failure.needsOperator: true` on the reviewed
+head reports an operator hold when closure would wait for remediation. Both
+stopped buckets feed the operator-decision outbox, with one receipt per PR, head
+and stop code.
 See [operator decision notices](follow-up-runbook.md#operator-decision-notices-reviewnotice-01).
 
 Registered waiver findings page on the current open reviewed head. Live pack

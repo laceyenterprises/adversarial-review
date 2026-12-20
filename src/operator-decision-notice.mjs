@@ -11,6 +11,9 @@ import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { isActiveFollowUpJobStatus, listFollowUpJobsInDir } from './follow-up-jobs.mjs';
 import { hasOperatorDecisionRequiredAlerted, markOperatorDecisionRequiredAlerted } from './reviewer-cascade.mjs';
 import { holdForOperatorLabels } from './ama/operator-label-gates.mjs';
+import { scanArchivedStoppedFollowUpJobs } from './comment-only-final-round.mjs';
+import { findLatestFollowUpJobForPR } from './follow-up-merge-agent.mjs';
+import { KB_SOURCE_HOLD } from './finding-batch-kb-source.mjs';
 
 export const OPERATOR_DECISION_NOTICE_BACKSTOP_MS = 45 * 60 * 1000;
 
@@ -44,6 +47,17 @@ function remediatorOwns(outcome, headSha) {
     : outcome?.reason === 'remediation-job-missing';
 }
 
+export function remediationOperatorStop(rootDir, identity, reviewRow) {
+  if (!identity.headSha || reviewRow?.reviewer_head_sha !== identity.headSha) return null;
+  const latest = [findLatestFollowUpJobForPR(rootDir, identity),
+    ...scanArchivedStoppedFollowUpJobs(rootDir, identity.repo, identity.prNumber)]
+    .filter(job => job?.revisionRef === identity.headSha)
+    .sort((a, b) => jobTime(b) - jobTime(a))[0];
+  return latest?.status === 'stopped' && latest.failure?.needsOperator === true ? { ...latest.failure, reason: latest.failure.reason || latest.remediationPlan?.stop?.reason } : null;
+}
+
+const jobTime = job => Date.parse(job.completedAt || job.failedAt || job.stoppedAt || job.claimedAt || job.createdAt) || 0;
+
 function remediationStop(rootDir, identity) {
   const jobs = ['stopped', 'failed'].flatMap(bucket => listFollowUpJobsInDir(rootDir, bucket, identity))
     .map(({ job }) => job)
@@ -74,6 +88,7 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
   now = Date.now(), deliverAlertFn, readLivePR, logger = console,
   readLaunchRequestStatusImpl, timeoutOptions = {} }) {
   const identity = { repo, prNumber, headSha };
+  const explicitStop = !terminal && remediationOperatorStop(rootDir, identity, reviewRow);
   // Label waivers cannot be supplied by a remediator or closer. Deliver their
   // own durable notice even while those actors repair the other findings.
   if (!terminal && decision?.operatorLabelGates?.length) {
@@ -83,7 +98,31 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
     }
     await holdForOperatorLabels({ rootDir, ...identity, gates: decision.operatorLabelGates,
       deliverAlertImpl: deliverAlertFn, logger, now: new Date(now).toISOString() });
-    if (!decision.operatorDecisionRequired || decision.reason?.startsWith('operator-label-required:')) return;
+    if (!explicitStop && (!decision.operatorDecisionRequired || decision.reason?.startsWith('operator-label-required:'))) return;
+  }
+  if (explicitStop) {
+    const key = JSON.stringify([headSha, explicitStop.code]);
+    if (readState(rootDir, identity).remediationStopNotices?.[key]) return;
+    if (readLivePR) {
+      const live = await readLivePR();
+      if (String(live?.state).toUpperCase() !== 'OPEN' || live?.headRefOid !== headSha) return;
+    }
+    if (await operatorNoticeInFlight(rootDir, identity, { readLaunchRequestStatusImpl, now })
+      || liveRemediationJob(rootDir, identity) || remediationOperatorStop(rootDir, identity, reviewRow)?.code !== explicitStop.code
+      || readState(rootDir, identity).remediationStopNotices?.[key]) return;
+    const action = explicitStop.code === KB_SOURCE_HOLD
+      ? 'Inspect the attribution detail, restore GitHub commit reads or correct the cited source trailer or policy, then rearm the stopped job.'
+      : explicitStop.operatorAction || explicitStop.workflowPushCapability?.operatorAction || 'Inspect the stop and decide how remediation may resume.';
+    await deliverAlertFn(`Adversarial review needs an operator decision for ${repo}#${prNumber}@${headSha}. `
+      + `Remediation stop: ${explicitStop.code}. ${explicitStop.reason || explicitStop.message || ''} Decision needed: ${action}`,
+    { event: 'adversarial_review.operator_decision_required', payload: {
+      repo, pr_number: prNumber, head_sha: headSha, reason: 'no-route', remediation_stop_code: explicitStop.code,
+      remediation_stop_reason: explicitStop.reason || explicitStop.message || null,
+      decisionId: JSON.stringify(['remediation-stop', repo, prNumber]), decisionSeriesId: key,
+    } });
+    const latest = readState(rootDir, identity);
+    writeState(rootDir, identity, { ...latest, remediationStopNotices: { ...latest.remediationStopNotices, [key]: true } });
+    return;
   }
   // Keep observation cleanup on non-alerting polls without blocking the watcher
   // on synchronous file reads (including the usual missing-state lookup).

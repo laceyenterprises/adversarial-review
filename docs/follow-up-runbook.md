@@ -674,6 +674,13 @@ lookup. `remediation-job-missing` does not claim a live hammer actor in the
 no-progress lane, and the ownerless clock keeps accruing. Closer-owned live work,
 hammer wake eligibility and real operator-decision stops are unchanged.
 
+A stopped job marked `failure.needsOperator` on the current reviewed head can
+page even when the gate still reports a blocking review. The watcher checks both
+`stopped/` and `stopped-archived/<yyyy-mm>/`, confirms the PR is still open at
+that head, and sends one notice per head and stop code while no live owner remains.
+For a KB attribution hold, inspect the recorded detail, restore GitHub commit reads
+or correct the cited trailer or policy, then explicitly rearm the stopped job.
+
 Registered operator-label findings use `ama_closer.operator_label_required` and
 its durable receipt on the current open reviewed head. The notice runs alongside
 ordinary remediation. A review whose blocking findings all require a waiver

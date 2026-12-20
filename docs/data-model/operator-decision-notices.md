@@ -21,8 +21,13 @@ unreadable, or unparseable files are treated as empty observation state.
 | `closer.headSha` | string | Pins the closer result to the head; other heads cannot inherit its outcome. |
 | `closer.result` | object or null | Observation of the closure orchestrator result, including `needsOperator`, `closureOwner`, dispatch, recovery, and retry evidence. Does not grant merge or dispatch authority. |
 | `heldHeads` | object | Map of head SHA to `true`, suppressing repeated held-notice log lines. |
+| `remediationStopNotices` | optional object | Map from the JSON tuple `[headSha, stopCode]` to `true` after durable enqueue for an explicit remediation stop. Missing entries can retry. |
 
 ## Delivery contract
+
+An explicit stopped job with `failure.needsOperator: true` on the reviewed head
+can enqueue without a projected operator decision. The alert outbox uses the
+same PR, head and stop-code identity, so retrying after enqueue reuses its receipt.
 
 The watcher reads notice state asynchronously on non-alerting settled-subject
 polls. Clearing an earlier observation re-reads and writes the latest state

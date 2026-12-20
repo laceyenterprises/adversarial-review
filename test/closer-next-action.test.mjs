@@ -1651,3 +1651,76 @@ for (const [name, workerRows, deadline, reclaimed, probes] of [
   const stored = readHammerRetryCapLedger(rootDir, subject).repairEpochs[0];
   assert.equal(stored.terminalReason, reclaimed ? 'owner-expired' : undefined);
 });
+
+for (const bucket of ['stopped', 'stopped-archived/2026-12']) {
+  test(`NEEDSOPNOTICE-01: operator stop in ${bucket} pages once per head and code`, async t => {
+    const { args, waits, effects } = redCiFixture(t);
+    const { buildAdversarialGateSnapshot, pickAdversarialGateStatus } = await import('../src/adversarial-gate-status.mjs');
+    const { maybeDeliverOperatorDecisionNotice } = await import('../src/operator-decision-notice.mjs');
+    const repo = args.repoPath = args.reviewStateRow.repo = 'example/fixture.kb';
+    args.candidate.statusCheckRollup = [];
+    args.candidate.baseRefName = 'main';
+    args.env = { ...process.env, HQ_REPO_ROOT: args.rootDir, HQ_ROOT: args.rootDir };
+    const policyDir = join(args.rootDir, 'modules', 'worker-pool');
+    mkdirSync(policyDir, { recursive: true });
+    writeFileSync(join(policyDir, 'kb-repos.json'), JSON.stringify({ repos: { 'fixture.kb': {} }, sourceAgents: {} }));
+    args.kbNoRequiredChecksImpl = async () => true;
+    const prNumber = args.prNumber = args.reviewStateRow.pr_number = 9;
+    const dir = join(args.rootDir, 'data', 'follow-up-jobs', bucket);
+    mkdirSync(dir, { recursive: true });
+    const code = 'batch-kb-source-agent-unattributable';
+    const writeStop = (head, stopCode, needsOperator) => {
+      const path = join(dir, `${followUpJobFilePrefix(repo, prNumber)}synthetic.json`);
+      writeFileSync(`${path}.tmp`, JSON.stringify({
+        schemaVersion: FOLLOW_UP_JOB_SCHEMA_VERSION,
+        repo, prNumber, revisionRef: head, status: 'stopped', createdAt: AT, stoppedAt: AT,
+        failure: { needsOperator, code: stopCode }, remediationWorker: { state: 'never-spawned' },
+        remediationPlan: { currentRound: 1, maxRounds: 3, stop: { code: stopCode, reason: 'Synthetic attribution failure' } },
+        reviewBody: args.reviewStateRow.review_body,
+      }));
+      fs.renameSync(`${path}.tmp`, path);
+    };
+    const alerts = [];
+    const pass = async headSha => {
+      args.candidate.headSha = args.currentRevisionRef = args.reviewStateRow.reviewer_head_sha = headSha;
+      const result = await maybeDispatchAmaClosureFor(args);
+      const id = { repo, prNumber, headSha };
+      const snapshot = await buildAdversarialGateSnapshot(args.rootDir, { ...id, reviewRow: args.reviewStateRow });
+      await maybeDeliverOperatorDecisionNotice({ rootDir: args.rootDir, ...id,
+        decision: pickAdversarialGateStatus(snapshot), reviewRow: args.reviewStateRow,
+        readLivePR: async () => ({ state: 'OPEN', headRefOid: headSha }),
+        deliverAlertFn: async (...alert) => alerts.push(alert), logger: quiet });
+      return result;
+    };
+    writeStop(HEAD, code, true);
+    const result = await pass(HEAD);
+    assert.equal(result.nextAction.actor, 'operator');
+    assert.equal(result.reason, code);
+    assert.deepEqual(waits, []);
+    assert.ok(!effects.some(([kind]) => kind === 'closer' || kind === 'daemon'));
+    assert.equal(alerts.length, 1);
+    assert.ok(alerts[0][0].includes(`${repo}#${prNumber}@${HEAD}`));
+    assert.ok(alerts[0][0].includes(`Remediation stop: ${code}`));
+    assert.match(alerts[0][0], /correct the cited source trailer or policy, then rearm/);
+    assert.equal(alerts[0][1].payload.remediation_stop_reason, 'Synthetic attribution failure');
+    const key = createHash('sha256').update(`${repo}#${prNumber}`).digest('hex');
+    const receipt = JSON.parse(fs.readFileSync(join(args.rootDir, 'data', 'operator-decision-notices', `${key}.json`)));
+    assert.equal(receipt.remediationStopNotices[JSON.stringify([HEAD, code])], true);
+    await pass(HEAD);
+    assert.equal(alerts.length, 1);
+
+    writeStop(HEAD, 'another-operator-stop', true);
+    await pass(HEAD);
+    assert.equal(alerts.length, 2);
+    writeStop(HEAD, code, true);
+    await pass(HEAD);
+    assert.equal(alerts.length, 2);
+    writeStop(OLD, code, true);
+    assert.equal((await pass(OLD)).nextAction.actor, 'operator');
+    assert.equal(alerts.length, 3);
+
+    writeStop(OLD, 'manual-stop', false);
+    assert.equal((await pass(OLD)).nextAction.actor, 'remediator');
+    assert.equal(alerts.length, bucket === 'stopped' ? 4 : 3, 'ordinary stop keeps its existing notice behavior');
+  });
+}

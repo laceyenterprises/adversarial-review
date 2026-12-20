@@ -1304,14 +1304,18 @@ new PR
   timeout evidence instead of being re-armed. A stale pass whose PR row no
   longer matches the active claim is left running so the mismatch remains
   visible and cannot mask a newer in-flight reviewer.
-  The startup and periodic stale-state sweep leaves open `reviewing` claims
-  and passes with posted artifacts for this settlement path. Claims already
-  requeued by reattachment stay eligible for normal admission and head dedup.
+  The startup and periodic stale-state sweep preserves passes with posted
+  artifacts and passes that could belong to an open `reviewing` claim. An
+  explicit session mismatch lets the sweep abandon the old pass without
+  touching the active claim. Claims already requeued by reattachment stay
+  eligible for normal admission and head dedup.
   After review admission, an overdue, open pending row without a running pass
   uses the existing progress-stalled operator page and its durable per-head receipt.
-  Current-head suppression, a non-reviewer action, or an operator hold prevents
-  that page. Without a current reviewer deadline, the latest waiting or requeue
-  timestamp starts the admission window.
+  The pager requires current review-lane ownership from the TTM resolver and
+  honors a current-head non-reviewer action. It skips receipted heads before
+  reading their lane files. Without a current reviewer deadline, the latest
+  waiting or release timestamp starts the admission window for both pending
+  statuses.
 - **Quota re-arm surface (`bin/quota-rearm.mjs`).** Operators can run
   `npm run quota-rearm -- --repo <slug> --pr <n>` to release a stuck
   `quota-exhausted` failed row after verifying the provider window is clear. A

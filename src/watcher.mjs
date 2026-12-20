@@ -1579,7 +1579,8 @@ async function pollOnceWithinBudget(
     postedReviewPriorityTargets: wakePayloadForPoll() || [],
     noProgressLaneGate: createNoProgressLaneGate({ rootDir: ROOT, watcherGeneration: watcherLaneGeneration }),
   }));
-    await pageOverduePendingReviews({ db, rootDir: ROOT, repos: activeRepos, deliverAlert: defaultDeliverAlert });
+    await pageOverduePendingReviews({ db, rootDir: ROOT, hqRoot: resolveHqRoot(process.env),
+      repos: activeRepos, deliverAlert: defaultDeliverAlert });
   } finally {
     try {
       await evaluateCloserHoldsForPoll({ rootDir: ROOT, hqRoot: resolveHqRoot(), subjects: holdSubjects, deliverAlertImpl: defaultDeliverAlert, logger: console });

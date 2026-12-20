@@ -403,7 +403,7 @@ export function reapStaleRunningReviewerPasses({
   const stale = selectStaleRunningReviewerPasses(candidates, { now, thresholdMs });
   if (stale.length === 0) return { reaped: 0, passes: [] };
   const nowIso = parseTimestampMs(now) != null ? new Date(parseTimestampMs(now)).toISOString() : String(now);
-  // Leave owned claims and posted artifacts for the poll-time settlement transaction.
+  // Leave posted artifacts and claims without a proven session mismatch for poll-time settlement.
   const update = db.prepare(
     `UPDATE reviewer_passes AS pass
         SET status = 'abandoned', ended_at = ?
@@ -413,6 +413,11 @@ export function reapStaleRunningReviewerPasses({
           SELECT 1 FROM reviewed_prs AS pr
            WHERE pr.repo = pass.repo AND pr.pr_number = pass.pr_number
              AND pr.pr_state = 'open' AND pr.review_status = 'reviewing'
+             AND NOT EXISTS (
+               SELECT 1 FROM json_each(CASE WHEN json_valid(pass.metadata_json) THEN pass.metadata_json ELSE '{}' END)
+                WHERE key = 'reviewerSessionUuid' AND type = 'text'
+                  AND NULLIF(TRIM(value), '') <> NULLIF(TRIM(pr.reviewer_session_uuid), '')
+             )
         )`,
   );
   const reapedPasses = [];

@@ -220,7 +220,7 @@ async function generatedSiblingEvidence(path, { changed, inScope, regular, base,
 
 export async function observeRemediationScope({ git, base, originalHead, previous = originalHead, candidate,
   originalPaths, candidatePaths, previouslyObservedPaths = [], historyIncomplete = false,
-  readFindingPaths = () => [], readGitHubFindingPaths = () => [], readFailedChecks = () => [] }) {
+  readFindingPaths = () => [], readGitHubFindingPaths, readFailedChecks = () => [] }) {
   const bases = new Map();
   const baseAt = head => {
     if (!bases.has(head)) bases.set(head, Promise.resolve(git(['merge-base', base, head])).then(output => output.trim()));
@@ -262,7 +262,7 @@ export async function observeRemediationScope({ git, base, originalHead, previou
   // state-machine declarations.
   const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
   const outsideDiff = changed.filter(path => !allowed.has(path));
-  const githubChanges = changed.filter(githubPath);
+  const githubChanges = readGitHubFindingPaths ? changed.filter(githubPath) : [];
   const blockingCitations = githubChanges.length ? new Set(await readGitHubFindingPaths(true)) : new Set();
   for (const path of githubChanges) {
     if (!blockingCitations.has(path) && netChangedPaths.has(path) && await addsCiSurface(git, previous, candidate, path)) {
@@ -273,7 +273,8 @@ export async function observeRemediationScope({ git, base, originalHead, previou
   const citations = githubChanges.some(path => !blockingCitations.has(path))
     ? new Set(await readGitHubFindingPaths(false)) : blockingCitations;
   const protectedPaths = outsideDiff.filter(path =>
-    /^(?:\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path))
+    (!readGitHubFindingPaths && githubPath(path))
+    || /^(?:\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path))
     .concat(githubChanges.filter(path => !citations.has(path)));
   if (protectedPaths.length) {
     throw Object.assign(new Error(`Protected remediation paths: ${protectedPaths.map(path => JSON.stringify(path)).join(', ')}`),

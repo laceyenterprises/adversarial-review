@@ -38,9 +38,10 @@ Remediation publishers share their exact-head path observations with the
 reviewer through `ADVERSARIAL_REVIEW_STATE_DIR`, or `data/` under the service
 root. Publication protects outgoing changes outside the original PR diff
 to `.githooks/`, `scripts/`, root npm manifests and lockfiles, `.gitleaks.toml`,
-and `test/run-tests.mjs`. Edits under `.github/` require a hammer finding
-citing the exact file even when the original PR already changed it. Added
-workflow jobs or steps require a blocking finding for the same file.
+and `test/run-tests.mjs`. Hammer publication requires a finding citing the
+exact `.github/` file even when the original PR already changed it. Added
+workflow jobs or steps require a blocking finding for the same file. Other
+remediation publishers protect `.github/` edits outside the original PR diff.
 
 AFA-07 mirrors disabled-by-default `cloud_access.aws.enabled`, the fixed
 `us-east-2` region and private project/budget/activation-receipt inputs in the

@@ -60,6 +60,10 @@ rollout, observe an organic held repair read-only. Compare the ledger's
 `ownerLive` value with process evidence and check next-action, TTM and the
 deduplicated alert receipt.
 
+Offline repair-owner fixtures verify that a disabled dispatch read keeps
+`repair-owner-unproven` and directs the operator to check the loaded watcher
+plist. A subsequent inconclusive read clears the disabled-lookup diagnostic.
+
 ### Closure recovery and repair successors
 
 CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to

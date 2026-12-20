@@ -249,6 +249,7 @@ export function readDispatchLaunchesSync(selector, args = {}) {
 }
 function dispatchLookupFailure(error) {
   const failure = unavailable(error);
+  if (error?.code === 'DISPATCH_READ_DISABLED') return { ...failure, dispatchReadDisabled: true };
   const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
   const scopeDenied = !failure.transient && !failure.timedOut
     && (status === 403

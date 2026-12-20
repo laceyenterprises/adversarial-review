@@ -443,8 +443,8 @@ function selectRow(facts, options = {}) {
       const ownerAction = repairHold === 'repair-owner-unproven' ? repairOwnerOperatorAction(progress.repairEpoch) : null;
       return { row: 'R02-hold', action: 'operator-hold', actor: 'operator',
         reason: repairHold, deadlineKind: null, queue: 'none',
-        refs: [`repair-epoch:${progress.repairEpoch.id}`, ...(ownerAction ? [`operator-action:${ownerAction.action}`,
-          `repair-owner-scope:${ownerAction.project || 'unrecorded'}`] : [])] };
+        refs: [`repair-epoch:${progress.repairEpoch.id}`, ...(ownerAction ? [`operator-action:${ownerAction.action}`] : []),
+          ...(ownerAction?.scope ? [`repair-owner-scope:${ownerAction.project || 'unrecorded'}`] : [])] };
     }
     if (!completedRepairPublication) return { row: 'R03-live-owner', action: 'remediate', actor: 'remediator',
       reason: 'repair-in-place-owned', deadlineKind: 'liveDispatched',

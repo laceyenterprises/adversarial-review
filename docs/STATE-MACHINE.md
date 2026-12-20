@@ -126,7 +126,8 @@ still `unknown` when observed at least ten minutes after reservation projects
 `operator-hold` with reason `repair-owner-unproven`. The watcher sends one
 SEV1 page per reservation through the existing closure-wait store. The
 reservation fences review and branch mutation while the dispatch owner
-establishes launch and retry evidence. A later proven owner or retirement
+establishes launch and retry evidence. A disabled dispatch lookup projects the
+`enable-dispatch-reads` operator action under the same hold. A later proven owner or retirement
 supersedes the operator projection.
 
 An unresolved repair decision with no active continuation projects

@@ -72,6 +72,7 @@ export function repairOwnerProofOverdue(epoch) {
 // the reservation onto a read that can never match.
 export function repairOwnerOperatorAction(epoch) {
   if (!repairOwnerProofOverdue(epoch)) return null;
+  if (epoch.ownerLookupError === 'dispatch-read-disabled') return { action: 'enable-dispatch-reads' };
   return Object.hasOwn(epoch, 'dispatchProjectRef') && validProject(epoch.dispatchProjectRef)
     ? { action: 'grant-owner-dispatch-read', scope: 'recorded', project: epoch.dispatchProjectRef }
     : { action: 'establish-owner-dispatch-scope', scope: 'unrecorded' };
@@ -79,6 +80,12 @@ export function repairOwnerOperatorAction(epoch) {
 
 function repairOwnerOperatorText(epoch, repo) {
   const action = repairOwnerOperatorAction(epoch);
+  if (action?.action === 'enable-dispatch-reads') {
+    return 'Operator action: enable dispatch reads in the watcher. '
+      + "Check the watcher's loaded plist path with `launchctl print gui/<uid>/<label>` and verify ADVERSARIAL_DISPATCH_READS_ENABLED=1. "
+      + 'If only worker observations are enabled, check for `[public-observations] startup session unavailable` and investigate session bootstrap. '
+      + 'Do not add a dispatch read grant.';
+  }
   if (action?.scope === 'recorded') {
     return `Operator action: grant the review app a dispatch read for project ${action.project} `
       + `and repository ${repo}; the owner then resolves on the next pass and a terminal owner releases review.`;
@@ -186,6 +193,7 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   if (!epoch || epoch.reviewHead || epoch.terminalAt) return epoch;
   const snapshot = { ...epoch };
   delete snapshot.ownerLive;
+  delete snapshot.ownerLookupError;
   const unknown = epoch.ownerState === 'decision-held'
     ? { ...snapshot, ownerLive: null } : { ...snapshot, ownerState: 'unknown' };
   if (typeof repo !== 'string' || !REPO.test(repo) || repo !== repo.trim()
@@ -207,11 +215,11 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
     // key-only positive ownership read, but skip it on transport faults and
     // never use fallback results to certify absence.
     result = await readImpl({ idempotency_key: epoch.ownerKey }, readArgs);
-    if (!result.ok || !result.roots?.length) return unknown;
+    if (result.ok && !result.roots?.length) return unknown;
   }
   // Pre-enqueue reservation and enqueue run in separate critical sections.
   // Even canonical point-in-time absence cannot fence a delayed submitter.
-  if (!result.ok) return unknown;
+  if (!result.ok) return result.dispatchReadDisabled ? { ...unknown, ownerLookupError: 'dispatch-read-disabled' } : unknown;
   if (result.roots?.length === 0 && result.absenceProof?.version === 1
     && result.absenceProof.kind === 'canonical-exact-selector-absence') {
     if (epoch.ownerState === 'decision-held') return unknown;
@@ -221,7 +229,9 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
       if (clear === null) return epoch;
       if (!clear) return unknown;
     }
-    return { ...epoch, ownerState: 'absent', absentObservations: (epoch.absentObservations || 0) + 1 };
+    const absent = { ...epoch, ownerState: 'absent', absentObservations: (epoch.absentObservations || 0) + 1 };
+    delete absent.ownerLookupError;
+    return absent;
   }
   // The canonical key lookup can return retired launches alongside a new
   // owner. A reply containing only old launches supplies no absence proof.
@@ -239,6 +249,7 @@ export async function observeRepairOwner({ rootDir, repo, prNumber, epoch, now =
   const keyedOwner = result.rows?.find(matchesOwner);
   if (!keyedOwner) return unknown;
   const chain = await readImpl({ launch_request_ids: [ownerLaunch], include_retry_chain: true }, readArgs);
+  if (chain.dispatchReadDisabled) return { ...unknown, ownerLaunch, ownerLookupError: 'dispatch-read-disabled' };
   const probe = launchProbe(chain, ownerLaunch, true);
   if (chain.roots?.length !== 1 || chain.roots[0] !== ownerLaunch || !matchesOwner(probe.row)) {
     return { ...unknown, ownerLaunch };
@@ -373,6 +384,8 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     if (!current) return null;
     if (!isDeepStrictEqual(current, epoch)) return current;
     current.ownerObservedAt = new Date(now).toISOString();
+    if (observed.ownerLookupError) current.ownerLookupError = observed.ownerLookupError;
+    else delete current.ownerLookupError;
     current.ownerState = !isUnscopedCwp(current)
       && current.ownerState === 'absent-unfenced' && observed.ownerState === 'unknown'
       ? 'absent-unfenced' : observed.ownerState;

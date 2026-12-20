@@ -1724,3 +1724,30 @@ for (const bucket of ['stopped', 'stopped-archived/2026-12']) {
     assert.equal(alerts.length, bucket === 'stopped' ? 4 : 3, 'ordinary stop keeps its existing notice behavior');
   });
 }
+
+test('NEEDSOPNOTICE-01: a merged PR with an archived operator stop leaves no notice or alert', async t => {
+  const rootDir = root(t);
+  const { maybeDeliverOperatorDecisionNotice } = await import('../src/operator-decision-notice.mjs');
+  const repo = 'example/fixture.kb';
+  const prNumber = 9;
+  const reviewBody = '## Blocking issues\n- Synthetic defect\n## Verdict\nRequest changes';
+  const dir = join(rootDir, 'data', 'follow-up-jobs', 'stopped-archived', '2026-12');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${followUpJobFilePrefix(repo, prNumber)}synthetic.json`), JSON.stringify({
+    schemaVersion: FOLLOW_UP_JOB_SCHEMA_VERSION,
+    repo, prNumber, revisionRef: HEAD, status: 'stopped', createdAt: AT, stoppedAt: AT, reviewBody,
+    failure: { needsOperator: true, code: 'batch-kb-source-agent-unattributable' },
+    remediationWorker: { state: 'never-spawned' },
+  }));
+  const options = { rootDir, repo, prNumber, headSha: HEAD, decision: { reason: 'blocking-review' },
+    reviewRow: { reviewer_head_sha: HEAD, review_status: 'posted', pr_state: 'merged', review_body: reviewBody },
+    deliverAlertFn: async () => assert.fail('a merged PR must not enqueue a notice'), logger: quiet };
+  await maybeDeliverOperatorDecisionNotice({ ...options, terminal: true,
+    readLivePR: async () => assert.fail('a terminal subject must not require a live lookup') });
+  // The PR can merge after the watcher enqueues an open subject for processing.
+  let liveReads = 0;
+  await maybeDeliverOperatorDecisionNotice({ ...options, reviewRow: { ...options.reviewRow, pr_state: 'open' },
+    readLivePR: async () => { liveReads++; return { state: 'MERGED', headRefOid: HEAD }; } });
+  assert.equal(liveReads, 1);
+  assert.equal(fs.existsSync(join(rootDir, 'data', 'operator-decision-notices')), false);
+});

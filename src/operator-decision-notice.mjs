@@ -102,11 +102,9 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
   }
   if (explicitStop) {
     const key = JSON.stringify([headSha, explicitStop.code]);
-    if (readState(rootDir, identity).remediationStopNotices?.[key]) return;
-    if (readLivePR) {
-      const live = await readLivePR();
-      if (String(live?.state).toUpperCase() !== 'OPEN' || live?.headRefOid !== headSha) return;
-    }
+    if (!readLivePR || readState(rootDir, identity).remediationStopNotices?.[key]) return;
+    const live = await readLivePR();
+    if (String(live?.state).toUpperCase() !== 'OPEN' || live?.headRefOid !== headSha) return;
     if (await operatorNoticeInFlight(rootDir, identity, { readLaunchRequestStatusImpl, now })
       || liveRemediationJob(rootDir, identity) || remediationOperatorStop(rootDir, identity, reviewRow)?.code !== explicitStop.code
       || readState(rootDir, identity).remediationStopNotices?.[key]) return;

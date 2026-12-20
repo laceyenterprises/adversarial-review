@@ -25,7 +25,11 @@ metering bridge preserves the timeout code across the subprocess boundary. A
 confirmed source move takes precedence. A timeout recording the mutation
 response retains the closer-classified `source-publication-refused` and
 uncertain custody if readback cannot confirm a move. The commit may already
-have landed.
+have landed. A verification lock timeout after GitHub returns the created
+commit OID also reports `source-publication-refused` and retains the observed
+OID with uncertain custody. The transport retries typed `admit` and `wait`
+lock timeouts within its existing bounds. It skips retry for `record`
+timeouts to avoid replaying a mutation.
 
 ## Verification
 

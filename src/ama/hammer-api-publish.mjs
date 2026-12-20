@@ -48,6 +48,9 @@ export async function publishHammerTree({ repo, branch, expectedHead, localTree,
     return { route: 'published', head, tree: localTree };
   } catch (error) {
     let phaseOutcome = hammerPublicationFailureOutcome(error);
+    if (publishedHead && phaseOutcome === 'source-publication-rate-limit-lock-timeout') {
+      phaseOutcome = 'source-publication-refused';
+    }
     // A rejected expectedHeadOid is a world-side race. Re-read rather than
     // trusting transport-specific error text. A known created commit must keep
     // its verification failure and custody; never adopt a foreign tip as ours.

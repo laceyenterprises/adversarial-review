@@ -49,6 +49,21 @@ test('file modes, symlinks and submodules fall back without calling API', async 
     assert.equal(result.route, 'git-fallback');
   }
 });
+test('a verification lock timeout retains the known published head and closer refusal', async () => {
+  for (const rateLimitBridgeAction of ['admit', 'wait', 'record']) {
+    const calls = [];
+    const result = await publishHammerTree({ ...options, api: async path => {
+      calls.push(path);
+      if (path === 'graphql') return { data: { createCommitOnBranch: { commit: { oid: published } } } };
+      throw Object.assign(new Error('budget lock unavailable'), { code: RATE_LIMIT_LOCK_TIMEOUT, rateLimitBridgeAction });
+    } });
+    assert.deepEqual(calls, ['graphql', `repos/fixture/repo/commits/${published}`]);
+    assert.equal(result.route, 'refused');
+    assert.equal(result.phaseOutcome, 'source-publication-refused');
+    assert.equal(result.observedHead, published);
+    assert.equal(result.mutationUncertain, true);
+  }
+});
 test('API mutation refusal classifies a moved source without adopting a foreign head', async () => {
   for (const [live, expected] of [
     [{ commit: { sha: 'd'.repeat(40) } }, 'head-changed'],
@@ -174,6 +189,29 @@ test('the fixed GitHub transport retains the entitled token and API metering', a
     } });
   assert.equal(String(result), '{}');
   assert.deepEqual(calls, [['gh', 'api', 'repos/fixture/repo/pulls/42']]);
+});
+
+test('the GitHub transport retries typed lock timeouts before command execution', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hammer-gh-lock-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: '/bin:/usr/bin', HOME: dir, HAM_ROOT_DIR: dir,
+    HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer-token',
+    GHO_RATE_LIMIT_SHARED_STATE_PATH: join(dir, 'budget.json') };
+  for (const rateLimitBridgeAction of ['admit', 'wait']) {
+    const pauses = [];
+    let attempts = 0;
+    const result = await hammerGhCall(['api', 'repos/fixture/repo/pulls/42'], undefined, { env,
+      sleep: async ms => { pauses.push(ms); },
+      execFileImpl: () => {
+        if (++attempts === 1) {
+          throw Object.assign(new Error('budget lock unavailable'), { code: RATE_LIMIT_LOCK_TIMEOUT, rateLimitBridgeAction });
+        }
+        return Buffer.from('{}');
+      } });
+    assert.equal(String(result), '{}');
+    assert.equal(attempts, 2);
+    assert.deepEqual(pauses, [500]);
+  }
 });
 
 test('a timed-out post-publication git fetch under a managed token is retried as transient', async t => {

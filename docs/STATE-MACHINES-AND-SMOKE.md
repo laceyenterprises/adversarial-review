@@ -35,10 +35,13 @@ Terminal documentation-currency, base-policy and branch-protection refusals
 record the reported code as a world stop. A source publication refusal with
 a typed GitHub budget lock timeout records
 `source-publication-rate-limit-lock-timeout` as infrastructure and uses the
-existing re-drive. An observed source move takes precedence. A timeout while
-recording the mutation response retains `source-publication-refused` and
-uncertain custody if the source move cannot be confirmed. The commit may
-already have landed.
+existing re-drive after bounded pre-execution transport retries. An observed
+source move during mutation readback takes precedence. A lock timeout while
+recording the mutation response skips transport retry and retains
+`source-publication-refused` and uncertain custody if the source move cannot
+be confirmed. A verification lock timeout after GitHub returns the created
+commit OID also retains `source-publication-refused` with the known OID and
+uncertain custody.
 
 When the review-only CI wait confirms a conflicting published head with two
 minutes of unchanged base and external checks, the controller proceeds to the

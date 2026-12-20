@@ -12,8 +12,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const hammerNetworkClock = { sleep: pause };
 
 export function isTransientHammerNetworkError(command, error) {
-  // The record action may have failed after a successful GitHub mutation.
-  if (error?.code === RATE_LIMIT_LOCK_TIMEOUT) return false;
+  if (error?.code === RATE_LIMIT_LOCK_TIMEOUT) {
+    // Admission and waiting precede gh execution. Recording can follow a successful mutation.
+    return error.rateLimitBridgeAction === 'admit' || error.rateLimitBridgeAction === 'wait';
+  }
   return isTransientGhError(error) || (command === 'git'
     && /timed out|TLS|SSL|early EOF|RPC failed|remote end hung up unexpectedly|HTTP.*5\d\d/i.test(String(error.stderr || error.message)));
 }

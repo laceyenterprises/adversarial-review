@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { readAmaCloserLease } from './ama/closer-lease.mjs';
@@ -8,9 +8,12 @@ import { readAmaCloserDispatchRecord, readAmaCloserDispatchRecordsForPR } from '
 import { operatorNoticeInFlight, operatorNoticeNonRetryableStop,
   operatorNoticePendingRetry, operatorNoticeRetryCapReached } from './ama/operator-notice-route.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
-import { isActiveFollowUpJobStatus, listFollowUpJobsInDir } from './follow-up-jobs.mjs';
+import { FOLLOW_UP_JOB_DIRS, isActiveFollowUpJobStatus, listFollowUpJobsInDir } from './follow-up-jobs.mjs';
+import { followUpJobFileFilter } from './follow-up-job-names.mjs';
 import { hasOperatorDecisionRequiredAlerted, markOperatorDecisionRequiredAlerted } from './reviewer-cascade.mjs';
 import { holdForOperatorLabels } from './ama/operator-label-gates.mjs';
+import { KB_SOURCE_HOLD } from './finding-batch-kb-source.mjs';
+import { normalizeEffectiveReviewVerdict } from './kernel/verdict.mjs';
 
 export const OPERATOR_DECISION_NOTICE_BACKSTOP_MS = 45 * 60 * 1000;
 
@@ -43,6 +46,59 @@ function remediatorOwns(outcome, headSha) {
   return outcome?.nextAction?.head === headSha ? outcome.nextAction.actor === 'remediator'
     : outcome?.reason === 'remediation-job-missing';
 }
+
+async function jobDirectoryEntries(dir) {
+  try { return await readdir(dir, { withFileTypes: true }); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+async function readStopCandidate(path, identity, logger) {
+  try {
+    const job = JSON.parse(await readFile(path, 'utf8'));
+    if (job?.repo === identity.repo && Number(job.prNumber) === Number(identity.prNumber)
+      && job.revisionRef === identity.headSha) return job;
+  } catch (error) {
+    if (error instanceof SyntaxError) logger.warn?.(`[operator-decision-notice] Skipping malformed job ${path}: ${error.message}`);
+    else if (error.code !== 'ENOENT') throw error;
+  }
+  return null;
+}
+
+export async function remediationOperatorStop(rootDir, identity, reviewRow, logger = console) {
+  if (!identity.headSha || reviewRow?.reviewer_head_sha !== identity.headSha) return null;
+  const verdict = normalizeEffectiveReviewVerdict(reviewRow?.reviewBody ?? reviewRow?.review_body ?? reviewRow?.review_text);
+  if (['approved', 'comment-only'].includes(verdict)) return null;
+  const matches = followUpJobFileFilter({ rootDir, ...identity });
+  const archive = join(rootDir, ...FOLLOW_UP_JOB_DIRS.stoppedArchived);
+  const dirs = ['pending', 'inProgress', 'completed', 'failed', 'stopped']
+    .map(bucket => join(rootDir, ...FOLLOW_UP_JOB_DIRS[bucket]));
+  const archived = await jobDirectoryEntries(archive);
+  dirs.push(...archived.filter(entry => entry.isDirectory()).map(entry => join(archive, entry.name)).sort());
+  let latest = null;
+  let path;
+  for (const dir of dirs) {
+    const names = (await jobDirectoryEntries(dir)).map(entry => entry.name).filter(matches).sort();
+    for (const name of names) {
+      const candidatePath = join(dir, name);
+      const job = await readStopCandidate(candidatePath, identity, logger);
+      if (job && (!latest || jobTime(job) > jobTime(latest))) {
+        latest = job;
+        path = candidatePath;
+      }
+    }
+  }
+  const stop = operatorStopFromJob(latest);
+  return stop ? { ...stop, path } : null;
+}
+
+function operatorStopFromJob(job) {
+  if (job?.status !== 'stopped' || job.failure?.needsOperator !== true) return null;
+  return { ...job.failure,
+    code: job.failure.code || job.remediationPlan?.stop?.code || 'remediation-operator-stop',
+    reason: job.failure.reason || job.remediationPlan?.stop?.reason };
+}
+
+const jobTime = job => Date.parse(job.completedAt || job.failedAt || job.stoppedAt || job.claimedAt || job.createdAt) || 0;
 
 function remediationStop(rootDir, identity) {
   const jobs = ['stopped', 'failed'].flatMap(bucket => listFollowUpJobsInDir(rootDir, bucket, identity))
@@ -83,11 +139,41 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
     }
     await holdForOperatorLabels({ rootDir, ...identity, gates: decision.operatorLabelGates,
       deliverAlertImpl: deliverAlertFn, logger, now: new Date(now).toISOString() });
-    if (!decision.operatorDecisionRequired || decision.reason?.startsWith('operator-label-required:')) return;
+  }
+  const explicitStop = !terminal && readLivePR && ['blocking-review', 'remediation-stopped'].includes(decision?.reason)
+    ? await remediationOperatorStop(rootDir, identity, reviewRow, logger) : null;
+  let stopAlreadyNoticed = false;
+  if (explicitStop) {
+    const key = JSON.stringify([headSha, explicitStop.code]);
+    stopAlreadyNoticed = Boolean(readState(rootDir, identity).remediationStopNotices?.[key]);
+    if (!stopAlreadyNoticed) {
+      const live = await readLivePR();
+      if (String(live?.state).toUpperCase() !== 'OPEN' || live?.headRefOid !== headSha) return;
+      if (await operatorNoticeInFlight(rootDir, identity, { readLaunchRequestStatusImpl, now })) return;
+      const currentStop = operatorStopFromJob(await readStopCandidate(explicitStop.path, identity, logger));
+      if (currentStop?.code !== explicitStop.code || liveRemediationJob(rootDir, identity)) return;
+      if (readState(rootDir, identity).remediationStopNotices?.[key]) {
+        stopAlreadyNoticed = true;
+      } else {
+        const action = explicitStop.code === KB_SOURCE_HOLD
+          ? 'Inspect the attribution detail, restore GitHub commit reads or correct the cited source trailer or policy, then rearm the stopped job.'
+          : currentStop.operatorAction || currentStop.workflowPushCapability?.operatorAction || 'Inspect the stop and decide how remediation may resume.';
+        await deliverAlertFn(`Adversarial review needs an operator decision for ${repo}#${prNumber}@${headSha}. `
+          + `Remediation stop: ${explicitStop.code}. ${currentStop.reason || currentStop.message || ''} Decision needed: ${action}`,
+        { event: 'adversarial_review.operator_decision_required', payload: {
+          repo, pr_number: prNumber, head_sha: headSha, reason: 'no-route', remediation_stop_code: explicitStop.code,
+          remediation_stop_reason: currentStop.reason || currentStop.message || null,
+          decisionId: JSON.stringify(['remediation-stop', repo, prNumber]), decisionSeriesId: key,
+        } });
+        const latest = readState(rootDir, identity);
+        writeState(rootDir, identity, { ...latest, remediationStopNotices: { ...latest.remediationStopNotices, [key]: true } });
+        return;
+      }
+    }
   }
   // Keep observation cleanup on non-alerting polls without blocking the watcher
   // on synchronous file reads (including the usual missing-state lookup).
-  if (terminal || !decision?.operatorDecisionRequired) {
+  if (terminal || !decision?.operatorDecisionRequired || decision.reason?.startsWith('operator-label-required:')) {
     let observed;
     try { observed = JSON.parse(await readFile(statePath(rootDir, identity), 'utf8')); }
     catch { return; }
@@ -110,7 +196,10 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
   }
   const record = readAmaCloserDispatchRecord(rootDir, identity);
   const lease = readAmaCloserLease(rootDir, identity);
-  const outcome = state.closer?.headSha === headSha ? state.closer.result : null;
+  // Explicit stops have their own receipt. Ordinary delivery still considers
+  // independent closer outcomes, retry-cap evidence and non-retryable records.
+  const outcome = state.closer?.headSha === headSha && !state.closer.result?.remediationOperatorStop
+    ? state.closer.result : null;
   const retryCap = operatorNoticeRetryCapReached(rootDir, identity, outcome,
     reviewRow?.reviewer_head_sha || record?.reviewedSha || latestDispatchReviewedSha(rootDir, identity));
   const operatorNeeded = outcome?.needsOperator || outcome?.closureOwner?.owner === 'page'
@@ -133,7 +222,7 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
   const idleChanged = state.observation.idleSince !== idleSince
     && (active || Object.hasOwn(state.observation, 'idleSince'));
   if (idleChanged) state.observation = { ...state.observation, idleSince };
-  const backstopDue = !active && now - idleSince >= backstopMs;
+  const backstopDue = !active && !stopAlreadyNoticed && now - idleSince >= backstopMs;
   const routeAvailable = outcome && !operatorNeeded && !remediationOwned
     && ['hammer', 'conflict-rebase'].includes(outcome.closureOwner?.owner);
   const held = active || (!remediationOwned && !backstopDue && (routeAvailable || (record?.outcome && !nonRetryable))

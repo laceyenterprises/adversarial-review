@@ -25,7 +25,7 @@ import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { readClosureImmutable, withClosureEvaluationReadCache } from './closure-evaluation-cache.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
 import { fleetStopReason } from './fleet-stop.mjs';
-import { recordOperatorNoticeCloserOutcome } from './operator-decision-notice.mjs';
+import { recordOperatorNoticeCloserOutcome, remediationOperatorStop } from './operator-decision-notice.mjs';
 import { readHammerStopForHead, readHammerStopHoldForHead, readPendingMissingCompanion,
   isInfrastructureStop, canEnrichCiInfrastructureStop, isLegacyReviewHandoffStop } from './ama/hammer-stop-hold.mjs';
 import {
@@ -855,7 +855,18 @@ async function maybeDispatchAmaClosureForInner({
       return (maybeDispatchAmaCloserImpl || maybeDispatchAmaCloser)(...args);
     }, closerAuthoredStaleSink, ownerProofFactsSink, closureOwnerSink, finalRoundSink, hammerWakeSink };
   const timed = (operation, run) => timeClosureCall(options.logger, operation, run);
+  const recordNotice = result => {
+    try {
+      recordOperatorNoticeCloserOutcome(options.rootDir || ROOT, {
+        repo: options.repoPath, prNumber: options.prNumber,
+        headSha: options.candidate?.headSha || options.currentRevisionRef || null,
+      }, result);
+    } catch (error) {
+      options.logger?.warn?.(`[watcher] operator notice closer observation failed: ${error.message}`);
+    }
+  };
   let result = await timed('dispatch-closure', () => dispatchAmaClosureFor(dispatchArgs));
+  if (result?.remediationOperatorStop) { recordNotice(result); return result; }
   if (result?.backgroundMerge) return result;
   const observeMismatch = result => timed('observe-decision-mismatch', () => observeClosureDecisionMismatch({ rootDir: options.rootDir || ROOT,
     repo: options.repoPath, prNumber: options.prNumber, result,
@@ -990,14 +1001,7 @@ async function maybeDispatchAmaClosureForInner({
         checksRollup: candidate.statusCheckRollup, candidate, labels: options.labelNames }) });
   }
   if (result && ownerProofFactsSink.value) result = { ...result, ownerProofFacts: ownerProofFactsSink.value };
-  try {
-    recordOperatorNoticeCloserOutcome(options.rootDir || ROOT, {
-      repo: options.repoPath, prNumber: options.prNumber,
-      headSha: options.candidate?.headSha || options.currentRevisionRef || null,
-    }, result);
-  } catch (error) {
-    options.logger?.warn?.(`[watcher] operator notice closer observation failed: ${error.message}`);
-  }
+  recordNotice(result);
   const decision = closerAuthoredStaleSink.value?.decision;
   const final = decision && decision !== 'not-applicable' && result && typeof result === 'object'
     && !result.closerAuthoredStale
@@ -1011,6 +1015,18 @@ function closureWaitProgress(result, startedAt) {
   if (!Number.isFinite(launchAt)) return {};
   if (result.closerLaunchBoundMs) return { launchWait: { startedAt: launchAt, boundMs: result.closerLaunchBoundMs } };
   return { startedAt: Math.max(launchAt, Number.isFinite(startedAt) ? startedAt : launchAt) };
+}
+
+async function remediationOperatorHold(rootDir, repo, prNumber, reviewRow, shared) {
+  const decision = shared.decision;
+  if (decision.action !== 'remediate' || hasLiveRemediationJob(shared.snapshot)) return null;
+  const stop = await remediationOperatorStop(rootDir, { repo, prNumber, headSha: decision.head }, reviewRow);
+  if (!stop) return null;
+  const nextAction = { head: decision.head, action: 'operator-hold', actor: 'operator',
+    reason: stop.code, deadline: null, queue: { intent: 'none', deferredBy: null } };
+  return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, needsOperator: true,
+    reason: stop.code, remediationOperatorStop: true, nextAction,
+    closureOwner: closureOwnerFromDecision(nextAction) }, { amaEnabled: true });
 }
 
 // STRICTSETTLED-01: a `remediate` decision with no live job requeues the PR's
@@ -2725,6 +2741,8 @@ async function dispatchAmaClosureFor({
       return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
         reason: decision.reason, nextAction: decision, retryAfterMs: 30_000 }, { amaEnabled: true });
     }
+    const operatorHold = await remediationOperatorHold(rootDir, repoPath, prNumber, reviewStateRow, shared);
+    if (operatorHold) return operatorHold;
     let boundedWait = null;
     try {
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber,
@@ -3079,6 +3097,8 @@ async function dispatchAmaClosureFor({
   const [owner, name] = repoPath.split('/');
   if (['review', 'remediate', 'wait-for-CI'].includes(shared.decision.action)) {
     const decision = shared.decision;
+    const operatorHold = await remediationOperatorHold(rootDir, repoPath, prNumber, reviewStateRow, shared);
+    if (operatorHold) return operatorHold;
     let boundedWait = null;
     try {
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head,

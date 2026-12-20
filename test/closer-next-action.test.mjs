@@ -1651,3 +1651,143 @@ for (const [name, workerRows, deadline, reclaimed, probes] of [
   const stored = readHammerRetryCapLedger(rootDir, subject).repairEpochs[0];
   assert.equal(stored.terminalReason, reclaimed ? 'owner-expired' : undefined);
 });
+
+for (const bucket of ['stopped', 'stopped-archived/2026-12']) {
+  test(`NEEDSOPNOTICE-01: operator stop in ${bucket} pages once per head and code`, async t => {
+    const { args, waits, effects } = redCiFixture(t);
+    const { buildAdversarialGateSnapshot, pickAdversarialGateStatus } = await import('../src/adversarial-gate-status.mjs');
+    const { maybeDeliverOperatorDecisionNotice } = await import('../src/operator-decision-notice.mjs');
+    const repo = args.repoPath = args.reviewStateRow.repo = 'example/fixture.kb';
+    args.candidate.statusCheckRollup = [];
+    args.candidate.baseRefName = 'main';
+    args.env = { ...process.env, HQ_REPO_ROOT: args.rootDir, HQ_ROOT: args.rootDir };
+    const policyDir = join(args.rootDir, 'modules', 'worker-pool');
+    mkdirSync(policyDir, { recursive: true });
+    writeFileSync(join(policyDir, 'kb-repos.json'), JSON.stringify({ repos: { 'fixture.kb': {} }, sourceAgents: {} }));
+    args.kbNoRequiredChecksImpl = async () => true;
+    const prNumber = args.prNumber = args.reviewStateRow.pr_number = 9;
+    const dir = join(args.rootDir, 'data', 'follow-up-jobs', bucket);
+    mkdirSync(dir, { recursive: true });
+    const code = 'batch-kb-source-agent-unattributable';
+    const writeStop = (head, stopCode, needsOperator) => {
+      const path = join(dir, `${followUpJobFilePrefix(repo, prNumber)}synthetic.json`);
+      writeFileSync(`${path}.tmp`, JSON.stringify({
+        schemaVersion: FOLLOW_UP_JOB_SCHEMA_VERSION,
+        repo, prNumber, revisionRef: head, status: 'stopped', createdAt: AT, stoppedAt: AT,
+        failure: { needsOperator }, remediationWorker: { state: 'never-spawned' },
+        remediationPlan: { currentRound: 1, maxRounds: 3, stop: { code: stopCode, reason: 'Synthetic attribution failure' } },
+        reviewBody: args.reviewStateRow.review_body,
+      }));
+      fs.renameSync(`${path}.tmp`, path);
+    };
+    const alerts = [];
+    const pass = async headSha => {
+      args.candidate.headSha = args.currentRevisionRef = args.reviewStateRow.reviewer_head_sha = headSha;
+      const result = await maybeDispatchAmaClosureFor(args);
+      const id = { repo, prNumber, headSha };
+      const snapshot = await buildAdversarialGateSnapshot(args.rootDir, { ...id, reviewRow: args.reviewStateRow });
+      await maybeDeliverOperatorDecisionNotice({ rootDir: args.rootDir, ...id,
+        decision: pickAdversarialGateStatus(snapshot), reviewRow: args.reviewStateRow,
+        readLivePR: async () => ({ state: 'OPEN', headRefOid: headSha }),
+        deliverAlertFn: async (...alert) => alerts.push(alert), logger: quiet });
+      return result;
+    };
+    writeStop(HEAD, code, true);
+    const result = await pass(HEAD);
+    assert.equal(result.nextAction.actor, 'operator');
+    assert.equal(result.reason, code);
+    assert.deepEqual(waits, []);
+    assert.ok(!effects.some(([kind]) => kind === 'closer' || kind === 'daemon'));
+    assert.equal(alerts.length, 1);
+    assert.ok(alerts[0][0].includes(`${repo}#${prNumber}@${HEAD}`));
+    assert.ok(alerts[0][0].includes(`Remediation stop: ${code}`));
+    assert.match(alerts[0][0], /correct the cited source trailer or policy, then rearm/);
+    assert.equal(alerts[0][1].payload.remediation_stop_reason, 'Synthetic attribution failure');
+    const key = createHash('sha256').update(`${repo}#${prNumber}`).digest('hex');
+    const receipt = JSON.parse(fs.readFileSync(join(args.rootDir, 'data', 'operator-decision-notices', `${key}.json`)));
+    assert.equal(receipt.remediationStopNotices[JSON.stringify([HEAD, code])], true);
+    await pass(HEAD);
+    assert.equal(alerts.length, 1);
+
+    writeStop(HEAD, 'another-operator-stop', true);
+    await pass(HEAD);
+    assert.equal(alerts.length, 2);
+    writeStop(HEAD, code, true);
+    await pass(HEAD);
+    assert.equal(alerts.length, 2);
+    writeStop(OLD, code, true);
+    assert.equal((await pass(OLD)).nextAction.actor, 'operator');
+    assert.equal(alerts.length, 3);
+
+    writeStop(OLD, 'manual-stop', false);
+    assert.equal((await pass(OLD)).nextAction.actor, 'remediator');
+    assert.equal(alerts.length, bucket === 'stopped' ? 4 : 3, 'ordinary stop keeps its existing notice behavior');
+  });
+}
+
+test('NEEDSOPNOTICE-01: a merged PR with an archived operator stop leaves no notice or alert', async t => {
+  const rootDir = root(t);
+  const { maybeDeliverOperatorDecisionNotice } = await import('../src/operator-decision-notice.mjs');
+  const repo = 'example/fixture.kb';
+  const prNumber = 9;
+  const reviewBody = '## Blocking issues\n- Synthetic defect\n## Verdict\nRequest changes';
+  const dir = join(rootDir, 'data', 'follow-up-jobs', 'stopped-archived', '2026-12');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${followUpJobFilePrefix(repo, prNumber)}synthetic.json`), JSON.stringify({
+    schemaVersion: FOLLOW_UP_JOB_SCHEMA_VERSION,
+    repo, prNumber, revisionRef: HEAD, status: 'stopped', createdAt: AT, stoppedAt: AT, reviewBody,
+    failure: { needsOperator: true, code: 'batch-kb-source-agent-unattributable' },
+    remediationWorker: { state: 'never-spawned' },
+  }));
+  const options = { rootDir, repo, prNumber, headSha: HEAD, decision: { reason: 'blocking-review' },
+    reviewRow: { reviewer_head_sha: HEAD, review_status: 'posted', pr_state: 'merged', review_body: reviewBody },
+    deliverAlertFn: async () => assert.fail('a merged PR must not enqueue a notice'), logger: quiet };
+  await maybeDeliverOperatorDecisionNotice({ ...options, terminal: true,
+    readLivePR: async () => assert.fail('a terminal subject must not require a live lookup') });
+  // The PR can merge after the watcher enqueues an open subject for processing.
+  let liveReads = 0;
+  await maybeDeliverOperatorDecisionNotice({ ...options, reviewRow: { ...options.reviewRow, pr_state: 'open' },
+    readLivePR: async () => { liveReads++; return { state: 'MERGED', headRefOid: HEAD }; } });
+  assert.equal(liveReads, 1);
+  assert.equal(fs.existsSync(join(rootDir, 'data', 'operator-decision-notices')), false);
+});
+
+for (const priorReceipt of [false, true]) {
+  test(`NEEDSOPNOTICE-01: an ordinary closer hold survives ${priorReceipt ? 'a stop receipt' : 'an omitted live reader'}`, async t => {
+    const rootDir = root(t);
+    const { maybeDeliverOperatorDecisionNotice, recordOperatorNoticeCloserOutcome } = await import('../src/operator-decision-notice.mjs');
+    const identity = { repo: 'example/widgets', prNumber: 9, headSha: HEAD };
+    const reviewRow = { reviewer_head_sha: HEAD, review_status: 'posted',
+      review_body: '## Blocking issues\n- Synthetic defect\n## Verdict\nRequest changes' };
+    const stopped = getFollowUpJobDir(rootDir, 'stopped');
+    mkdirSync(stopped, { recursive: true });
+    writeFileSync(join(stopped, `${followUpJobFilePrefix(identity.repo, identity.prNumber)}synthetic.json`), JSON.stringify({
+      repo: identity.repo, prNumber: identity.prNumber, revisionRef: HEAD,
+      status: 'stopped', stoppedAt: AT, failure: { needsOperator: true, code: 'synthetic-hold' },
+    }));
+    const alerts = [];
+    const options = { rootDir, ...identity, reviewRow, logger: quiet,
+      deliverAlertFn: async (_message, event) => alerts.push(event.payload) };
+    const readLivePR = async () => ({ state: 'OPEN', headRefOid: HEAD });
+    if (priorReceipt) {
+      await maybeDeliverOperatorDecisionNotice({ ...options, readLivePR, decision: { reason: 'blocking-review' } });
+      assert.equal(alerts.pop().remediation_stop_code, 'synthetic-hold');
+    }
+    await maybeDeliverOperatorDecisionNotice({ ...options, decision: { reason: 'review-settled' },
+      readLivePR: async () => assert.fail('a cleared review must not look up the live PR for a stop notice') });
+    // An open archive path that cannot be scanned makes an unnecessary lookup fail.
+    writeFileSync(getFollowUpJobDir(rootDir, 'stoppedArchived'), '');
+    if (priorReceipt) {
+      await maybeDeliverOperatorDecisionNotice({ ...options, readLivePR, decision: { reason: 'operator-approved' } });
+      await maybeDeliverOperatorDecisionNotice({ ...options, reviewRow: { ...reviewRow,
+        review_body: '## Verdict\nComment only' }, readLivePR, decision: { reason: 'remediation-stopped' } });
+      rmSync(getFollowUpJobDir(rootDir, 'stoppedArchived'));
+    }
+    recordOperatorNoticeCloserOutcome(rootDir, identity, { needsOperator: true, reason: 'hammer-retry-cap' });
+    await maybeDeliverOperatorDecisionNotice({ ...options, ...(priorReceipt ? { readLivePR } : {}),
+      decision: { reason: 'remediation-stopped', operatorDecisionRequired: true } });
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].reason, 'retry-cap');
+    assert.equal(alerts[0].remediation_stop_code, undefined);
+  });
+}

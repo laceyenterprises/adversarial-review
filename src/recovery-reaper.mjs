@@ -403,10 +403,17 @@ export function reapStaleRunningReviewerPasses({
   const stale = selectStaleRunningReviewerPasses(candidates, { now, thresholdMs });
   if (stale.length === 0) return { reaped: 0, passes: [] };
   const nowIso = parseTimestampMs(now) != null ? new Date(parseTimestampMs(now)).toISOString() : String(now);
+  // Leave owned claims and posted artifacts for the poll-time settlement transaction.
   const update = db.prepare(
-    `UPDATE reviewer_passes
+    `UPDATE reviewer_passes AS pass
         SET status = 'abandoned', ended_at = ?
-      WHERE pass_id = ? AND status = 'running' AND ended_at IS NULL`,
+      WHERE pass_id = ? AND status = 'running' AND ended_at IS NULL
+        AND COALESCE(TRIM(gh_comment_id), '') = ''
+        AND NOT EXISTS (
+          SELECT 1 FROM reviewed_prs AS pr
+           WHERE pr.repo = pass.repo AND pr.pr_number = pass.pr_number
+             AND pr.pr_state = 'open' AND pr.review_status = 'reviewing'
+        )`,
   );
   let reaped = 0;
   for (const pass of stale) {

@@ -137,7 +137,7 @@ import { readWatcherDrainMarker } from './watcher-drain-state.mjs';
 import { createWatcherReviewerQuotaPollFactory } from './watcher-reviewer-quota.mjs';
 import { domainPipelineGeminiSeatCount } from './reviewer-spawn-settle.mjs';
 import { createWatcherDiscoveryBatchDrain, createWatcherDispatchPriority, reconcileWatcherPriorityDiscoveryPending } from './watcher-dispatch-priority.mjs';
-import { reapRunningPassTimeouts } from './reviewer-pass-reaper.mjs';
+import { pageOverduePendingReviews, reapRunningPassTimeouts } from './reviewer-pass-reaper.mjs';
 import {
   ensureReviewStateSchema,
   listPendingMergeCloseouts,
@@ -1580,6 +1580,11 @@ async function pollOnceWithinBudget(
     postedReviewPriorityTargets: wakePayloadForPoll() || [],
     noProgressLaneGate: createNoProgressLaneGate({ rootDir: ROOT, watcherGeneration: watcherLaneGeneration }),
   }));
+  try {
+    await pageOverduePendingReviews({ db, rootDir: ROOT, repos: activeRepos, deliverAlert: defaultDeliverAlert });
+  } catch (error) {
+    console.warn(`[watcher] overdue pending review scan failed: ${error.message}`);
+  }
   } finally {
     try {
       await evaluateCloserHoldsForPoll({ rootDir: ROOT, hqRoot: resolveHqRoot(), subjects: holdSubjects, deliverAlertImpl: defaultDeliverAlert, logger: console });

@@ -565,6 +565,13 @@ owners. Offline coverage is in `test/reviewer-pass-settlement.test.mjs`. Existin
 smoke commands are unchanged; passive deployment acceptance is declared in
 `post-merge-verify.json`.
 
+The boot and periodic stale-state sweep preserve the pass for an open
+`reviewing` claim or a posted artifact so the normal watcher cycle can settle
+it. After admission, an overdue pending row without a running pass is visible
+through the existing progress-stalled operator alert and its durable per-head receipt.
+Offline coverage in `test/reviewer-timeout.test.mjs` exercises the boot and
+ceiling sweeps and pending alert eligibility.
+
 Absent runtime head inputs omit the optional pass-completion head fence.
 Posted-success recovery removes persisted and incoming failure metadata; timeout
 recovery preserves attribution added after its scan. The spawn's outer `finally`

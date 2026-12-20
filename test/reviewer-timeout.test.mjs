@@ -159,9 +159,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
 import {
+  pageOverduePendingReviews,
   POSTED_REVIEW_ARTIFACT_RECOVERY_CLASS,
   reapRunningPassTimeouts,
 } from '../src/reviewer-pass-reaper.mjs';
+import { reapStaleRunningReviewerPasses } from '../src/recovery-reaper.mjs';
 import { readCascadeState } from '../src/reviewer-cascade.mjs';
 import { DEFAULT_REVIEWER_LEASE_RECOVERY_MAX_ATTEMPTS } from '../src/reviewer-lease.mjs';
 import { recordReviewerPassProgress } from '../src/reviewer-pass-tokens.mjs';
@@ -175,6 +177,67 @@ function setupDb() {
   ensureReviewStateSchema(db);
   return { rootDir, db };
 }
+
+test('boot preserves claim evidence and one ceiling sweep rearms both heads', t => {
+  const { rootDir, db } = setupDb();
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  const startedAt = '2026-01-01T00:00:00.000Z';
+  const now = new Date('2026-01-01T08:00:00.000Z');
+  const log = { log() {}, warn() {}, error: error => assert.fail(String(error)) };
+  for (const [pr, head, reviewer] of [[1, 'a'.repeat(40), 'codex'], [2, 'b'.repeat(40), 'claude']]) {
+    db.prepare(`INSERT INTO reviewed_prs
+      (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref, reviewer_head_sha,
+       reviewer_session_uuid, reviewer_started_at, review_attempts)
+      VALUES ('test/repo', ?, ?, ?, 'reviewing', ?, ?, ?, ?, 1)`)
+      .run(pr, startedAt, reviewer, head, head, `session-${pr}`, startedAt);
+    db.prepare(`INSERT INTO reviewer_passes
+      (repo, pr_number, attempt_number, reviewer_class, pass_kind, started_at, status, head_sha, metadata_json)
+      VALUES ('test/repo', ?, 2, ?, 'rereview', ?, 'running', ?, ?)`)
+      .run(pr, reviewer, startedAt, head, JSON.stringify({ reviewerSessionUuid: `session-${pr}`, lastProgressAt: startedAt }));
+  }
+  db.prepare(`INSERT INTO reviewer_passes
+    (repo, pr_number, attempt_number, reviewer_class, pass_kind, started_at, ended_at, status, verdict, head_sha, gh_comment_id)
+    VALUES ('test/repo', 2, 1, 'gemini', 'first-pass', ?, ?, 'completed', 'comment-only', ?, '123')`)
+    .run(startedAt, startedAt, 'b'.repeat(40));
+  assert.equal(reapStaleRunningReviewerPasses({ db, now: now.toISOString(), logger: log }).reaped, 0);
+  const result = reapRunningPassTimeouts({ db, rootDir, now: () => now, log });
+  assert.equal(result.reaped, 2);
+  assert.equal(result.reviewClaimsReleased, 2);
+  const failed = db.prepare(`SELECT json_extract(metadata_json, '$.failureReason') AS reason
+    FROM reviewer_passes WHERE status = 'failed'`).all();
+  assert.deepEqual(failed.map(row => row.reason), ['reviewer-ceiling', 'reviewer-ceiling']);
+  assert.deepEqual(db.prepare('SELECT review_status FROM reviewed_prs ORDER BY pr_number').pluck().all(),
+    ['pending-upstream', 'pending-upstream']);
+  assert.equal(db.prepare(`SELECT COUNT(*) FROM reviewer_passes WHERE status = 'completed' AND verdict = 'comment-only'`).pluck().get(), 1);
+});
+
+test('overdue pending review alerts use the head-scoped progress event and exclude running passes', async t => {
+  const { rootDir, db } = setupDb();
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  const head = 'a'.repeat(40);
+  const startedAt = '2026-01-01T00:00:00.000Z';
+  const insert = db.prepare(`INSERT INTO reviewed_prs
+    (repo, pr_number, reviewed_at, reviewer, review_status, revision_ref)
+    VALUES ('test/repo', ?, ?, 'codex', 'pending', ?)`);
+  insert.run(1, startedAt, head);
+  insert.run(2, startedAt, head);
+  insert.run(3, '2026-01-01T00:04:30.000Z', head);
+  db.prepare(`INSERT INTO reviewer_passes
+    (repo, pr_number, attempt_number, reviewer_class, pass_kind, started_at, status, head_sha)
+    VALUES ('test/repo', 2, 1, 'codex', 'first-pass', ?, 'running', ?)`).run(startedAt, head);
+  const alerts = [];
+  const options = {
+    db, rootDir, repos: ['test/repo'], now: Date.parse('2026-01-01T00:05:00.000Z'),
+    deliverAlert: async (_, alert) => alerts.push(alert),
+  };
+  await pageOverduePendingReviews(options);
+  await pageOverduePendingReviews(options);
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].event, 'adversarial_review.pr_progress_stalled');
+  const { repo, prNumber, headSha, flags } = alerts[0].payload;
+  assert.deepEqual({ repo, prNumber, headSha }, { repo: 'test/repo', prNumber: 1, headSha: head });
+  assert.equal(flags[0].details.deadlineAt, '2026-01-01T00:05:00.000Z');
+});
 
 test('pass heartbeat persists at most once per 30 seconds for its claimed session', () => {
   const { rootDir, db } = setupDb();

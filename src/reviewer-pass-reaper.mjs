@@ -22,6 +22,9 @@ import { hasGeneratedReviewHygieneHold } from './reviewer-generated-review-deliv
 import { verifyPgidIdentitySync } from './process-group-identity.mjs';
 import { bouncedPostedReviewSettleSql, isDaemonBounceFailure } from './daemon-bounce-recovery.mjs';
 import { calculateReviewerCeilingSeconds, resolveReviewerCeilingConfig, resolveReviewerIdleTimeoutSeconds } from './reviewer-timeout-model.mjs';
+import { NEXT_ACTION_DEADLINE_MS } from './pr-next-action.mjs';
+import { readNoProgressLane } from './watcher-no-progress-lane.mjs';
+import { ensureTtmOwnerSchema, pageTtmStuckFlags } from './ttm-owner.mjs';
 import {
   resolveHandoffConfig,
   signalFollowUpDaemonWake,
@@ -740,6 +743,40 @@ function reapRunningPassTimeouts({
   };
 }
 
+async function pageOverduePendingReviews({ db, rootDir, repos, deliverAlert, now = Date.now(), log = console }) {
+  const watched = new Set(repos);
+  const flags = [];
+  const rows = db.prepare(`
+    SELECT repo, pr_number, revision_ref, reviewer_head_sha, head_wait_started_at,
+           rereview_requested_at, last_attempted_at, reviewed_at
+      FROM reviewed_prs AS pr
+     WHERE pr_state = 'open' AND is_draft = 0 AND review_status IN ('pending', 'pending-upstream')
+       AND NOT EXISTS (
+         SELECT 1 FROM reviewer_passes AS pass
+          WHERE pass.repo = pr.repo AND pass.pr_number = pr.pr_number
+            AND pass.status = 'running' AND pass.ended_at IS NULL
+       )`).all();
+  for (const row of rows) {
+    const { repo, pr_number: prNumber } = row;
+    const headSha = row.revision_ref || row.reviewer_head_sha;
+    if (!headSha || !watched.has(repo)) continue;
+    const lane = readNoProgressLane(rootDir, { repo, prNumber }, { logger: log });
+    const selected = lane?.nextAction;
+    const anchor = [row.head_wait_started_at, row.rereview_requested_at, row.last_attempted_at, row.reviewed_at]
+      .map(parseTimestampMs).find(at => at !== null);
+    const deadline = selected?.head === headSha && selected.actor === 'reviewer' && selected.action === 'review'
+      ? parseTimestampMs(selected.deadline?.at) : null;
+    const dueAt = deadline ?? (anchor == null ? Infinity : anchor + NEXT_ACTION_DEADLINE_MS.admission);
+    if (now < dueAt) continue;
+    const deadlineAt = new Date(dueAt).toISOString();
+    flags.push({ repo, prNumber, flagKind: 'review-admission-overdue', progressClass: 'stuck',
+      details: { headSha, deadlineAt, stallReason: `pending without a running reviewer since deadline ${deadlineAt}` } });
+  }
+  if (flags.length === 0) return;
+  ensureTtmOwnerSchema(db);
+  await pageTtmStuckFlags(db, flags, { deliverAlertFn: deliverAlert, observedAt: new Date(now).toISOString(), logger: log });
+}
+
 export {
   DEFAULT_RUNNING_PASS_TIMEOUT_SECONDS,
   idleReapSeconds,
@@ -747,6 +784,7 @@ export {
   POSTED_REVIEW_ARTIFACT_RECOVERY_CLASS,
   POSTED_REVIEW_ARTIFACT_RECOVERY_REASON,
   queueFollowUpForRecoveredPostedReview,
+  pageOverduePendingReviews,
   resolveRunningPassTimeoutSeconds,
   reapRunningPassTimeouts,
   shouldQueueRecoveredPostedReviewFollowUp,

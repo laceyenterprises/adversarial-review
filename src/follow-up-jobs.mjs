@@ -3610,7 +3610,11 @@ function computeFollowUpJobStoppedState({
   stopMetadata = null,
   jobUpdates = null,
 }) {
-  const currentRound = Number(currentJob?.remediationPlan?.currentRound || 0);
+  const plan = currentJob.remediationPlan || buildRemediationRoundPlan();
+  const claimedRound = getCurrentRound(currentJob);
+  const refundKbClaim = stopCode === KB_SOURCE_HOLD && remediationWorker?.state === 'never-spawned'
+    && claimedRound?.state === 'claimed' && !claimedRound.spawnedAt && !claimedRound.publishedHeadSha;
+  const currentRound = Number(plan.currentRound || 0) - Number(refundKbClaim);
   const maxRounds = Number(currentJob?.remediationPlan?.maxRounds || DEFAULT_MAX_REMEDIATION_ROUNDS);
   const stop = buildStopMetadata({
     code: stopCode,
@@ -3633,7 +3637,8 @@ function computeFollowUpJobStoppedState({
     completion: completion ?? currentJob.completion ?? null,
     failure: failure ?? currentJob.failure ?? null,
     remediationPlan: {
-      ...(currentJob.remediationPlan || buildRemediationRoundPlan()),
+      ...plan,
+      ...(refundKbClaim ? { currentRound, rounds: plan.rounds.filter(round => round !== claimedRound) } : {}),
       stopReason: stop.reason,
       stop,
       nextAction: null,
@@ -3643,7 +3648,7 @@ function computeFollowUpJobStoppedState({
   // Cap evidence belongs only to the stop that explicitly supplies it.
   delete nextJob.finalCapResult;
 
-  if (currentRound > 0 && getCurrentRound(nextJob)) {
+  if (!refundKbClaim && currentRound > 0 && getCurrentRound(nextJob)) {
     nextJob = updateCurrentRound(nextJob, (round) => ({
       ...round,
       state: 'stopped',
@@ -4043,7 +4048,8 @@ function isUnspawnedKbSourceHold(job) {
 function isRetriggerableStoppedFollowUpJob(job, { operatorLabelSatisfaction = null } = {}) {
   if (job?.status !== 'stopped') return false;
   return RETRIGGERABLE_STOP_CODE_SET.has(job?.remediationPlan?.stop?.code)
-    || isUnspawnedKbSourceHold(job)
+    || (job.remediationPlan?.stop?.code === KB_SOURCE_HOLD
+      && job.remediationWorker?.state === 'never-spawned')
     || operatorLabelSatisfiesStop(job, operatorLabelSatisfaction);
 }
 

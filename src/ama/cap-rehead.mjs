@@ -22,7 +22,7 @@ import { builderClassFromTitle, KNOWN_TAGS } from '../pr-title-tagging.mjs';
 import { resolveHqBin } from '../remediation-hq-dispatch.mjs';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { OPERATOR_HOLD_LABELS } from '../operator-hold-labels.mjs';
-import { isKbRepository, kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
+import { kbCommitGuidance, isKbRepository, kbNoRequiredChecks, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 import { dispatchConfigurationRefusal } from './dispatch-configuration-refusal.mjs';
 import { attestationRecordErrorDetails } from '../attestation-record-error.mjs';
@@ -183,7 +183,7 @@ export async function maybeDispatchCapRehead({ rootDir, repo, prNumber, headSha,
     const save = () => writeFileAtomic(file, JSON.stringify(ledger, null, 2) + '\n');
     const idempotencyKey = `cap-rehead.${createHash('sha256').update(JSON.stringify([repo.toLowerCase(), prNumber, headSha])).digest('hex')}`;
     const promptPath = file.replace(/\.json$/, `-${headSha}.prompt.md`);
-    writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}`);
+    writeFileAtomic(promptPath, `Verified dispatch context (retain the exact source head):\n${JSON.stringify({ repo, prNumber, oldHead: headSha, branch, updateMode })}\n\n${readFileSync(PROMPT, 'utf8')}${kbCommitGuidance(kbRoute.kbSourceAgent)}`);
     const argv = ['dispatch', '--idempotency-key', idempotencyKey,
       '--worker-class', dispatchClass, '--task-kind', 'coding',
       '--completion-shape', 'branch-push', '--required-outcome', 'push',

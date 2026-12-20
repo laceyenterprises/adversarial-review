@@ -421,6 +421,9 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
     if (!reason) {
       assert.equal(dispatches.length, 1);
       assert.equal(dispatches[0][dispatches[0].indexOf('--kb-source-agent') + 1], 'Sample-Writer');
+      assert.equal(dispatches[0][dispatches[0].indexOf('--worker-class') + 1], 'iq');
+      assert.match(readFileSync(dispatches[0][dispatches[0].indexOf('--prompt') + 1], 'utf8'),
+        /hq kb commit .*--source-agent "Sample-Writer"/);
       assert.equal(dispatches[0][dispatches[0].indexOf('--idempotency-key') + 1], `findings-batch-${pristine.batch_id}`);
       assert.equal(batch.launch_id, 'sample-preparation');
       assert.equal(batch.kb_source_agent, 'Sample-Writer');

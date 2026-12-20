@@ -1409,6 +1409,12 @@ including any unchanged edges, before refreshing the fingerprint. When the
 lifecycle graph changes, update the map and independent graph snapshot, then
 regenerate the diagrams with `diagrams()` in `test/helpers/smv-contracts.mjs`.
 
+A KB attribution hold on a claimed follow-up uses the existing `in_progress`
+to `stopped` edge. Settlement drops the unspawned claim from the round count
+and retains the stop reason. Explicit retrigger still uses `stopped` to
+`pending` and refunds older records that kept the claim until retrigger.
+The KB follow-up fixtures cover settlement and rearm at the round cap.
+
 Producer contract readers preserve each caller’s literal terminal policy and fail
 loudly if its canonical members drift from the producer vocabulary. Legacy aliases
 remain local compatibility policy. Dispatch-status probes have a separate vocabulary;

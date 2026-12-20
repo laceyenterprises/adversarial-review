@@ -14020,7 +14020,8 @@ test('KBCLOSE-01 an ambiguous KB source agent stops the claimed remediation for 
     { code: 'batch-kb-source-agent-unattributable', needsOperator: true });
   assert.match(readFileSync(path.join(stoppedDir, file), 'utf8'), /trailers disagree across source commits/);
   assert.equal(stopped.remediationWorker.state, 'never-spawned');
-  assert.equal(stopped.remediationPlan.currentRound, 1);
+  assert.equal(stopped.remediationPlan.currentRound, 0);
+  assert.deepEqual(stopped.remediationPlan.rounds, []);
   const requeued = requeueFollowUpJobForNextRound({ rootDir, jobPath: path.join(stoppedDir, file),
     requestedBy: 'operator', revisionRef: KB_HEAD });
   assert.equal(requeued.job.status, 'pending');

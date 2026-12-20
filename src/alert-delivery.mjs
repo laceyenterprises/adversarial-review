@@ -952,7 +952,7 @@ const FIXED_RECOVERY_EVENTS = Object.freeze([
   'ama.orphan_recovery.exhausted', 'ama.orphan_recovery.ownership-uncertain',
   'ama.orphan_recovery.store-error', ...HAMMER_OWNER_PAGE_EVENTS,
   'ama.orphan_recovery.missing-transition',
-  'ama_closer.pre_receipt_inspection_required',
+  'ama_closer.pre_receipt_inspection_required', 'ama_closer.kb_attribution_refused',
   'finalization.queue.infrastructure',
   'reviewer.agy_pinned_copy_stale',
   'ama.repair_epoch_cap',
@@ -1827,6 +1827,8 @@ async function deliverAlert(text, {
       doc.id = fixedAlertId(event, crypto.createHash('sha256').update(String(payload?.fingerprint)).digest('hex'));
     } else if (event === 'finalization.queue.infrastructure') {
       doc.id = fixedAlertId('queue-infrastructure', crypto.createHash('sha256').update(String(payload?.causeKey)).digest('hex'));
+    } else if (event === 'ama_closer.kb_attribution_refused') {
+      doc.id = fixedAlertId(event, crypto.createHash('sha256').update(`${payload?.repo}#${payload?.prNumber}@${payload?.headSha}`).digest('hex'));
     } else if (event === 'ama_closer.pre_receipt_inspection_required') {
       // Same attempt, including a crash after enqueue but before alertedAt.
       doc.id = fixedAlertId(event, crypto.createHash('sha256').update(JSON.stringify([

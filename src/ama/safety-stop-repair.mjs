@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { buildLegacyHqRemediationDispatchArgs } from '../remediation-dispatch-mode.mjs';
-import { applyKbDispatchRoute, resolveKbDispatchRoute } from '../kb-repository.mjs';
+import { kbCommitGuidance, applyKbDispatchRoute, resolveKbDispatchRoute } from '../kb-repository.mjs';
 import { pickRemediationWorkerClass } from '../remediation-worker-routing.mjs';
 import { parseDispatchJsonOutput, readDispatchReceipt } from '../producer-contracts/dispatch-receipt.mjs';
 import { loadConfigCached } from '../config-loader.mjs';
@@ -86,7 +86,7 @@ export async function dispatchSafetyStopRepair({ rootDir, repo, prNumber, headSh
     'Run bounded relevant offline validation and push this PR update. Do not merge, change labels, relax gates,',
     'edit leases or review state, dispatch another worker, or open another PR. This is the single repair attempt.',
   ].join('\n');
-  writeFileAtomic(promptPath, `${brief}\n`);
+  writeFileAtomic(promptPath, `${brief}\n${kbCommitGuidance(kbRoute.kbSourceAgent)}`);
   // A re-armed submit (RECOVERYREARM-01) already holds this charge; HQ dedupes on the same key.
   if (!ledger?.chargedDispatchKeys?.includes(dispatchKey) && !reserveHammerRepairDispatch(rootDir, { repo, prNumber },
     { jobKey, headSha, dispatchKey, lifetimeDispatchCeiling: cfg.hammerLifetimeDispatchCeiling, refusal })) return refuse('hammer-budget-exhausted');

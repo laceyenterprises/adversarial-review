@@ -27,7 +27,7 @@ import {
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { summarizeChecksConclusion } from './checks-summary.mjs';
-import { resolveKbDispatchRoute } from './kb-repository.mjs';
+import { kbCommitGuidance, resolveKbDispatchRoute } from './kb-repository.mjs';
 import { createLogChangeGate } from './log-change-gate.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import {
@@ -2567,7 +2567,7 @@ async function dispatchMergeAgentForPRWithinRepositoryCycle({
     return { decision: 'dispatch-deferred', reason: kbRoute.hold || 'kb-source-read-deferred',
       needsOperator: Boolean(kbRoute.hold), detail: kbRoute.detail || kbRoute.deferred };
   }
-  const prompt = buildMergeAgentPrompt(job, { trigger });
+  const prompt = buildMergeAgentPrompt(job, { trigger }) + kbCommitGuidance(kbRoute.kbSourceAgent);
   const promptPath = writeMergeAgentPrompt(rootDir, job, prompt, { dispatchedAt: now });
   const dispatchPriority = resolveMergeAgentDispatchPriority(trigger);
 

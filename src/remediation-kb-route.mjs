@@ -26,7 +26,7 @@ export async function resolveClaimedKbRemediation({ rootDir, claimed, env, execF
       jobPath: requeued.jobPath } };
   }
   if (route.hold) {
-    // Explicit retrigger refunds this unspawned claim and rechecks source policy.
+    // Settle the unspawned claim without spending a round. An explicit retrigger rechecks policy.
     const stopped = markFollowUpJobStopped({ rootDir, jobPath: claimed.jobPath, stoppedAt: now(),
       stopCode: route.hold, stopReason: route.detail, sourceStatus: 'in_progress',
       commentDeliveryExemption: 'no-remediation-started',

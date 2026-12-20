@@ -25,7 +25,7 @@ export function readFindingBatchKbPolicy(env) {
       || env.AGENT_OS_DEPLOY_CHECKOUT?.trim() || deployCheckoutFromReviewModule(moduleRoot);
     if (!checkout) return null;
     const content = readFileSync(join(checkout, 'modules/worker-pool/kb-repos.json'), 'utf8');
-    const { repos, sourceAgents } = JSON.parse(content);
+    const { repos, sourceAgents, interactiveSourceAgent } = JSON.parse(content);
     if (!isObject(repos) || !isObject(sourceAgents)) return null;
     const agents = new Map();
     for (const [agent, entry] of Object.entries(sourceAgents)) {
@@ -37,6 +37,7 @@ export function readFindingBatchKbPolicy(env) {
       hash: createHash('sha256').update(content).digest('hex'),
       repos: new Set(Object.keys(repos).map(kbRepoSlug)),
       agents,
+      interactiveSourceAgent,
     };
   } catch {
     // Standalone installs may have no checkout. Dispatch still enforces its
@@ -122,9 +123,12 @@ export async function findingBatchKbSource({ policy, repo, sources, env, execFil
     const reviewedIndex = reviewedPositions.reduce((latest, index) => Math.max(latest, index), 0);
     const reviewedCommits = commits.slice(0, reviewedIndex + 1).filter(commit => !(commit.parents?.length > 1));
     if (!reviewedCommits.length) return { detail: `source PR #${prNumber} has no reviewed non-merge commits` };
-    for (const commit of reviewedCommits) {
-      const source = commitSourceAgent(commit.commit?.message);
-      if (!source) return { detail: `source PR #${prNumber} has a missing or conflicting KB-Source-Agent trailer` };
+    const attributed = reviewedCommits.map(commit => ({ sha: commit.sha,
+      source: commitSourceAgent(commit.commit.message) }));
+    const missingCommits = attributed.filter(commit => !commit.source).map(commit => commit.sha);
+    if (missingCommits.length) return { missingCommits,
+      detail: `source PR #${prNumber} has a missing or conflicting KB-Source-Agent trailer` };
+    for (const { source } of attributed) {
       if (agent && agent !== source) return { detail: 'KB-Source-Agent trailers disagree across source commits' };
       agent = source;
     }

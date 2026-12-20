@@ -14,7 +14,7 @@ export function hammerPublicationFailureReason(error) {
 
 export function hammerPublicationFailureOutcome(error) {
   if (error?.gitCredentialRefreshFailed) return 'git-credential-refresh-failed';
-  if (error?.phaseOutcome && error.phaseOutcome !== 'source-publication-refused') return error.phaseOutcome;
+  if (typeof error?.phaseOutcome === 'string' && error.phaseOutcome) return error.phaseOutcome;
   return error?.code === RATE_LIMIT_LOCK_TIMEOUT
     ? 'source-publication-rate-limit-lock-timeout' : 'source-publication-refused';
 }

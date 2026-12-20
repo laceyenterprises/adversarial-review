@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
+import { hammerPublicationFailureOutcome, hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { hammerGhCall, hammerNetworkCall } from '../src/ama/hammer-api-network.mjs';
 import { activeHammerPublication, hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
 import { RATE_LIMIT_LOCK_TIMEOUT } from '../src/rate-limit-throttle.mjs';
@@ -86,6 +86,17 @@ test('API mutation refusal classifies a moved source without adopting a foreign 
     assert.equal(result.observedHead, undefined);
     assert.equal(result.mutationUncertain, true, 'head movement alone cannot settle an ambiguous mutation');
   }
+});
+
+test('publication preserves an explicit closer refusal on a typed lock timeout', () => {
+  const error = Object.assign(new Error('recording lock unavailable'), {
+    code: RATE_LIMIT_LOCK_TIMEOUT,
+    rateLimitBridgeAction: 'record',
+    phaseOutcome: 'source-publication-refused',
+  });
+  const outcome = hammerPublicationFailureOutcome(error);
+  assert.equal(outcome, 'source-publication-refused');
+  assert.equal(registeredHammerStopOrigin(outcome), 'closer');
 });
 
 test('publication preserves the GitHub budget lock timeout as an infrastructure refusal', async () => {

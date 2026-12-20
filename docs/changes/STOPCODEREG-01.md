@@ -29,7 +29,9 @@ have landed. A verification lock timeout after GitHub returns the created
 commit OID also reports `source-publication-refused` and retains the observed
 OID with uncertain custody. The transport retries typed `admit` and `wait`
 lock timeouts within its existing bounds. It skips retry for `record`
-timeouts to avoid replaying a mutation.
+timeouts to avoid replaying a mutation. The publication failure classifier
+preserves an explicit `source-publication-refused` outcome when the error also
+carries a typed lock timeout.
 
 ## Verification
 

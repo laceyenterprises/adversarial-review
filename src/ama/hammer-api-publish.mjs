@@ -1,5 +1,6 @@
 import { isPublicHygieneRepo } from '../public-hygiene.mjs';
 import { filterGitHubBody } from '../github-outbound-body.mjs';
+import { RATE_LIMIT_LOCK_TIMEOUT } from '../rate-limit-throttle.mjs';
 // Child-process messages can embed the complete stderr (including repeated
 // finding text). Keep only the first line of each diagnostic, with a fixed cap.
 // Never walk .error/.cause/.output or serialize the child error graph.
@@ -14,12 +15,8 @@ export function hammerPublicationFailureReason(error) {
 export function hammerPublicationFailureOutcome(error) {
   if (error?.gitCredentialRefreshFailed) return 'git-credential-refresh-failed';
   if (error?.phaseOutcome && error.phaseOutcome !== 'source-publication-refused') return error.phaseOutcome;
-  // The synchronous GitHub budget bridge reports the lock exception on stderr.
-  const message = String(error?.message ?? '');
-  const bridge = /^Command failed: [^\r\n]*[/ ]metered-gh\.mjs (?:admit|wait|record|limited)(?:\r?\n|$)/.test(message);
-  const lockTimeout = /^Timed out waiting for rate-limit lock: \S/.test(message)
-    || (bridge && /^Error: Timed out waiting for rate-limit lock: \S/m.test(String(error?.stderr ?? '')));
-  return lockTimeout ? 'source-publication-rate-limit-lock-timeout' : 'source-publication-refused';
+  return error?.code === RATE_LIMIT_LOCK_TIMEOUT
+    ? 'source-publication-rate-limit-lock-timeout' : 'source-publication-refused';
 }
 
 // Only a pre-mutation incompatibility can authorize trying another transport.
@@ -55,6 +52,10 @@ export async function publishHammerTree({ repo, branch, expectedHead, localTree,
     // trusting transport-specific error text. A known created commit must keep
     // its verification failure and custody; never adopt a foreign tip as ours.
     if (!publishedHead) {
+      // Recording runs after gh returns. The mutation may already have landed.
+      if (error?.code === RATE_LIMIT_LOCK_TIMEOUT && error.rateLimitBridgeAction === 'record') {
+        phaseOutcome = 'source-publication-refused';
+      }
       try {
         const live = await api(`repos/${repo}/branches/${encodeURIComponent(branch)}`);
         const head = live?.commit?.sha;

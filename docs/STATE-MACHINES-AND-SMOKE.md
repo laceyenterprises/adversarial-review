@@ -33,9 +33,12 @@ stale leases and transport timeout budgets.
 
 Terminal documentation-currency, base-policy and branch-protection refusals
 record the reported code as a world stop. A source publication refusal with
-the GitHub budget lock timeout diagnostic records
+a typed GitHub budget lock timeout records
 `source-publication-rate-limit-lock-timeout` as infrastructure and uses the
-existing re-drive. Publication still retains uncertain custody when applicable.
+existing re-drive. An observed source move takes precedence. A timeout while
+recording the mutation response retains `source-publication-refused` and
+uncertain custody if the source move cannot be confirmed. The commit may
+already have landed.
 
 When the review-only CI wait confirms a conflicting published head with two
 minutes of unchanged base and external checks, the controller proceeds to the

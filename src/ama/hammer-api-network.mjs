@@ -2,6 +2,7 @@ import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import { execFileSync } from 'node:child_process';
 import { isTransientGhError } from '../gh-cli.mjs';
 import { meteredExecFileSync } from '../metered-gh.mjs';
+import { RATE_LIMIT_LOCK_TIMEOUT } from '../rate-limit-throttle.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // CLI subprocess fixtures can replace sleep before the entrypoint loads.
@@ -11,6 +12,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 export const hammerNetworkClock = { sleep: pause };
 
 export function isTransientHammerNetworkError(command, error) {
+  // The record action may have failed after a successful GitHub mutation.
+  if (error?.code === RATE_LIMIT_LOCK_TIMEOUT) return false;
   return isTransientGhError(error) || (command === 'git'
     && /timed out|TLS|SSL|early EOF|RPC failed|remote end hung up unexpectedly|HTTP.*5\d\d/i.test(String(error.stderr || error.message)));
 }

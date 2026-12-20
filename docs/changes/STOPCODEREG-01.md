@@ -20,9 +20,12 @@ HQ formats those fields as `<original> (unregistered) (infrastructure)`.
 ## Interface changes
 
 Source publication reports `source-publication-rate-limit-lock-timeout`
-as infrastructure when the GitHub budget lock times out. A confirmed source
-move takes precedence. Generic `source-publication-refused` retains its
-closer classification.
+as infrastructure when the GitHub budget lock reports a typed timeout. The
+metering bridge preserves the timeout code across the subprocess boundary. A
+confirmed source move takes precedence. A timeout recording the mutation
+response retains the closer-classified `source-publication-refused` and
+uncertain custody if readback cannot confirm a move. The commit may already
+have landed.
 
 ## Verification
 
@@ -31,3 +34,8 @@ passed all 22 cases. The rendered procedure fixture also exercises propagation
 of the typed timeout through the shell publication stop. `npm run lint`
 reported zero errors. `npm run typecheck:contracts` and
 `bash demo/research-finding-walkthrough.sh` passed.
+
+Remediation ran `npm test -- test/hamselferrors-01.test.mjs test/hammer-api-publish.test.mjs test/mrq-02-unregistered-stop-code.test.mjs`.
+All 40 cases passed, including the six stop-origin pins and the real bridge
+recording timeout after a successful mutation. The SMV graph and owner-document
+contract checks, lint, contract typecheck and offline walkthrough also passed.

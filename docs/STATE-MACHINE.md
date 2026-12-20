@@ -2465,8 +2465,10 @@ when the source moves or the candidate is behind the authoritative PR head.
 Unavailable source or rewrite proof can stop with `source-publication-refused`.
 A GitHub budget lock timeout during source publication uses the infrastructure
 stop `source-publication-rate-limit-lock-timeout`. An observed source move
-still takes precedence, and publication custody remains uncertain where
-the write cannot be confirmed.
+still takes precedence. If GitHub returned before the metering bridge timed
+out recording the mutation response and readback cannot confirm a move,
+use the ordinary `source-publication-refused` stop and retain uncertain
+publication custody. The commit may already have landed.
 An unreadable public attribution check uses `publish-head-read-failed` and
 refunds a custody reservation. A public rebase retries an unreadable check
 within its branch-update budget. A confirmed public attribution violation uses

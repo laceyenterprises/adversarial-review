@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hammerPublicationFailureReason, publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { hammerGhCall, hammerNetworkCall } from '../src/ama/hammer-api-network.mjs';
+import { activeHammerPublication, hammerPublicationPath, withHammerPublication } from '../src/ama/hammer-publication-ownership.mjs';
+import { RATE_LIMIT_LOCK_TIMEOUT } from '../src/rate-limit-throttle.mjs';
 import { registeredHammerStopOrigin } from '../src/ama/hammer-stop-origin.mjs';
 import { fleetCommitIdentityMatches, fetchHammerHeadRange } from '../src/ama/hammer-head-validation.mjs';
 const apiCommit = JSON.parse(readFileSync(new URL('./fixtures/hammer-commits/api.json', import.meta.url)));
@@ -73,18 +75,21 @@ test('API mutation refusal classifies a moved source without adopting a foreign 
 
 test('publication preserves the GitHub budget lock timeout as an infrastructure refusal', async () => {
   const diagnostic = 'Timed out waiting for rate-limit lock: /fixture/github-budget.lock';
-  const bridgeError = Object.assign(new Error('Command failed: node metered-gh.mjs record'), {
-    stderr: Buffer.from(`file:///fixture/rate-limit-throttle.mjs:615\n\nError: ${diagnostic}\n    at fixture\n`),
+  const admissionError = Object.assign(new Error('budget lock unavailable'), {
+    code: RATE_LIMIT_LOCK_TIMEOUT, rateLimitBridgeAction: 'admit',
   });
   const timeout = 'source-publication-rate-limit-lock-timeout';
   const expectedHead = 'a'.repeat(40);
   for (const [error, liveHead, phaseOutcome] of [
-    [new Error(diagnostic), expectedHead, timeout],
-    [bridgeError, expectedHead, timeout],
-    [bridgeError, published, 'head-changed'],
+    [admissionError, expectedHead, timeout],
+    [admissionError, published, 'head-changed'],
+    [Object.assign(new Error('recording lock unavailable'), {
+      code: RATE_LIMIT_LOCK_TIMEOUT, rateLimitBridgeAction: 'record',
+    }), published, 'head-changed'],
+    [new Error(diagnostic), expectedHead, 'source-publication-refused'],
     [new Error('source ancestry unproven'), expectedHead, 'source-publication-refused'],
     [new Error(`remote body mentions ${diagnostic}`), expectedHead, 'source-publication-refused'],
-    [Object.assign(new Error('Command failed: gh api'), { stderr: bridgeError.stderr }), expectedHead, 'source-publication-refused'],
+    [Object.assign(new Error('Command failed: gh api'), { stderr: `Error: ${diagnostic}` }), expectedHead, 'source-publication-refused'],
   ]) {
     const result = await publishHammerTree({ ...options, expectedHead, api: async (_path, input) => {
       if (input) throw error;
@@ -97,6 +102,62 @@ test('publication preserves the GitHub budget lock timeout as an infrastructure 
   assert.equal(registeredHammerStopOrigin(timeout), 'infrastructure');
   assert.equal(registeredHammerStopOrigin('source-publication-refused'), 'closer');
 });
+test('a landed API mutation with a recording timeout and failed readback retains uncertain custody', async t => {
+  // Include "timeout" in the diagnostic path to exercise the network retry guard.
+  const dir = mkdtempSync(join(tmpdir(), 'hammer-record-timeout-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const budgetPath = join(dir, 'budget.json');
+  mkdirSync(`${budgetPath}.lock`);
+  const preload = join(dir, 'clock.cjs');
+  writeFileSync(preload, 'let now = Date.now(); Date.now = () => (now += 3_600_000);\n');
+  const controllerPath = join(dir, 'controller.json');
+  writeFileSync(controllerPath, JSON.stringify({ state: 'running', controllerPid: process.pid,
+    token: 'fixture', startedAt: new Date().toISOString() }));
+  const env = { PATH: '/bin:/usr/bin', HOME: dir, HAM_ROOT_DIR: dir,
+    HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer-token', GHO_RATE_LIMIT_SHARED_STATE_PATH: budgetPath,
+    NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, HAM_CONTROLLER_RECORD: controllerPath,
+    HAM_CONTROLLER_PID: String(process.pid), HAM_CONTROLLER_TOKEN: 'fixture' };
+  const identity = { rootDir: dir, repo: options.repo, prNumber: 42 };
+  const expectedHead = 'a'.repeat(40);
+  let remoteHead = expectedHead;
+  let mutationCalls = 0, readCalls = 0;
+  const result = await withHammerPublication({ ...identity, env }, beginMutation => publishHammerTree({
+    ...options, expectedHead,
+    api: async (_path, input) => {
+      if (!input) {
+        readCalls++;
+        throw new Error('branch read unavailable');
+      }
+      beginMutation();
+      try {
+        await hammerGhCall(['api', 'graphql'], JSON.stringify(input), { env,
+          execFileImpl: () => {
+            mutationCalls++;
+            remoteHead = published;
+            return { status: 0, stdout: JSON.stringify({ data: { createCommitOnBranch: { commit: { oid: published } } } }),
+              stderr: '* Request at fixture\n< HTTP/2.0 200 OK\n< X-Ratelimit-Remaining: 4900\n< X-Ratelimit-Reset: 4102444800\n* Request took 1ms\n' };
+          } });
+      } catch (error) {
+        assert.equal(error.code, RATE_LIMIT_LOCK_TIMEOUT);
+        assert.equal(error.rateLimitBridgeAction, 'record');
+        throw error;
+      }
+      assert.fail('the real recording bridge should time out');
+    },
+  }));
+  assert.equal(mutationCalls, 1);
+  assert.equal(readCalls, 1);
+  assert.equal(remoteHead, published);
+  assert.equal(result.route, 'refused');
+  assert.equal(result.phaseOutcome, 'source-publication-refused');
+  assert.match(result.reason, /^RATE_LIMIT_LOCK_TIMEOUT:/);
+  const record = JSON.parse(readFileSync(hammerPublicationPath(dir, identity), 'utf8'));
+  assert.equal(record.uncertain, true);
+  assert.equal(record.publishing, false);
+  assert.deepEqual(record.heads, []);
+  assert.equal(activeHammerPublication({ ...identity, headSha: published }).reason, 'closer-publication-unconfirmed');
+});
+
 test('the fixed GitHub transport retains the entitled token and API metering', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'hammer-gh-network-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

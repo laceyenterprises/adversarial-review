@@ -403,23 +403,35 @@ export function reapStaleRunningReviewerPasses({
   const stale = selectStaleRunningReviewerPasses(candidates, { now, thresholdMs });
   if (stale.length === 0) return { reaped: 0, passes: [] };
   const nowIso = parseTimestampMs(now) != null ? new Date(parseTimestampMs(now)).toISOString() : String(now);
+  // Leave posted artifacts and claims without a proven session mismatch for poll-time settlement.
   const update = db.prepare(
-    `UPDATE reviewer_passes
+    `UPDATE reviewer_passes AS pass
         SET status = 'abandoned', ended_at = ?
-      WHERE pass_id = ? AND status = 'running' AND ended_at IS NULL`,
+      WHERE pass_id = ? AND status = 'running' AND ended_at IS NULL
+        AND COALESCE(TRIM(gh_comment_id), '') = ''
+        AND NOT EXISTS (
+          SELECT 1 FROM reviewed_prs AS pr
+           WHERE pr.repo = pass.repo AND pr.pr_number = pass.pr_number
+             AND pr.pr_state = 'open' AND pr.review_status = 'reviewing'
+             AND NOT EXISTS (
+               SELECT 1 FROM json_each(CASE WHEN json_valid(pass.metadata_json) THEN pass.metadata_json ELSE '{}' END)
+                WHERE key = 'reviewerSessionUuid' AND type = 'text'
+                  AND NULLIF(TRIM(value), '') <> NULLIF(TRIM(pr.reviewer_session_uuid), '')
+             )
+        )`,
   );
-  let reaped = 0;
+  const reapedPasses = [];
   for (const pass of stale) {
     const res = update.run(nowIso, pass.pass_id);
     if (res.changes > 0) {
-      reaped += 1;
+      reapedPasses.push(pass);
       logger?.warn?.(
         `[reaper] abandoned stale running reviewer pass repo=${pass.repo} pr=${pass.pr_number} `
         + `pass_id=${pass.pass_id} started_at=${pass.started_at} (re-review unblocked)`,
       );
     }
   }
-  return { reaped, passes: stale };
+  return { reaped: reapedPasses.length, passes: reapedPasses };
 }
 
 function leaseDirPath(rootDir) {

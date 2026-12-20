@@ -22,6 +22,9 @@ import { hasGeneratedReviewHygieneHold } from './reviewer-generated-review-deliv
 import { verifyPgidIdentitySync } from './process-group-identity.mjs';
 import { bouncedPostedReviewSettleSql, isDaemonBounceFailure } from './daemon-bounce-recovery.mjs';
 import { calculateReviewerCeilingSeconds, resolveReviewerCeilingConfig, resolveReviewerIdleTimeoutSeconds } from './reviewer-timeout-model.mjs';
+import { NEXT_ACTION_DEADLINE_MS } from './pr-next-action.mjs';
+import { readNoProgressLane } from './watcher-no-progress-lane.mjs';
+import { attachTtmOwnership, ensureTtmOwnerSchema, pageTtmStuckFlags } from './ttm-owner.mjs';
 import {
   resolveHandoffConfig,
   signalFollowUpDaemonWake,
@@ -740,6 +743,63 @@ function reapRunningPassTimeouts({
   };
 }
 
+async function pageOverduePendingReviews(options) {
+  try {
+    await scanOverduePendingReviews(options);
+  } catch (error) {
+    (options.log ?? console).warn(`[watcher] overdue pending review scan failed: ${error.message}`);
+  }
+}
+
+async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAlert, now = Date.now(), log = console }) {
+  const watched = new Set(repos);
+  if (watched.size === 0) return;
+  ensureTtmOwnerSchema(db);
+  const observedAt = new Date(now).toISOString();
+  const flags = [];
+  const rows = db.prepare(`
+    SELECT repo, pr_number, COALESCE(NULLIF(revision_ref, ''), reviewer_head_sha) AS head_sha,
+           reviewer_head_sha, pr_state, review_status, labels_json, quota_reset_at_utc,
+           head_wait_started_at, rereview_requested_at, last_attempted_at, reviewed_at, failed_at
+      FROM reviewed_prs AS pr
+     WHERE pr_state = 'open' AND merged_at IS NULL AND is_draft = 0
+       AND review_status IN ('pending', 'pending-upstream')
+       AND NOT EXISTS (
+         SELECT 1 FROM ttm_stuck_pages AS page
+          WHERE page.repo = pr.repo AND page.pr_number = pr.pr_number
+            AND page.head_sha = COALESCE(NULLIF(pr.revision_ref, ''), pr.reviewer_head_sha)
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM reviewer_passes AS pass
+          WHERE pass.repo = pr.repo AND pass.pr_number = pr.pr_number
+            AND pass.status = 'running' AND pass.ended_at IS NULL
+       )`).all();
+  for (const row of rows) {
+    const { repo, pr_number: prNumber, head_sha: headSha } = row;
+    if (!headSha || !watched.has(repo)) continue;
+    const lane = readNoProgressLane(rootDir, { repo, prNumber }, { logger: log });
+    const selected = lane?.nextAction;
+    if (selected?.head === headSha && (selected.actor !== 'reviewer' || selected.action !== 'review')) continue;
+    const waitStarts = [row.head_wait_started_at, row.rereview_requested_at, row.last_attempted_at, row.failed_at, row.reviewed_at]
+      .map(parseTimestampMs).filter(at => at !== null);
+    const deadline = selected?.head === headSha ? parseTimestampMs(selected.deadline?.at) : null;
+    const fallback = waitStarts.length ? Math.max(...waitStarts) + NEXT_ACTION_DEADLINE_MS.admission : Infinity;
+    const dueAt = deadline ?? fallback;
+    if (now < dueAt) continue;
+    // This alert diagnoses a stalled admission in the review lane itself.
+    const [{ ownership }] = attachTtmOwnership(db, [{
+      repo, prNumber, headSha, prState: row.pr_state, reviewStatus: row.review_status,
+      reviewedHeadSha: row.reviewer_head_sha, labels: row.labels_json, quotaResetAt: row.quota_reset_at_utc,
+    }], { observedAt, rootDir, hqRoot });
+    if (ownership.owner !== 'review-lane') continue;
+    const deadlineAt = new Date(dueAt).toISOString();
+    flags.push({ repo, prNumber, flagKind: 'review-admission-overdue', progressClass: 'stuck',
+      details: { headSha, deadlineAt, stallReason: `pending without a running reviewer since deadline ${deadlineAt}` } });
+  }
+  if (flags.length === 0) return;
+  await pageTtmStuckFlags(db, flags, { deliverAlertFn: deliverAlert, observedAt, logger: log });
+}
+
 export {
   DEFAULT_RUNNING_PASS_TIMEOUT_SECONDS,
   idleReapSeconds,
@@ -747,6 +807,7 @@ export {
   POSTED_REVIEW_ARTIFACT_RECOVERY_CLASS,
   POSTED_REVIEW_ARTIFACT_RECOVERY_REASON,
   queueFollowUpForRecoveredPostedReview,
+  pageOverduePendingReviews,
   resolveRunningPassTimeoutSeconds,
   reapRunningPassTimeouts,
   shouldQueueRecoveredPostedReviewFollowUp,

@@ -137,7 +137,7 @@ import { readWatcherDrainMarker } from './watcher-drain-state.mjs';
 import { createWatcherReviewerQuotaPollFactory } from './watcher-reviewer-quota.mjs';
 import { domainPipelineGeminiSeatCount } from './reviewer-spawn-settle.mjs';
 import { createWatcherDiscoveryBatchDrain, createWatcherDispatchPriority, reconcileWatcherPriorityDiscoveryPending } from './watcher-dispatch-priority.mjs';
-import { reapRunningPassTimeouts } from './reviewer-pass-reaper.mjs';
+import { pageOverduePendingReviews, reapRunningPassTimeouts } from './reviewer-pass-reaper.mjs';
 import {
   ensureReviewStateSchema,
   listPendingMergeCloseouts,
@@ -1187,7 +1187,6 @@ async function pollOnce(octokit, options = {}) {
     return await withRepositoryStateCycle(ROOT, () => withHoldRecordPoll(() => watcherLatencyMonitor.poll(() => withGitHubAdapterReadTick(() => withGitHubBudgetScope({}, () => pollOnceWithinBudget(octokit, options, admission))))));
   }).finally(sampleWatcherPollMemory);
 }
-
 async function pollOnceWithinBudget(
   octokit,
   {
@@ -1580,6 +1579,7 @@ async function pollOnceWithinBudget(
     postedReviewPriorityTargets: wakePayloadForPoll() || [],
     noProgressLaneGate: createNoProgressLaneGate({ rootDir: ROOT, watcherGeneration: watcherLaneGeneration }),
   }));
+    await pageOverduePendingReviews({ db, rootDir: ROOT, hqRoot: resolveHqRoot(), repos: activeRepos, deliverAlert: defaultDeliverAlert });
   } finally {
     try {
       await evaluateCloserHoldsForPoll({ rootDir: ROOT, hqRoot: resolveHqRoot(), subjects: holdSubjects, deliverAlertImpl: defaultDeliverAlert, logger: console });

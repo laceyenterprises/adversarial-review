@@ -287,6 +287,10 @@ repository. Ordinary URL rewrites for `https://github.com/` do not affect
 this transport, and Git still reads its configured proxy and `safe.directory`
 settings from its config files. The authenticated child replaces inherited
 environment-provided Git config entries and disables credential prompting.
+Supply TLS and proxy settings through Git config files or supported transport
+environment variables such as `GIT_SSL_CAINFO` and `HTTPS_PROXY`. Git fetch
+prefers an App installation token from `GH_TOKEN`, then `GITHUB_TOKEN`, when
+either variable contains one.
 When App auth is unavailable, the fetch uses the matching origin. Fetch
 disables auto-maintenance and retries transient transport failures up to three
 attempts, sharing the archive retry classifier.

@@ -292,7 +292,7 @@ export function repairEpochMatchesFinalPublication(epoch, publication, headSha) 
 export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, now = Date.now(),
   readImpl = readDispatchLaunches, readWorker, processKillImpl, includeReviewedHead = false,
   hqRoot = resolveHqRoot(), execFileImpl, readPublisher = readRepairPublisher,
-  observeWait = observeClosureWait, logger = console }) {
+  observeWait = observeClosureWait, logger = console, readCurrentHead }) {
   const ledger = readHammerRetryCapLedger(rootDir, { repo, prNumber });
   if (ledger?.__corrupt) throw new Error('repair ledger unreadable');
   const epoch = ledger?.repairEpochs?.findLast(entry => !entry.reviewHead && !entry.terminalAt);
@@ -322,13 +322,16 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
     return includeReviewedHead
       ? ledger?.repairEpochs?.find(entry => sameIdentity(entry.reviewHead, headSha)) || null : null;
   }
-  const atBase = sameIdentity(epoch.baseHead, headSha);
   const age = now - Date.parse(epoch.ownerObservedAt);
-  const atPublication = sameIdentity(epoch.publicationHead, headSha);
-  if ((atPublication && epoch.ownerState !== 'decision-held')
+  if ((!readCurrentHead && sameIdentity(epoch.publicationHead, headSha) && epoch.ownerState !== 'decision-held')
     || (age >= 0 && age < REPAIR_OWNER_OBSERVE_MS)) return epoch;
   const observed = await observeRepairOwner({ rootDir, repo, prNumber, epoch, now, readImpl, readWorker, processKillImpl, logger });
   if (observed === epoch) return epoch;
+  // Recovery discovery may predate publication. Resolve the current head after
+  // sampling the owner, before a terminal observation can release custody.
+  if (readCurrentHead) headSha = await readCurrentHead();
+  const atBase = sameIdentity(epoch.baseHead, headSha);
+  const atPublication = sameIdentity(epoch.publicationHead, headSha);
   let publicationHead, publicationLaunch, publisherObservation, foreignHead = false;
   if (!atBase && !atPublication && typeof headSha === 'string' && SHA.test(headSha)
     && observed.ownerState !== 'unknown' && Array.isArray(observed.retryLaunches)) {
@@ -407,7 +410,7 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
       current.publicationLaunch = publicationLaunch;
     }
     if (publisherObservation) current.publisherObservation = publisherObservation;
-    else if (publicationHead || (Array.isArray(observed.retryLaunches)
+    else if (publicationHead || (headSha && Array.isArray(observed.retryLaunches)
       && ['live', 'decision-held'].includes(observed.ownerState))) delete current.publisherObservation;
     return current;
   });

@@ -289,6 +289,16 @@ for (const { name, error, launchRequestId, detail, dispatched } of [
   assert.equal((await f.run()).reason, dispatched || detail === 'refused' ? 'already-attempted' : 'dispatch-retry-backoff');
 });
 
+for (const stdout of ['', 'not a receipt']) {
+  test(`cap rehead reports successful CLI exit with ${stdout ? 'malformed' : 'empty'} stdout`, async t => {
+    const f = fixture(t, { execFileImpl: async () => ({ stdout, stderr: '' }) });
+    const result = await f.run();
+    assert.equal(result.dispatched, false);
+    assert.equal(result.detail, 'transport-failure');
+    assert.equal(f.events.at(-1).exitCode, 0);
+  });
+}
+
 test('CAPREHEADOWN-03: operation-signal aborts report timeout', async t => {
   const f = fixture(t);
   const controller = new AbortController();

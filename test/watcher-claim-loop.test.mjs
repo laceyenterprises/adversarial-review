@@ -5981,7 +5981,14 @@ for (const pending of [true, false]) test(`REPAIROBSERVE-01: exhausted ownership
     const loaderPath = path.join(tmp, 'loader.mjs'), registerPath = path.join(tmp, 'register.mjs'), runnerPath = path.join(tmp, 'runner.mjs');
     writeFileSync(loaderPath, buildLoaderSource({ subjectHeads: { 101: head }, deadlineRecoverySource: `
       export async function recoverOwnerlessReview() { return null; }
-      export async function recoverOverdueOwnership() { return { outcome: 'recovery-exhausted' }; }
+      import { recoverOverdueOwnership as actual } from ${JSON.stringify(fileUrl('src', 'ownerproof-review-recovery.mjs') + '?actual')};
+      export function recoverOverdueOwnership(args) {
+        return actual({ ...args, enabled: true, readLaneImpl: () => ({ headSha: args.subject.headSha,
+          nextAction: { head: args.subject.headSha, row: 'fixture', actor: 'reviewer', action: 'review',
+            queue: { intent: 'dispatch' }, deadline: { at: '2020-01-01T00:00:00Z' } } }),
+          recoverImpl: async () => ({ outcome: 'recovery-exhausted', amaClosureResult: { reviewRequest: {} } }),
+          readRepairSnapshotImpl: async () => ({ headRefOid: args.subject.headSha, state: 'OPEN' }) });
+      }
     ` }).replace('  return nextLoad(url, context);',
       `  if (url === ${JSON.stringify(repairUrl)}) {
         return { format: 'module', shortCircuit: true, source: ${JSON.stringify(wrapper)} };

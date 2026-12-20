@@ -8,7 +8,7 @@ const GENERATION_TOKEN = /^\d+(?:\.\d+)*$/u;
 // The vendor renamed models by dropping the generation number
 // ("Gemini 4 Neon (High)" -> "Gemini Neon (High)"). Only the allowlisted name
 // may lose a number, and only when it carries exactly one.
-function unversionedAlias(name) {
+export function unversionedAlias(name) {
   const tokens = name.split(/\s+/u);
   if (tokens.filter(token => GENERATION_TOKEN.test(token)).length !== 1) return null;
   return tokens.filter(token => !GENERATION_TOKEN.test(token)).join(' ');
@@ -22,7 +22,7 @@ function chooseLiveCatalogModel({ allowedModels = [], availableModels = [], refu
     const name = String(entry).trim();
     if (name && name !== refused && offered.has(name)) return { model: name, matchRule: 'exact' };
     const alias = name && unversionedAlias(name);
-    if (alias && alias !== refused && offered.has(alias)) return { model: alias, matchRule: 'unversioned-alias' };
+    if (alias && alias !== refused && offered.has(alias)) return { model: alias, registryModel: name, matchRule: 'unversioned-alias' };
   }
   return null;
 }
@@ -40,7 +40,8 @@ async function selectReviewerModelSubstitution({
       availableModels: detail.availableModels, refusedModel: detail.refusedModel,
     });
     return chosen && { refusedModel: detail.refusedModel, chosenModel: chosen.model,
-      source: 'live-catalog', matchRule: chosen.matchRule };
+      source: 'live-catalog', matchRule: chosen.matchRule,
+      ...(chosen.registryModel ? { registryModel: chosen.registryModel } : {}) };
   } catch (error) {
     log.warn?.(`[watcher] reviewer model substitution unavailable: ${error?.message || error}`);
     return null;

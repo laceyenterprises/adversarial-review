@@ -1,3 +1,4 @@
+import { transferReviewerFallbackSession } from '../src/reviewer-fallback-session.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -332,7 +333,6 @@ test('RETRIGGERDEDUP-01: a label coalescing onto a pending intent reports a queu
   assert.equal(accepted.detail, 'explicit re-review queued; capacity waits retry automatically');
 });
 
-
 test('REREVIEWDEFER-01: overdue capacity wait survives restart, coalesces, notifies once and consumes once', async t => {
   const f = fixture(t);
   f.request();
@@ -394,4 +394,20 @@ test('REREVIEWDEFER-01: waiting observation scales with load without becoming an
   assert.equal(notices.length, 2, 'waiting delivery must not suppress terminal delivery');
   assert.match(notices[1], /pr-terminal/);
   assert.doesNotMatch(notices[1], /retrigger-review|re-apply/);
+});
+
+test('an unstarted substitute can requeue its transferred explicit request', t => {
+  const f = fixture(t);
+  f.request();
+  const intent = f.intent();
+  assert.equal(claimAndConsume(f, intent), true);
+  const transfer = { repo: intent.repo, prNumber: intent.pr_number, previousSessionUuid: 'fixture-session',
+    reviewerSessionUuid: 'substitute-session', reviewerModel: 'gemini', explicitIntent: intent };
+  assert.throws(() => transferReviewerFallbackSession(f.db, {
+    ...transfer, explicitIntent: { ...intent, request_id: 'wrong-request' },
+  }), /lost explicit intent/);
+  transferReviewerFallbackSession(f.db, transfer);
+  assert.equal(requeueUnstartedExplicitReviewDispatch(f.db, intent, 'fixture-session'), false);
+  assert.equal(requeueUnstartedExplicitReviewDispatch(f.db, intent, 'substitute-session'), true);
+  assert.equal(f.intent().state, 'pending');
 });

@@ -36,6 +36,10 @@ Non-blocking line edit:
 \`\`\`json
 {"kind":"non-blocking","findingNumber":1,"path":"src/example.mjs","startLine":2,"endLine":2,"editKind":"author-lines"}
 \`\`\`
+Uncited mandate 2c repair:
+\`\`\`json
+{"requiredDocRepair":true,"codeRepair":"canonical-docs","path":"docs/data-model/example.md","startLine":4,"endLine":4,"editKind":"author-lines"}
+\`\`\`
 Under non-strict policy with zero blocking findings, advisory edits defer by default.
 On those cited advisory plans, set "codeRepair" to "required-ci" when fixing a
 required check failed by the PR's code, or "conflict" when resolving a conflict
@@ -46,6 +50,9 @@ after publication and independent review of the replayed head.
 Set "codeRepair" to "canonical-docs" (with a "path") for a doc update mandate 2c
 requires before landing; it is accepted only on canonical documentation surfaces
 (docs/, README, walkthrough, changes/ fragment, state-machines.json, post-merge-verify.json).
+For an uncited mandate 2c author-line repair, omit kind and findingNumber, set
+"requiredDocRepair": true and "codeRepair": "canonical-docs", and give the path and
+reviewed coordinates.
 Under non-strict policy, use editKind "defer" with a one-line "reason" of at most
 300 characters for a finding deferred to the batch. Path and lines are optional for defer,
 which is recorded in the findings backlog and authorizes no edit.

@@ -30,11 +30,11 @@ const review = { commit_id: 'd'.repeat(40), state: 'CHANGES_REQUESTED',
 Request changes
 ` };
 
-test('all four literal template shapes pass through the CLI with applicable review evidence', async t => {
+test('all five literal template shapes pass through the CLI with applicable review evidence', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'hameditplan-examples-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const planFile = join(rootDir, 'plan.json');
-  assert.equal(examples.length, 4);
+  assert.equal(examples.length, 5);
   assert.equal(Object.hasOwn(ci, 'kind'), false);
   assert.equal(Object.hasOwn(ci, 'findingNumber'), false);
   for (const plan of examples) {
@@ -49,6 +49,12 @@ test('all four literal template shapes pass through the CLI with applicable revi
   }
   const empty = { ...review, body: '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nComment only' };
   assert.equal(checkHammerEditPlan(empty, ci).action, 'allow');
+  const docs = examples.find(plan => plan.requiredDocRepair);
+  writeFileSync(planFile, JSON.stringify(docs));
+  assert.equal((await main(['sample/service', '7', '1', planFile, '--reviewed-head', review.commit_id], {
+    rootDir, env: {}, readReviewImpl: async () => empty,
+    loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+  })).action, 'allow');
 });
 
 test('CLI help exposes complete plan shapes offline and the prompt routes to it', () => {
@@ -361,11 +367,11 @@ test('help exits successfully and prints plan shapes without reading review, pol
     assert.equal(child.stderr, '');
     assert.equal(child.stdout, EDIT_PLAN_USAGE);
     assert.match(child.stdout, /usage: hammer-edit-plan\.mjs/);
-    for (const shape of ['Blocking reversal:', 'Uncited CI repair:', 'Additive fix:', 'Non-blocking line edit:']) {
+    for (const shape of ['Blocking reversal:', 'Uncited CI repair:', 'Additive fix:', 'Non-blocking line edit:', 'Uncited mandate 2c repair:']) {
       assert.ok(child.stdout.includes(shape));
     }
     const shapes = [...child.stdout.matchAll(/^\{.+\}$/gm)].map(match => JSON.parse(match[0]));
-    assert.equal(shapes.length, 4);
+    assert.equal(shapes.length, 5);
     assert.deepEqual(shapes, examples);
     for (const plan of shapes) {
       assert.equal(checkHammerEditPlan(review, { ...plan, reviewedHead: review.commit_id },

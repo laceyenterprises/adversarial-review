@@ -87,7 +87,9 @@ rows, get one bounded series under the corrected key on the same reservation.
 A terminal refusal spends the reservation. Backoff grants no live custody.
 Dispatch refusals log the process exit code when available and a bounded
 redacted stderr tail. `detail: no-acknowledgement` with `exitCode: 0` means HQ
-exited successfully and returned a receipt without a launch ID. Retain the
+exited successfully and returned a receipt without a launch ID.
+`detail: transport-failure` with `exitCode: 0` means HQ exited successfully
+with empty output or output that could not be parsed as a dispatch receipt. Retain the
 next organic launch ID or refusal.
 
 An unreadable initial empty-close probe can release a PR to ordinary review
@@ -542,7 +544,15 @@ successful refresh. See the [follow-up runbook](follow-up-runbook.md).
 Reviewer pass outcomes become terminal before delivery handoff and asynchronous
 token accounting. Late accounting enriches the same session atomically while
 retaining its terminal outcome, end time and final review evidence. Primary and
-fallback passes keep distinct ledger attempts and artifacts. Reaper transactions
+fallback passes keep distinct ledger attempts and artifacts. An Antigravity
+model refusal can transfer the same reviewing claim to one allowlisted
+substitute with a fresh session and ledger attempt. Success completes the
+pass. Another model refusal, a rejected substitute model pin or quota
+exhaustion can use an eligible cross-model route within the same logical
+round. The claim transfer also moves a consumed explicit review intent, which
+returns to pending if the new runtime fails before start. Offline coverage
+includes `reviewer-model-substitution`, `registry-model-session` and
+`explicit-review-intent`. Reaper transactions
 recheck pass state before charging delivery or recovery budgets; existing
 reattach recovery handles interruption before delivery settles and retains live
 owners. Offline coverage is in `test/reviewer-pass-settlement.test.mjs`. Existing
@@ -1733,6 +1743,12 @@ probe adds them, including when region history follows the summary suffix.
 Original merge-base regions and region history remain identity inputs.
 Existing lifecycle states, revision-change release and smoke promises are unchanged.
 
+A final `doc-currency-owed` audit records a builder-owned deterministic
+refusal on the exact PR head. The watcher retains the hold while that head
+needs required canonical documentation, and the scoped PR-update recovery
+route receives the missing documentation evidence and protected regions.
+The repaired head enters ordinary independent review.
+
 SAFETYSTOPOWNER-01 gives an R05 deterministic refusal with a recorded repair
 one scoped PR-update executor per head/refusal key. Its brief carries the exact
 missing-evidence line and protected regions. Recovery reserves the existing
@@ -2114,8 +2130,14 @@ wake. Readable ownerless receipt/lease recovery enters hammer admission under
 existing caps and lease; input-dependent or unreadable evidence escalates once
 with row, reason and evidence. The handoff smoke and scoped recovery-deadline
 fixtures cover dispatch, escalation, duplicate protection, retained recovery clocks
-and existing running notices for proven live closers. After deployment,
-SRE observes no open recovery deadline more than one wake overdue; see
+and existing running notices for proven live closers. A pending repair
+reservation takes custody of overdue hammer recovery. The watcher observes
+the epoch on its bounded cadence and checks the live PR head after the owner
+read before binding publication or retiring custody. Repair-owned refusals
+at dispatch refund the attempt and skip the watchdog expiry page. Ordinary
+refusals still escalate. After deployment, SRE checks that each open recovery
+deadline has acted within one wake by dispatch, escalation or observed repair
+custody. See
 [the recovery runbook](RUNBOOK-ama-closure.md#every-recovery-deadline-recoverydeadline-01)
 and SEVDOCS-333. No worker live action is authorized.
 
@@ -2689,7 +2711,7 @@ stateDiagram-v2
     [*] --> s3: closure-owner.07 proven live remediation owner retained
     [*] --> s1: closure-owner.08 confirmed conflict selects capped repair and publishes for review
     [*] --> s4: closure-owner.09 project shared next action: daemon-merge, including any R07 deterministic stop, retry cap, lifetime cap or final no-merge superseded by a strictly newer eligible exact-head review with trustworthy recorded time; hammer caps stay binding; continuous cap alerts preserve time, complete confirmed lifetime charges can recover the budget boundary, and non-firing supersessions name why
-    s0 --> [*]: closure-owner.10 next bounded observation; every recovery deadline dispatches or escalates once with row reason and evidence
+    s0 --> [*]: closure-owner.10 next bounded observation; due recovery dispatches, escalates once with evidence, or hands off to active repair custody
     [*] --> s5: closure-owner.11 explicit hold, draft or disabled execution intent
     [*] --> s6: closure-owner.12 confirmed merged or closed PR
     s1 --> [*]

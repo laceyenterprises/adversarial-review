@@ -18,8 +18,9 @@ backoff, forever, and no owner was ever asked for the docs.
   an advisory plan carrying it is accepted (exit 0) when its `path` is a canonical
   documentation surface: `docs/` pages, README, walkthrough, `changes/` fragment,
   `docs/data-model/catalog.json` and `catalog.d/*.json`, `state-machines.json`,
-  `post-merge-verify.json`. Any other path, or no path, is refused with
-  `code-repair-invalid` (exit 21). Prose is recognised by the shared
+  `post-merge-verify.json`. An ineligible path or a pathless additive plan is
+  refused with `code-repair-invalid`. A pathless author-line plan fails
+  coordinate validation with `edit-location-invalid`. Both return exit 21. Prose is recognised by the shared
   `isDocumentationPath` of `src/slim-review-eligibility.mjs`, narrowed to those
   locations so a markdown prompt or template stays code. Strict-policy results are
   unchanged.

@@ -32,6 +32,16 @@ test('review fetch prefers GH_TOKEN and keeps the selector source credential req
   assert.equal(mint.mock.callCount(), 1);
 });
 
+test('a secondary App credential is used when GH_TOKEN is a PAT', async t => {
+  const env = { GH_TOKEN: 'ghp_fixture', GITHUB_TOKEN: homeToken, GH_CODEX_REVIEWER_TOKEN: homeToken };
+  const mint = t.mock.fn(async () => ({ token: targetToken }));
+  const { select } = createGithubOwnerTokenSelector({ readHomeOwner: () => 'home-org', mint });
+  for (const target of ['home-org/project', repo]) {
+    assert.ok(await reviewFetchAuth({ repo: target, env, selectToken: select }));
+  }
+  assert.equal(mint.mock.callCount(), 1);
+});
+
 test('failed cross-owner mint does not produce fetch auth from the home App token', async () => {
   const env = { GH_TOKEN: homeToken, GH_CODEX_REVIEWER_TOKEN: homeToken };
   const { select } = createGithubOwnerTokenSelector({
@@ -90,5 +100,5 @@ printf '\\n'
   assert.equal(git('config', '--get', 'safe.directory'), cwd);
   const probe = spawnSync('git', ['ls-remote', auth.remote], { cwd, env: auth.env, encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);
-  assert.equal(probe.stderr.trim(), url);
+  assert.ok(probe.stderr.split(/\r?\n/).includes(url), probe.stderr);
 });

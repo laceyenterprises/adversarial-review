@@ -1393,6 +1393,7 @@
         "src/ama/closer-pass-projection.mjs",
         "src/exhausted-head-verdict.mjs"
       ],
+      "modelSubstitution": "Optional metadata_json.reviewerModelSubstitution from src/reviewer-spawn-settle.mjs records refusedModel, chosenModel, source (live-catalog), matchRule, and registryModel for an unversioned alias on the substitute ledger attempt.",
       "deliveryHeadWaitFields": [
         "head_wait_started_at"
       ],
@@ -2438,7 +2439,7 @@
         "src/alert-delivery.mjs"
       ],
       "owner": "AMA ownerless recovery (OWNERPROOF-01 / OWNERDEADLINE-01)",
-      "deadlineRecovery": "RECOVERYDEADLINE-01: closure-recovery deadlines act at expiry without an extra idle/grace period; readable ownerless recovery enters leased hammer admission, other rows and refused dispatches page once with evidence. Other matching-head nextAction.deadline.at older than ownerlessBoundMs seeds the existing idle clock; live current-head owners still fence dispatch. transition_pages(head,transition) deduplicates pages by head and JSON tuple [row,action,actor,reason]. Discovery checks local lane evidence before admission and slow-lane deferral.",
+      "deadlineRecovery": "RECOVERYDEADLINE-01: closure-recovery deadlines act at expiry without an extra idle/grace period; readable ownerless recovery enters leased hammer admission, other rows and ordinary refused dispatches page once with evidence. Active repair custody hands overdue hammer recovery to epoch observation, and a repair-owned refusal at dispatch refunds the watchdog attempt without an expiry page. Other matching-head nextAction.deadline.at older than ownerlessBoundMs seeds the existing idle clock; live current-head owners still fence dispatch. transition_pages(head,transition) deduplicates pages by head and JSON tuple [row,action,actor,reason]. Discovery checks local lane evidence before admission and slow-lane deferral.",
       "ownershipClock": "ownership.idleSince (singleton id=1; PR-wide across head changes)",
       "recoveryEvidenceFields": [
         "ownership.idleSince",

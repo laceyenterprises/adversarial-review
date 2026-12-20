@@ -292,7 +292,7 @@ function isSettledMergeNoLaunch(result) {
 // REPAIROBSERVE-01: a pending repair epoch owns the PR. Its refusal defers to
 // the epoch's lifecycle: it spends no attempt and pages nothing. Scoped to this
 // watchdog so closure routing keeps its own handling of the reason.
-const isRepairOwnedRefusal = result => result?.reason === 'repair-in-place-owned';
+const isRepairOwnedRefusal = result => ['repair-in-place-owned', 'repair-decision-held'].includes(result?.reason);
 
 function attemptSummary(retry) {
   const reason = text(retry?.reason);

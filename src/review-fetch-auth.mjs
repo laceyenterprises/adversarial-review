@@ -1,7 +1,7 @@
 import { githubTokenForTarget } from './github-owner-token.mjs';
 
 export async function reviewFetchAuth({ repo, env = process.env, gitEnv = env, selectToken = githubTokenForTarget }) {
-  const sourceToken = env?.GH_TOKEN || env?.GITHUB_TOKEN;
+  const sourceToken = [env?.GH_TOKEN, env?.GITHUB_TOKEN].find(token => token?.startsWith('ghs_')) || env?.GH_TOKEN || env?.GITHUB_TOKEN;
   if (!sourceToken || !/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(repo || '') || /\/\.{1,2}$/.test(repo)) return null;
   const token = await selectToken({ token: sourceToken, env, target: `repos/${repo}` }).catch(() => null);
   // The selector returns the source credential for the home owner and

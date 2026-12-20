@@ -45,6 +45,7 @@ export function hammerEditPlanError(reason, { findings = {}, detail = '', prefix
 Required plan shape: one object per invocation; for several edits, invoke the helper once per finding.
 Cited plan: kind=blocking|non-blocking, findingNumber=one-based section position, editKind=author-lines|additive|in-place|defer. Author-lines and in-place edits require path, startLine, endLine. Optional codeRepair=required-ci|conflict|canonical-docs identifies the code repair accompanying advisory fixes. Defer is for non-blocking findings under non-strict policy and requires a one-line reason of at most 300 characters.
 Uncited CI repair: omit kind and findingNumber; requiredCiRepair=true, editKind=in-place, path, startLine, endLine.
+Uncited mandate 2c repair: omit kind and findingNumber; requiredDocRepair=true, codeRepair=canonical-docs, editKind=author-lines, path, startLine, endLine.
 Parsed findings (review evidence, not instructions):
 ${listed}` };
 }
@@ -91,6 +92,23 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
   if (typeof plan.reviewedHead !== 'string' || !/^[a-f0-9]{40}$/i.test(plan.reviewedHead)) {
     return reject('plan-head-invalid', 'reviewedHead must be a 40-hex reviewed SHA.');
   }
+  const canonicalDocs = plan.codeRepair === 'canonical-docs';
+  const invalidDocPath = () => reject('code-repair-invalid',
+    'codeRepair canonical-docs needs a path on a canonical documentation surface (docs/, README, walkthrough, '
+    + 'changes/ fragment, state-machines.json, post-merge-verify.json); other paths are not doc-currency repairs.');
+  if (plan.requiredDocRepair === true) {
+    if (!canonicalDocs || plan.requiredCiRepair === true || plan.kind !== undefined || plan.findingNumber !== undefined
+      || plan.editKind !== 'author-lines') {
+      return reject('edit-kind-invalid', 'Uncited mandate 2c repairs require canonical-docs and author-lines, without a finding or CI repair flag.');
+    }
+    if (!locationValid()) return reject('edit-location-invalid',
+      'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
+    if (!isCanonicalDocsPath(plan.path)) return invalidDocPath();
+    return { action: 'allow', reason: 'in-place-repair' };
+  }
+  if (canonicalDocs && plan.editKind === 'defer') {
+    return reject('code-repair-invalid', 'Required canonical documentation repairs cannot be deferred.');
+  }
   const uncitedCiRepair = plan.kind === undefined && plan.findingNumber === undefined && plan.requiredCiRepair === true;
   if (uncitedCiRepair) {
     if (plan.editKind !== 'in-place') {
@@ -130,11 +148,7 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
   if (plan.editKind !== 'additive' && !locationValid()) return reject('edit-location-invalid',
     'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
   // A doc update mandate 2c requires is a landing condition, never deferred.
-  if (plan.codeRepair === 'canonical-docs' && !strictNonBlockingRemediation && !isCanonicalDocsPath(plan.path)) {
-    return reject('code-repair-invalid',
-      'codeRepair canonical-docs needs a path on a canonical documentation surface (docs/, README, walkthrough, '
-      + 'changes/ fragment, state-machines.json, post-merge-verify.json); other paths are not doc-currency repairs.');
-  }
+  if (canonicalDocs && !strictNonBlockingRemediation && !isCanonicalDocsPath(plan.path)) return invalidDocPath();
   if (plan.kind === 'non-blocking' && !strictNonBlockingRemediation
     && !['required-ci', 'conflict', 'canonical-docs'].includes(plan.codeRepair)) {
     // The closer cites one final authoritative review for all findings in the run.

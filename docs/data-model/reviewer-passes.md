@@ -308,7 +308,9 @@ re-arm the same head: an operator retrigger or a new head is required.
 
 A pass retried on an allowlisted model after such a refusal carries
 `metadata.reviewerModelSubstitution: { refusedModel, chosenModel, source:
-'live-catalog', matchRule: 'exact' | 'unversioned-alias' }`. It is a new ledger
+'live-catalog', matchRule: 'exact' | 'unversioned-alias' }`. Alias substitutions
+also carry `registryModel`, the allowlisted name validated by the child before
+using `chosenModel` as the Antigravity runtime token. It is a new ledger
 attempt; the refused pass keeps its failure metadata. Absent otherwise.
 
 For remediation passes, `attempt_number` is the next unused remediation

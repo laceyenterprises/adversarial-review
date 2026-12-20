@@ -8,7 +8,7 @@ The migration relies on Agent OS HQ's `cwp_dispatch.dispatch_idempotency._valida
 
 CAPREHEADOWN-03's ceiling of three same-head replays still applies. This change supersedes its exhaustion handling for unresolved, unversioned rows. On their next eligible submission, those rows start one bounded series under the corrected key without another head reservation. Inconclusive submissions back off for one, two and four minutes before the three replays. Exhaustion retains ordinary escalation.
 
-Refusals report the process exit code and redacted stderr. `detail: no-acknowledgement` with `exitCode: 0` means HQ exited successfully and its receipt lacked a launch ID.
+Refusals report the process exit code and redacted stderr. `detail: no-acknowledgement` with `exitCode: 0` means HQ exited successfully and its receipt lacked a launch ID. `detail: transport-failure` with `exitCode: 0` means HQ exited successfully with empty output or output that could not be parsed as a dispatch receipt.
 
 ## Verification
 

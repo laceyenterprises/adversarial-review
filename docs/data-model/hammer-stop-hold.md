@@ -241,7 +241,9 @@ The audited deterministic vocabulary is `primary-change-reverted`,
 `base-changed-file-overlap`, `blocking-findings-present`,
 `blocking-findings-unknown`, `non-blocking-findings-present`,
 `non-blocking-findings-unknown` and `review-currency-unproven`.
-The five finding/review evidence reasons are added by this change.
+The five finding/review evidence reasons are added by this change. A final
+`doc-currency-owed` audit also produces a builder-owned deterministic hold on
+the audited head and can enter scoped PR-update recovery.
 `permanent-merge-rejection` (which includes auth and required-check errors),
 `builder-token-merge-refused` and `protective-predecessor-open` are removed:
 their causes can clear externally on the same head. CI, lane contention,

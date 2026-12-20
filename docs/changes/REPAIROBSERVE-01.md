@@ -6,8 +6,10 @@
   before `reconcileRepairOwner`, the only call that observes a pending repair
   epoch. An epoch whose dispatch failed before launch never got an `ownerState`,
   so the closure sweep never selected it and the PR went silent. The
-  recovery-owned exit in `src/pollonce-phases.mjs` now observes the epoch first
-  (observation only; the epoch is retired by the existing absent-epoch path).
+  recovery-owned discovery path now observes the epoch before returning.
+  Repeated canonical absence can record `absent-unfenced` and page while
+  retaining custody. Retirement requires an independent evidence and custody
+  check, including the enqueue fence where required.
   A corrupt ledger or busy writer logs and defers only this subject. The pass
   still returns `['ownership-recovery', 'watcher-recovery']` and admits nothing.
 - The orphan watchdog (`src/ama/orphan-watchdog.mjs`) treated a hammer refusal

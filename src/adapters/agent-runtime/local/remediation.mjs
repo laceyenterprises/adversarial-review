@@ -508,6 +508,7 @@ function resolveRemediationModel(className, {
   env = process.env,
   hqRoot = env.HQ_ROOT,
   pin = '',
+  requireRegistryPin = false,
   reasoningPin = '',
   mesDecision = null,
   nowMs = Date.now(),
@@ -542,6 +543,8 @@ function resolveRemediationModel(className, {
     registryFailure = error;
   }
   if (registryAvailable && registrySpec == null) fail('readable registry has no class; committed seed cannot restore a withdrawn class');
+  if (requireRegistryPin && (!modelPin || !Array.isArray(registrySpec?.allowedModels)
+    || !registrySpec.allowedModels.includes(modelPin))) fail('substitute requires a current allowlisted pin', true);
   const seedClasses = seed?.classes;
   const seedSpec = seedClasses && typeof seedClasses === 'object' && !Array.isArray(seedClasses)
     ? seedClasses[className] : null;

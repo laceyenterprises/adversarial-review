@@ -440,7 +440,13 @@ function createCliDirectReviewerRuntimeAdapter({
     // GEMNEONGONE-01: a one-shot substitute for the refused Antigravity model
     // reaches the reviewer child as its model pin, which the registry allowlist
     // still validates there.
-    if (req?.subjectContext?.reviewerModelOverride) reviewerEnv.GEMINI_REVIEWER_MODEL = String(req.subjectContext.reviewerModelOverride);
+    delete reviewerEnv.GEMINI_REVIEWER_RUNTIME_ALIAS;
+    if (req?.subjectContext?.reviewerModelOverride) {
+      reviewerEnv.GEMINI_REVIEWER_MODEL = String(req.subjectContext.reviewerModelOverride);
+      if (req.subjectContext.reviewerRuntimeModelAlias) {
+        reviewerEnv.GEMINI_REVIEWER_RUNTIME_ALIAS = req.subjectContext.reviewerRuntimeModelAlias;
+      }
+    }
     const providers = reviewerBrokerProviders({ reviewerModel: req.model, ...req.subjectContext });
     reviewerEnv.CLAUDE_BROKER_PROVIDER = providers.claudeBrokerProvider;
     reviewerEnv.CODEX_BROKER_PROVIDER = providers.codexBrokerProvider;

@@ -1,3 +1,4 @@
+import { recoverOverdueOwnership } from '../src/ownerproof-review-recovery.mjs';
 import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -259,4 +260,23 @@ test('RECOVERYDEADLINE-01: an automated hold label cannot hide its recovery dead
   // A newly observed hold also fences a previously selected hammer recovery.
   await f.run(pair(), { labels: ['do-not-merge'] });
   assert.equal(f.launches.length, 0);
+});
+
+test('overdue hammer admission observes repair custody before probing or dispatching', async t => {
+  const f = fixture(t), shared = pair();
+  let observations = 0, watchdogs = 0;
+  const options = { ...identity, rootDir: f.rootDir, domainId: 'code-pr', enabled: true,
+    subject: candidate, now: DUE, logger: quiet,
+    readLaneImpl: () => ({ headSha: HEAD, nextAction: shared.decision }),
+    recoverImpl: async () => { watchdogs++; return { outcome: 'ama-dispatched' }; },
+    readRepairSnapshotImpl: () => assert.fail('held repair observation should use its own cadence'),
+    reconcileRepairOwnerImpl: async () => ++observations <= 2 ? { id: 'repair-epoch' } : null };
+  for (let wake = 0; wake < 2; wake++) {
+    const waiting = await recoverOverdueOwnership(options);
+    assert.equal(waiting.amaClosureResult.reason, 'repair-in-place-owned');
+    assert.equal(waiting.amaClosureResult.repairEpoch, 'repair-epoch');
+  }
+  assert.equal(watchdogs, 0);
+  assert.equal((await recoverOverdueOwnership(options)).outcome, 'ama-dispatched');
+  assert.equal(watchdogs, 1);
 });

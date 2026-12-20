@@ -696,12 +696,15 @@ async function spawnReviewerWithinRepositoryCycle(args) {
   })) {
     return runFallback();
   }
+  const substitutePinRefused = result => result.failureClass === 'reviewer-configuration-error'
+    && [result.error, result.stderr, result.stderrTail].some(value => String(value || '').includes('invalid model pin for gemini-reviewer'));
   const runOnce = (extra = {}) => spawnReviewerOnce({
     ...args,
     ...extra,
     onPostOperationSettled: (result) => {
       if (!result.ok && (result.failureClass === 'reviewer-model-unavailable'
-        || (canFallback && result.failureClass === QUOTA_EXHAUSTED_FAILURE_CLASS))) return;
+        || (canFallback && (result.failureClass === QUOTA_EXHAUSTED_FAILURE_CLASS
+          || (extra.reviewerModelOverride && substitutePinRefused(result)))))) return;
       args.onPostOperationSettled?.(result);
     },
   });
@@ -736,7 +739,8 @@ async function spawnReviewerWithinRepositoryCycle(args) {
         console.info(`[watcher] reviewer-selection ${args.repo}#${args.prNumber}: ${substitution.refusedModel} → ${substitution.chosenModel} (${substitution.source}/${substitution.matchRule})`);
         result = await runOnce({
           reviewerSessionUuid,
-          reviewerModelOverride: substitution.chosenModel,
+          reviewerModelOverride: substitution.registryModel || substitution.chosenModel,
+          reviewerRuntimeModelAlias: substitution.registryModel ? substitution.chosenModel : null,
           reviewerModelSubstitution: substitution,
           reviewDbAttemptNumber: nextReviewerPassAttemptNumber(rootDir, {
             repo: args.repo, prNumber: args.prNumber, passKind: args.passKind || 'first-pass',
@@ -745,6 +749,7 @@ async function spawnReviewerWithinRepositoryCycle(args) {
         });
       }
     }
+    if (!result.ok && canFallback && substitutePinRefused(result)) return runFallback(result);
     // A refused substitute is never substituted again; today's outcome applies.
     if (!result.ok && result.failureClass === 'reviewer-model-unavailable') {
       if (canFallback) return runFallback(result);
@@ -936,6 +941,7 @@ async function spawnReviewerOnceWithAccount({
   reviewerAccountReceipt = null,
   reviewerArm = null,
   reviewerModelOverride = null,
+  reviewerRuntimeModelAlias = null,
   reviewerModelSubstitution = null,
   onReviewerPgid = () => {},
   onReviewerTimeoutPlan = () => {},
@@ -1182,6 +1188,7 @@ async function spawnReviewerOnceWithAccount({
           claudeBrokerProvider,
           reviewerAccountReceipt,
           ...(reviewerModelOverride ? { reviewerModelOverride } : {}),
+          ...(reviewerRuntimeModelAlias ? { reviewerRuntimeModelAlias } : {}),
           ...(reviewerArm?.harness === normalizeReviewerModel(reviewerModel) ? { reviewerArm } : {}),
           reviewerAttribution,
           ...(agyIdentity ? { agyIdentity } : {}),

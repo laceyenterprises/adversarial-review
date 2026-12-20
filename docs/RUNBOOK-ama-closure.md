@@ -3161,12 +3161,15 @@ safety refusals, caps, deferrals and unreadable ownership escalate through the
 existing durable per-head/row/action/actor/reason receipt, with row, reason,
 deadline and evidence in the message and payload. Failed delivery retries;
 acknowledged delivery does not repeat across wakes or restarts. A refused
-recovery dispatch also escalates on that wake. The final-round timer retains its
+recovery dispatch also escalates on that wake unless repair custody owns the
+PR. When an epoch owns overdue hammer recovery, discovery observes it on the
+repair cadence before retrying dispatch. A final repair-owned dispatch refusal
+refunds the attempt and skips the watchdog page. The final-round timer retains its
 anchor without sending a second recovery deadline page; proven live closers
 retain their running notices. New readable evidence can still resume
 ordinary routing; expiry never licenses a duplicate live launch or a merge.
-After deployment, SRE verifies no open PR has a closure-recovery deadline more
-than one wake past due. This is read-only post-merge acceptance (SEVDOCS-333);
+After deployment, SRE verifies each open closure-recovery deadline acts within
+one wake by dispatch, escalation or observed repair custody. This is read-only post-merge acceptance (SEVDOCS-333);
 worker fixtures never mutate production state.
 
 ### Hammer wake adoption (NXA-03)

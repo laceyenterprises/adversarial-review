@@ -139,3 +139,21 @@ test('doc-currency-owed is registered, non-infrastructure and not an inconclusiv
   assert.equal(stop.deterministic, true);
   assert.equal(stop.refusal.repairable, true);
 });
+
+test('uncited mandate 2c repair requires canonical author-line coordinates on the reviewed head', () => {
+  const { kind, findingNumber, ...lineEdit } = plan;
+  const repair = { ...lineEdit, codeRepair: 'canonical-docs', requiredDocRepair: true };
+  assert.equal(check(zeroBlocking, repair).action, 'allow');
+  assert.equal(check(zeroBlocking, { ...repair, requiredDocRepair: undefined }).reason, 'finding-citation-invalid');
+  assert.equal(check(zeroBlocking, { ...repair, path: 'src/main.mjs' }).reason, 'code-repair-invalid');
+  assert.equal(check(zeroBlocking, { ...repair, path: undefined }).reason, 'edit-location-invalid');
+  assert.equal(check(zeroBlocking, { ...repair, startLine: 5 }).reason, 'edit-location-invalid');
+  assert.equal(check(zeroBlocking, { ...repair, reviewedHead: 'b'.repeat(40) }).diagnostic, 'review-head-mismatch');
+  assert.equal(check(zeroBlocking, { ...repair, kind, findingNumber }).reason, 'edit-kind-invalid');
+});
+
+test('canonical documentation plans cannot enter the deferred backlog', () => {
+  const result = check(zeroBlocking, { ...plan, codeRepair: 'canonical-docs', editKind: 'defer', reason: 'later' });
+  assert.equal(result.reason, 'code-repair-invalid');
+  assert.equal(editPlanExitCode(result), 21);
+});

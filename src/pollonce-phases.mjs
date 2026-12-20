@@ -949,16 +949,6 @@ async function runReviewSubjectPhases(entry, ctx) {
           // admission must not reuse the row captured before recovery acted.
           if (recovered?.outcome === 'ama-dispatched') return ['ama-dispatched', 'ama-closer'];
           if (recovered?.outcome != null) {
-            // REPAIROBSERVE-01: an exhausted recovery must not hide a pending
-            // repair epoch. Observation only; the absent-epoch path retires it.
-            if (effectiveDomainId === CODE_PR_DOMAIN_ID) {
-              try {
-                await reconcileRepairOwner({ rootDir: ROOT, repo: repoPath, prNumber,
-                  headSha: subject.headSha, includeReviewedHead: true });
-              } catch (error) {
-                console.error(`[watcher] repair observation deferred for ${repoPath}#${prNumber}: ${error.message}`);
-              }
-            }
             return ['ownership-recovery', 'watcher-recovery'];
           }
         } catch (error) {
@@ -4732,6 +4722,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                   transferGeminiFallbackSession(db, {
                     repo: repoPath, prNumber, previousSessionUuid: reviewerSessionUuid,
                     reviewerSessionUuid: nextSessionUuid, reviewerModel, codexBrokerProvider,
+                    explicitIntent: dispatchReviewIntent,
                   });
                   reviewerSessionUuid = nextSessionUuid;
                   reviewerProcessStarted = false;

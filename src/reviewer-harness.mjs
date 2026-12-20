@@ -1,3 +1,4 @@
+import { unversionedAlias } from './reviewer-model-substitution.mjs';
 import { resolveReviewCliPath, resolveReviewCliPathAsync } from './review-cli-resolver.mjs';
 import { reviewWithGrok } from './grok-reviewer.mjs';
 import { normalizeReviewerModel } from './adapters/subject/github-pr/routing.mjs';
@@ -312,8 +313,9 @@ async function prepareClaudeOAuthEnv({
 } = {}) {
   const { env, stripped } = scrubOAuthFallbackEnv(sourceEnv);
   const provider = resolveClaudeBrokerProvider(env);
+  const isPersonalProvider = provider === 'claude-code';
   const transport = resolveClaudeReviewerOAuthTransport(env);
-  if (provider === 'claude-code-corp' && transport !== 'broker') {
+  if (!isPersonalProvider && transport !== 'broker') {
     throw new OAuthError('claude', 'corporate Claude reviewer requires broker transport');
   }
   if (transport !== 'broker') {
@@ -321,7 +323,7 @@ async function prepareClaudeOAuthEnv({
   }
 
   const brokerModel = model || (await resolveReviewerExecutionAsync('claude', { env, log: logger, ensureWorkerRegistryReadyImpl })).model;
-  if (provider === 'claude-code-corp' && !brokerModel) {
+  if (!isPersonalProvider && !brokerModel) {
     throw new RegistryUnavailableError('claude-reviewer');
   }
   const brokerEnv = {
@@ -1102,14 +1104,21 @@ const CODEX_EXEC_CONFIG_FORWARD_KEYS = [
   'model_reasoning_effort',
 ];
 
-function resolveReviewerExecution(harness, { env = process.env, fallbackEffort = null, modelPin = '', reasoningPin = '', mesDecision = null, seed, log = console } = {}) {
+function resolveReviewerExecution(harness, { env = process.env, fallbackEffort = null, modelPin = '', reasoningPin = '', mesDecision = null, seed, log = console, geminiRuntime } = {}) {
+  const alias = harness === 'gemini' ? env.GEMINI_REVIEWER_RUNTIME_ALIAS : null;
   const pin = modelPin || (harness === 'gemini' ? env.GEMINI_REVIEWER_MODEL : '');
   // Account routing changes the broker binding, not the governed reviewer role.
   const className = `${harness}-reviewer`;
-  const resolution = resolveRemediationModel(className, { env, pin, reasoningPin, mesDecision, seed, log });
-  const model = resolution.resolvedModel;
+  const resolution = resolveRemediationModel(className, { env, pin, reasoningPin, mesDecision, seed, log,
+    requireRegistryPin: Boolean(alias) });
+  if (alias && (alias !== unversionedAlias(resolution.resolvedModel)
+    || (geminiRuntime && geminiRuntime !== 'antigravity'))) {
+    throw Object.assign(new Error('[reviewer-configuration-error] invalid model pin for gemini-reviewer: invalid runtime alias'),
+      { failureClass: 'reviewer-configuration-error' });
+  }
+  const model = geminiRuntime === 'antigravity' && alias ? alias : resolution.resolvedModel;
   const effort = resolution.resolvedReasoningLevel || fallbackEffort;
-  const modelSource = resolution.modelSource;
+  const modelSource = model === resolution.resolvedModel ? resolution.modelSource : 'runtime-display-token';
   const effortSource = resolution.resolvedReasoningLevel ? resolution.reasoningSource : (fallbackEffort ? 'host-config' : 'none');
   log.info?.(`[reviewer-harness] ${harness} model=${model} modelSource=${modelSource}; effort=${effort || 'none'} source=${effortSource}`);
   return { model, effort, modelSource, effortSource };
@@ -3021,7 +3030,7 @@ async function reviewWithGemini(diff, extraContext = '', {
     // (e.g. "Gemini 3.8 Flash (High)"). Feeding the cli slug to agy is the bug
     // that previously left the model unbound — agy ignores an unknown token and
     // falls back to its persisted default (Flash).
-    const reviewerExecution = await resolveReviewerExecutionAsync('gemini', { env: reviewEnv, mes, log, ensureWorkerRegistryReadyImpl });
+    const reviewerExecution = await resolveReviewerExecutionAsync('gemini', { env: reviewEnv, mes, log, ensureWorkerRegistryReadyImpl, geminiRuntime: runtime });
     // agy requires a display-name token; the registry's Gemini CLI slug is
     // invalid for that runtime and would silently select its persisted default.
     const model = runtime === 'antigravity' && !/^Gemini\s/u.test(reviewerExecution.model || '')

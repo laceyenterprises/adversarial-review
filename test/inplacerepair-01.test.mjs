@@ -1197,6 +1197,25 @@ test('CWP absence record errors retain custody and log at the persisted observat
     now: overdue + 2 * REPAIR_OWNER_OBSERVE_MS })).ownerState, 'absent');
 });
 
+test('recovery refreshes the discovered base after the repair owner exits', async t => {
+  const f = fixture(t), epoch = reserveRepairEpoch(f).epoch;
+  let liveHead = f.headSha;
+  const observed = await reconcileRepairOwner({ ...f,
+    readImpl: async selector => {
+      liveHead = head;
+      return launchRead(epoch, 'failed', selector.include_retry_chain && 'succeeded');
+    },
+    readCurrentHead: async () => liveHead,
+    readPublisher: async ({ currentHeadSha }) => {
+      assert.equal(currentHeadSha, head);
+      return { ok: true, rowHeadSha: head, launchRequestId: 'retry' };
+    },
+  });
+  assert.equal(observed.id, epoch.id);
+  assert.equal(observed.publicationHead, head);
+  assert.equal(observed.terminalAt, undefined);
+});
+
 test('a moved head needs exact publication evidence from the reservation launch or its retry', async t => {
   for (const [publisher, publishedHead, matched] of [
     ['fixture-launch', head, true], ['retry', head, true],

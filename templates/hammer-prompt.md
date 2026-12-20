@@ -401,6 +401,11 @@ For an advisory edit on a zero-blocking, non-strict review, set
 `codeRepair: "required-ci"` or `codeRepair: "conflict"` only for the
 corresponding code repair described in Appendix A, or `codeRepair: "canonical-docs"`
 with `path` for a doc update mandate 2c requires (canonical doc surfaces only).
+For an uncited mandate 2c edit on author-added lines, omit the finding citation
+and supply the canonical path and reviewed coordinates, for example:
+```json
+{"requiredDocRepair":true,"codeRepair":"canonical-docs","path":"docs/data-model/example.md","startLine":4,"endLine":4,"editKind":"author-lines"}
+```
 One object/invocation; for cited repairs, invoke once/finding.
 Blocking in-place: `editKind: "in-place"`. Run B1 owner setup through `fi`:
 
@@ -619,7 +624,8 @@ Use the dispute helper for disputed findings.
    in-place walkthrough/README edits within the file scope. Preserve
    SQLite/Postgres migration parity. Missing in-repo docs or parity block
    landing, so under non-strict policy make a required doc update with
-   `codeRepair: "canonical-docs"`; never defer it. If it lies outside the file
+   `codeRepair: "canonical-docs"`; never defer it. Use the uncited mandate 2c
+   plan for author-line corrections when no finding cites the debt. If it lies outside the file
    scope or cannot be made safely, list it in Follow-ups and stop with the
    registered `doc-currency-owed` (`hammer-terminal-audit.mjs --final doc-currency-owed
    <head-sha> '{"summary":"<one-sentence paraphrase>"}'`), which routes to the PR

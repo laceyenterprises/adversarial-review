@@ -1116,9 +1116,11 @@ new PR
   `reviewer.model_unavailable` operator alert with the refused model and full
   offered-model list. When the refusal lists a model the `gemini-reviewer`
   class allowlist also names, the pass first retries once on it (see below),
-  adding that model to the alert. Gemini then tries its configured eligible
-  cross-model fallback, preserving the logical round budget. If no fallback
-  can run, the delivery row settles as terminal `failed` on that head, even
+  adding that model to the alert. A successful substitute completes the pass.
+  If no substitute can run, the model is refused again, the substitute pin
+  fails validation, or the substitute exhausts quota, Gemini can use its
+  configured eligible cross-model fallback within the same logical round.
+  An unresolved model refusal settles the delivery row as terminal `failed`, even
   with lease recovery or a coincident upstream outage. Model refusals are
   excluded from automatic infrastructure retries. Update the configured model
   and use `npm run retrigger-review` to re-arm the same head; a new head uses
@@ -1130,8 +1132,10 @@ new PR
   standalone generation number, e.g. `Gemini 4 Neon (High)` → `Gemini Neon
   (High)`; never the reverse) and that is not the refused model. The retry is
   one new session, claim owner and ledger attempt through the same spawn path;
-  a refused substitute is never substituted again and takes the fallback or
-  terminal outcome above. The operator still updates the registry default.
+  the child validates the registry pin before using the Antigravity runtime
+  alias. Each fallback session inherits the consumed explicit review intent
+  with the claim. A positively unstarted launch can return that intent to
+  pending. The operator still updates the registry default.
 - A `failed` row is not reset by a standalone sweep. When the watcher
   rediscovers an open PR whose head differs from `reviewer_head_sha`,
   `requestReviewRereview` atomically archives the entire failed row in
@@ -3280,9 +3284,10 @@ Key control points:
   except proven transient waits. Quota status read failures (via
   `harness-hold:<reason>` or an explicit `holdReason` regardless of outer reason) and
   `stacked-base-read-failed` refund the reservation; genuine quota exhaustion
-  still spends it. A refusal with reason `repair-in-place-owned` also refunds
-  and never pages: the pending repair epoch owns the PR, and the watcher
-  observes that epoch even when this watchdog owns the pass (REPAIROBSERVE-01).
+  still spends it. The discovery recovery path observes a pending repair epoch
+  before retrying overdue hammer dispatch. A repair-owned refusal at the final
+  dispatch guard refunds the reserved attempt and hands off to repair
+  observation without a watchdog page (REPAIROBSERVE-01).
   Settled final rounds and exhausted review cycles route to
   HAM even when the reviewed head is older. The next ownerless observation
   pages with both outcomes' reasons in the message and payload. Unreadable ledger evidence
@@ -3993,12 +3998,13 @@ safety refusals, caps, deferrals and unreadable ownership escalate through the
 existing durable per-head/row/action/actor/reason receipt, with row, reason,
 deadline and evidence in the message and payload. Failed delivery retries;
 acknowledged delivery does not repeat across wakes or restarts. A refused
-recovery dispatch also escalates on that wake. The final-round timer retains its
+recovery dispatch escalates on that wake unless a repair reservation owns
+the PR. The final-round timer retains its
 anchor without sending a second recovery deadline page; proven live closers
 retain their existing running notices. New readable evidence can still resume
 ordinary routing; expiry never licenses a duplicate live launch or a merge.
-After deployment, SRE verifies no open PR has a closure-recovery deadline more
-than one wake past due. This is read-only post-merge acceptance (SEVDOCS-333);
+After deployment, SRE verifies each overdue closure-recovery deadline has
+acted within one wake by dispatch, escalation or observable repair custody. This is read-only post-merge acceptance (SEVDOCS-333);
 worker fixtures never mutate production state.
 
 ## V2 queue candidate checks (MGQ-05)

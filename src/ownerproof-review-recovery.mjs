@@ -1,3 +1,6 @@
+import { closePostedReviewReadCache } from './posted-review-read-cache.mjs';
+import { fetchMergeAgentCandidateSnapshot } from './merge-agent-candidate-snapshot.mjs';
+import { reconcileRepairOwner, repairReservationOwnsPr } from './repair-epochs.mjs';
 import { recoverOrphan, overdueNextAction, isOrphanRecoveryWait } from './ama/orphan-watchdog.mjs';
 import { readNoProgressLane } from './watcher-no-progress-lane.mjs';
 import { deriveNextActionSnapshot, nextAction } from './pr-next-action.mjs';
@@ -27,7 +30,8 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   domainId, enabled, now = new Date().toISOString(), env = process.env, logger = console, execFileImpl,
   allowCloserReconciliation = true,
   readLaneImpl = readNoProgressLane, recoverImpl = recoverOrphan,
-  fetchCandidateImpl = fetchMergeAgentCandidate, dispatchImpl = maybeDispatchAmaClosureFor }) {
+  fetchCandidateImpl = fetchMergeAgentCandidate, dispatchImpl = maybeDispatchAmaClosureFor,
+  reconcileRepairOwnerImpl = reconcileRepairOwner, readRepairSnapshotImpl = fetchMergeAgentCandidateSnapshot }) {
   if (!enabled || subject?.terminal || subject?.isDraft || subject?.draft || !subject?.headSha
     || discoveryHeld(subject.labels) || hasBackgroundDaemonMerge({ repo, prNumber, headSha: subject.headSha })) return null;
   const lane = readLaneImpl(rootDir, { repo, prNumber }, { logger });
@@ -39,6 +43,36 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
     observations: { pr: { state: 'OPEN', headSha: subject.headSha, labels: subject.labels } },
   })) : null;
   if (!overdueNextAction(selected, subject.headSha, now, env)) return null;
+  const observeRepair = async () => {
+    if (domainId !== 'code-pr') return null;
+    try {
+      return await reconcileRepairOwnerImpl({ rootDir, repo, prNumber, logger, execFileImpl,
+        headSha: subject.headSha, readCurrentHead: async () => {
+          try {
+            closePostedReviewReadCache();
+            const live = await readRepairSnapshotImpl(repo, prNumber, { execFileImpl, env });
+            if (!live?.mergedAt && !live?.isDraft && String(live?.state).toLowerCase() === 'open'
+              && /^[a-f0-9]{40}$/i.test(live.headRefOid)) return live.headRefOid;
+          } catch (error) {
+            logger?.warn?.(`[watcher] repair head read deferred for ${repo}#${prNumber}: ${redactPublicSafeText(error?.message || error, 200)}`);
+          }
+          return null;
+        },
+      });
+    } catch (error) {
+      logger?.warn?.(`[watcher] repair observation deferred for ${repo}#${prNumber}: ${redactPublicSafeText(error?.message || error, 200)}`);
+      return null;
+    }
+  };
+  if (selected.action === 'hammer' && recoveryRunsSelected(selected, subject.headSha)) {
+    const epoch = await observeRepair();
+    if (repairReservationOwnsPr(epoch, subject.headSha)) {
+      return { outcome: 'ama-pending', amaClosureResult: {
+        reason: epoch.ownerState === 'decision-held' ? 'repair-decision-held' : 'repair-in-place-owned',
+        repairEpoch: epoch.id,
+      } };
+    }
+  }
   const labels = (subject.labels || []).map(label => typeof label === 'string' ? label : label.name);
   const dispatch = async orphanRecovery => {
     const candidate = await fetchCandidateImpl(repo, prNumber, { rootDir, execFileImpl });
@@ -84,13 +118,16 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
       && reviewStateRow?.review_status === 'posted' && reviewStateRow.reviewer_head_sha && !selected.queue?.deferredBy
       ? reconcileCloser : null,
   });
-  if (recovered?.closerReconciled) return recovered.continueWalk ? null : recovered;
-  if (NO_EFFECT_OUTCOMES.has(recovered?.outcome) && !recovered.amaClosureResult?.reviewRequest
+  if (recovered?.closerReconciled && recovered.continueWalk) return null;
+  if (!recovered?.closerReconciled && NO_EFFECT_OUTCOMES.has(recovered?.outcome) && !recovered.amaClosureResult?.reviewRequest
     && !recoveryRunsSelected(selected, subject.headSha)) {
     logger?.log?.(`[watcher] CLOSERPARKOWNER-02: ${repo}#${prNumber}@${subject.headSha.slice(0, 12)} ` +
       `outcome=${recovered.outcome} reason=${reasonCode(recovered.amaClosureResult?.reason)} ` +
       `row=${reasonCode(String(selected.row || '').toLowerCase())}; continuing ordinary discovery`);
     return null;
+  }
+  if (recovered?.outcome != null && !['ama-dispatched', 'pr-terminal'].includes(recovered.outcome)) {
+    await observeRepair();
   }
   return recovered;
 }

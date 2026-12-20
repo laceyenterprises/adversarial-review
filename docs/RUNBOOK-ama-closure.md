@@ -11,11 +11,15 @@ publish under the original lease. The published head goes through independent
 review and required CI. The publication record and **Follow-ups** comment list
 the excluded paths for the author lane.
 
-Both hammer remediation transports check `.github/` edits against exact
-file citations from applicable review findings. A new workflow job or an
-increase in steps requires a blocking citation. The publisher refuses that
-candidate with `remediation-ci-surface-added-without-citing-finding` before
-writing the branch.
+Both hammer remediation transports protect `.github/` paths outside the
+original PR diff. For in-diff edits, they check exact file citations from
+applicable review findings. A new workflow job or an increase in steps
+requires a blocking citation. The publisher refuses an in-diff addition
+without that evidence with `remediation-ci-surface-added-without-citing-finding`.
+When the base moves, the hammer uses a Git replay of the previous PR onto the
+candidate's base to identify inherited changes. Conflicted workflow paths
+still require review evidence. The existing reduction path applies to
+fast-forward candidates.
 
 The native PR-update companion `bin/remediation-scope-check.mjs` emits the
 observation as JSON for compatibility with the Agent OS publisher. Hammer lists

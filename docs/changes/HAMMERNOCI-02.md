@@ -5,6 +5,10 @@
 The hammer checks remediation edits under `.github/` even when a file already
 appears in the original PR diff. An applicable review finding must cite the
 exact file. A new job or added steps require a blocking citation.
+Out-of-diff `.github/` paths use the existing protected-path reduction for
+fast-forwards. When the base moves, the scope check compares workflow edits
+against a replay of the previous PR onto the candidate's base and still
+requires citations for conflicted workflow paths.
 
 ## Interface changes
 

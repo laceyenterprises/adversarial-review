@@ -140,6 +140,24 @@ async function addsCiSurface(git, previous, candidate, path) {
     !Object.hasOwn(before.jobs ?? {}, id) || steps(job) > steps(before.jobs[id]));
 }
 
+async function replayScopeBase(git, previousBase, candidateBase, previous) {
+  let output;
+  try {
+    output = await git(['merge-tree', '--write-tree', '--name-only', '-z',
+      `--merge-base=${previousBase}`, candidateBase, previous]);
+  } catch (error) {
+    if ((error.status ?? error.code) !== 1 || !error.stdout) throw error;
+    output = error.stdout.toString();
+  }
+  const records = output.split('\0');
+  const tree = records.shift();
+  const end = records.indexOf('');
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree) || end < 0) {
+    throw scopeUnproven('Workflow scope replay did not return a Git tree');
+  }
+  return { tree, conflicts: records.slice(0, end) };
+}
+
 // Use the job's captured review, never a path list from the remediation reply.
 export function readRemediationJobFindingPaths({ rootDir, jobId, repo, prNumber, previousHead }) {
   if (!/^[a-zA-Z0-9_.-]+$/u.test(jobId ?? '')) throw scopeUnproven('Finding evidence has no valid remediation job ID');
@@ -257,31 +275,57 @@ export async function observeRemediationScope({ git, base, originalHead, previou
     }
     changedPaths.add(path);
   }
+  let githubNetChanges = netChangedPaths;
+  let githubBefore = previous;
+  let githubConflicts = [];
+  const githubConflict = path => githubConflicts.some(conflict =>
+    conflict === path || path.startsWith(`${conflict}/`) || conflict.startsWith(`${path}/`));
+  if (readGitHubFindingPaths && [...prPaths, ...changedPaths].some(githubPath)) {
+    const previousBase = await baseAt(previous), candidateBase = await baseAt(candidate);
+    if (previousBase !== candidateBase) {
+      // Replay the previous PR on the candidate's base before attributing
+      // workflow differences. Conflicted paths still need review evidence.
+      const { tree, conflicts } = await replayScopeBase(git, previousBase, candidateBase, previous);
+      githubBefore = tree;
+      githubConflicts = conflicts;
+      githubNetChanges = new Set(paths(await diff(git, tree, candidate)));
+      for (const path of [...changedPaths].filter(githubPath)) {
+        if (githubNetChanges.has(path) || githubConflict(path)) continue;
+        if (outgoingPaths.has(path)) {
+          const oldPatch = await transientPatch(`${previousBase}..${previous}`, path);
+          if (!oldPatch || oldPatch !== await transientPatch(`${candidateBase}..${candidate}`, path)) continue;
+        }
+        changedPaths.delete(path);
+      }
+      for (const path of githubNetChanges) if (githubPath(path)) changedPaths.add(path);
+      for (const path of prPaths) if (githubPath(path) && githubConflict(path)) changedPaths.add(path);
+    }
+  }
   const changed = [...changedPaths].sort();
   // Report historical edits. Only net changes explain sibling outputs or
   // state-machine declarations.
   const evidenceChanges = changed.filter(path => netChangedPaths.has(path));
   const outsideDiff = changed.filter(path => !allowed.has(path));
-  const githubChanges = readGitHubFindingPaths ? changed.filter(githubPath) : [];
+  const outsideProtected = outsideDiff.filter(path =>
+    githubPath(path) || /^(?:\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path));
+  const githubChanges = readGitHubFindingPaths ? changed.filter(path => allowed.has(path) && githubPath(path)) : [];
   const blockingCitations = githubChanges.length ? new Set(await readGitHubFindingPaths(true)) : new Set();
   for (const path of githubChanges) {
-    if (!blockingCitations.has(path) && netChangedPaths.has(path) && await addsCiSurface(git, previous, candidate, path)) {
+    const conflicted = githubConflict(path);
+    if (!blockingCitations.has(path) && (conflicted || githubNetChanges.has(path))
+      && await addsCiSurface(git, conflicted ? previous : githubBefore, candidate, path)) {
       throw Object.assign(new Error(`CI surface added without a blocking finding citing ${JSON.stringify(path)}`),
         { code: 'remediation-ci-surface-added-without-citing-finding', phaseOutcome: 'validation-failed' });
     }
   }
   const citations = githubChanges.some(path => !blockingCitations.has(path))
     ? new Set(await readGitHubFindingPaths(false)) : blockingCitations;
-  const protectedPaths = outsideDiff.filter(path =>
-    (!readGitHubFindingPaths && githubPath(path))
-    || /^(?:\.githooks\/|scripts\/|package(?:-lock)?\.json$|\.gitleaks\.toml$|test\/run-tests\.mjs$)/iu.test(path))
-    .concat(githubChanges.filter(path => !citations.has(path)));
+  const protectedPaths = outsideProtected.concat(githubChanges.filter(path => !citations.has(path)));
   if (protectedPaths.length) {
     throw Object.assign(new Error(`Protected remediation paths: ${protectedPaths.map(path => JSON.stringify(path)).join(', ')}`),
       { code: REMEDIATION_PROTECTED_PATHS, phaseOutcome: 'validation-failed', protectedPaths });
   }
   if (!outsideDiff.length) return observation;
-  for (const path of githubChanges) allowed.add(path);
   const admissions = new Map();
   const prBackedAdmissions = new Map();
   const scopeAdmissions = [];

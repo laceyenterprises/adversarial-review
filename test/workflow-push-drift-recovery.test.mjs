@@ -217,6 +217,39 @@ test('scope requires an exact finding for ordinary edits to an in-scope GitHub f
   assert.deepEqual((await check([path], [path])).outsideDiff, []);
 });
 
+for (const conflict of [false, true]) {
+  test(`scope attributes rebased workflow steps to the base ${conflict ? 'after an unrelated conflict' : 'on a clean rebase'}`, async t => {
+    const path = '.github/workflows/x.yml';
+    const workflow = 'name: Tests\n\non: push\n\njobs:\n  test:\n    steps:\n      - run: npm test\n';
+    const feature = 'feature.txt';
+    const f = scopeRepository(t, { baseFiles: { [path]: workflow, [feature]: 'original\n' },
+      topicFiles: { [path]: workflow.replace('Tests', 'Unit tests'), [feature]: 'topic\n' } });
+    f.git('checkout', 'main');
+    f.writeFiles({ [path]: `${workflow}      - run: npm run lint\n`, ...(conflict && { [feature]: 'base\n' }) });
+    f.git('commit', '-m', 'Add a base workflow step');
+    f.git('checkout', 'topic');
+    if (conflict) {
+      assert.throws(() => f.git('rebase', 'main'), /CONFLICT|could not apply/u);
+      f.writeFiles({ [feature]: 'resolved\n' });
+      f.git('-c', 'core.editor=true', 'rebase', '--continue');
+    } else {
+      f.git('rebase', 'main');
+    }
+
+    let reads = 0;
+    const check = () => observeRemediationScope({ git: args => f.git(...args),
+      base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+      readGitHubFindingPaths: () => { reads++; return []; } });
+    assert.deepEqual((await check()).outsideDiff, []);
+    assert.equal(reads, 0);
+
+    const rebasedWorkflow = readFileSync(join(f.work, path), 'utf8');
+    f.writeFiles({ [path]: `${rebasedWorkflow}      - run: npm run typecheck\n` });
+    f.git('commit', '-m', 'Add a candidate workflow step');
+    await assert.rejects(check(), { code: 'remediation-ci-surface-added-without-citing-finding' });
+  });
+}
+
 const moduleDeclaration = 'modules/sample/state-machines.json';
 const rootDeclaration = 'state-machines.json';
 const stateIndex = 'docs/architecture/STATE-MACHINES.md';

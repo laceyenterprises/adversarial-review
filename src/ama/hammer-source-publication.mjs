@@ -22,6 +22,25 @@ const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toStr
 const refusal = (reason, phaseOutcome = 'source-publication-refused') => Object.assign(new Error(reason), { phaseOutcome });
 export const movedPublicationHead = reason => refusal(reason, 'head-changed');
 
+const fetchScopeCommit = commit => hammerNetworkCall('git',
+  ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', commit]);
+
+async function ensureReviewedScopeCommit(reviewedHead) {
+  const assertLocalCommit = () => hammerLocalGit(['--no-replace-objects', 'cat-file', '-e', `${reviewedHead}^{commit}`],
+    { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
+  try { assertLocalCommit(); }
+  catch {
+    try {
+      await fetchScopeCommit(reviewedHead);
+      assertLocalCommit();
+    } catch (error) {
+      // Keep transport failure classification and its redacted diagnostics.
+      error.message = `reviewed commit ${reviewedHead} unavailable for remediation scope: ${error.message}`;
+      throw error;
+    }
+  }
+}
+
 function isAncestor(ancestor, head) {
   try { git('merge-base', '--is-ancestor', ancestor, head); return true; }
   catch (error) {
@@ -52,12 +71,13 @@ export async function checkHammerRemediationScope({ repo, prNumber, baseSha, bas
     const [head, resolvedRef, extra] = remote.split(/\s+/u);
     if (!sha(head) || resolvedRef !== ref || extra !== undefined) throw refusal('PR base unavailable for remediation scope');
     base = head;
-    await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]);
+    await fetchScopeCommit(base);
   } else {
     if (!sha(base)) throw refusal('PR base unavailable for remediation scope');
     try { git('cat-file', '-e', `${base}^{commit}`); }
-    catch { await hammerNetworkCall('git', ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', base]); }
+    catch { await fetchScopeCommit(base); }
   }
+  await ensureReviewedScopeCommit(originalHead);
   const scopeBaseline = readRemediationScopeBaseline({ repo, prNumber, headSha: originalHead, rootDir: process.env.HAM_ROOT_DIR });
   const localGit = (args, overlay) => hammerLocalGit(['--no-replace-objects', ...args],
     { env: { ...process.env, ...overlay } }).toString();

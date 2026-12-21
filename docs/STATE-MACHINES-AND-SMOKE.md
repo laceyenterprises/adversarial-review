@@ -32,7 +32,10 @@ ownership. Offline publication fixtures exercise these decisions, including
 stale leases and transport timeout budgets.
 
 Terminal documentation-currency, base-policy and branch-protection refusals
-record the reported code as a world stop. A source publication refusal with
+record the reported code as a world stop. Source publication checks scope
+against the pinned reviewed commit. Offline fixtures cover exact-SHA recovery
+after an external rebase and `source-publication-refused` when origin does not
+serve that commit. A source publication refusal with
 a typed GitHub budget lock timeout records
 `source-publication-rate-limit-lock-timeout` as infrastructure and uses the
 existing re-drive after bounded pre-execution transport retries. An observed

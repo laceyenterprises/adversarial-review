@@ -8356,6 +8356,9 @@ no-op. If the remote tip descends from the local candidate, the closer stops
 with `head-changed` and preserves the concurrent commits. Missing or unreadable
 proof, identity or head evidence stops with `source-publication-refused`.
 Credential refresh failures retain `git-credential-refresh-failed`.
+Before checking remediation scope, either publisher fetches the pinned
+reviewed commit by SHA from origin if it is missing locally. If origin
+cannot supply it, the refusal names the reviewed SHA.
 For divergent histories, a missing or malformed `HAM_BASE_HEAD` is unavailable
 source evidence; a valid captured SHA different from the live source is
 `head-changed`. Exact local rebase proofs require the whole replay with no

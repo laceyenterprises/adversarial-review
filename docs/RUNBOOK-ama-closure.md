@@ -213,6 +213,17 @@ the reviewed SHA once required CI is green and the merge lease is held.
 Hammer edit publication records any scope admissions for the published SHA
 without creating a review-currency edge.
 
+A legacy closer can finish an already-published head on a public-hygiene
+repository after the review budget is proven spent. Its authenticated terminal
+audit must bind the exact live SHA and start at the reviewed SHA. The closer
+verifies the PR opener's private ticket attribution and the configured public
+Hammer publisher identity. It reads closure and finding-count fields from
+the authenticated audit when public commit trailers are absent. Standing
+blockers, unproven current-head findings, stale audits, and red checks still
+refuse closure. Current-head review proof and CI are refreshed again before
+merge. Tenured PRs and newly published closer heads continue through
+independent review.
+
 Archived primary-change and conflict-proof stops re-enter ordinary closer
 admission after the existing bounded backoff. If a rebase publishes a new head
 and handoff is unconfirmed, the controller retries or defers the handoff

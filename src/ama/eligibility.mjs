@@ -1,5 +1,5 @@
 import { reviewCurrencyCovers } from './review-currency.mjs';
-import { exactHammerValidation, hammerRangeMatches } from './hammer-head-validation.mjs';
+import { exactHammerValidation, hammerProvenanceEdge, hammerRangeMatches } from './hammer-head-validation.mjs';
 import { operatorLabelGateFailures } from './operator-label-gates.mjs';
 import { HAMMER_WITHDRAWN_RESOLUTION, resolveHammerAdjudication } from './hammer-adjudication.mjs';
 /**
@@ -648,31 +648,56 @@ function validateHamDocCurrencyEvidence(evidence, verifiedCommit, verifiedAuditB
   const body = String(verifiedAuditBody || '');
   const docCurrencyLine = hamDocCurrencyLine(body);
   const lowerDocCurrencyLine = docCurrencyLine.toLowerCase();
-  const baseOk =
-    samePathSet(claimedChangedFiles, changedFiles)
-    && lowerDocCurrencyLine.includes('doc-currency')
-    && bodyMentionsEveryPath(body, changedFiles);
+  const changedFilesMatch = samePathSet(claimedChangedFiles, changedFiles);
+  const auditListsChangedFiles = bodyMentionsEveryPath(body, changedFiles);
+  const baseOk = changedFilesMatch && lowerDocCurrencyLine.includes('doc-currency');
   let statusOk = false;
   const docsUpdatedInCommit = pathSetIncludesAll(changedFiles, docsUpdated);
   if (status === 'updated') {
+    // The verified diff covers the entire change. The audit must identify its
+    // documentation updates; repeating each changed source path adds no proof.
     statusOk = docsUpdatedInCommit && bodyMentionsEveryPath(docCurrencyLine, docsUpdated);
   } else if (status === 'skipped_superproject') {
     statusOk =
-      skippedSuperprojectDocs.length > 0
+      auditListsChangedFiles && skippedSuperprojectDocs.length > 0
       && lowerDocCurrencyLine.includes('skipped superproject-doc obligation')
       && bodyMentionsEveryPath(docCurrencyLine, skippedSuperprojectDocs);
   } else if (status === 'not_applicable') {
-    statusOk = lowerDocCurrencyLine.includes('not applicable');
+    statusOk = auditListsChangedFiles && lowerDocCurrencyLine.includes('not applicable');
   }
   return {
     ok: baseOk && statusOk,
     status: status || null,
     changedFiles,
     claimedChangedFiles,
+    changedFilesMatch,
+    auditListsChangedFiles,
     docsUpdated,
     docsUpdatedInCommit,
+    statusOk,
     skippedSuperprojectDocs,
   };
+}
+
+function publicHammerAudit({ publication, audit, commit, range, reviewedHead, currentHead }) {
+  if (publication?.ticketVerified !== true) return null;
+  const edge = hammerProvenanceEdge(audit);
+  if (!edge?.validated || edge.base !== reviewedHead || edge.head !== currentHead
+      || !hammerRangeMatches(range, reviewedHead, currentHead)
+      || range.baseSha !== reviewedHead || range.commits.at(-1) !== currentHead
+      || (range.commits.length === 1 && commit?.parentSha !== reviewedHead)) return null;
+  const login = value => String(value?.login || value || '').toLowerCase();
+  const publisherLogins = publication.publisherLogins || [];
+  if (!publisherLogins.includes(login(commit?.author)) || !publisherLogins.includes(login(commit?.committer))) return null;
+  // Read exact, unique lines from the authenticated audit, before using any
+  // values as the equivalents of public-hygiene-stripped trailers.
+  const lines = String(audit.body).split(/\r?\n/).map(line => line.trim());
+  if (!lines.includes(`HAM-Terminal-Remediation-Head: ${currentHead}`)) return null;
+  const field = name => {
+    const entries = lines.filter(line => line.startsWith(`${name}:`));
+    return entries.length === 1 ? entries[0].slice(name.length + 1).trim() : '';
+  };
+  return { closedBy: field('Closed-By'), counts: parseRemediatedFindingsTrailer(field('Remediated-Findings')) };
 }
 
 function validateHamTerminalRemediationEvidence(
@@ -685,13 +710,13 @@ function validateHamTerminalRemediationEvidence(
     verifiedRange = null,
     blockingFindings = { known: false, count: 0 },
     terminalReviewProof = null,
+    publicHammerPublication = null,
     logger = null,
   } = {},
 ) {
   const verifiedTrailers = normalizeTrailerMap(verifiedCommit?.trailers);
-  const findingMap = validateHamFindingMap(
-    evidence?.auditComment?.findings || evidence?.addressedFindings,
-  );
+  const findings = evidence?.auditComment?.findings || evidence?.addressedFindings;
+  const findingMap = validateHamFindingMap(findings);
   const commitSha = String(evidence?.commit?.sha || evidence?.headSha || '').trim();
   const parentSha = String(evidence?.commit?.parentSha || evidence?.parentSha || '').trim();
   const verifiedCommitSha = String(verifiedCommit?.sha || '').trim();
@@ -705,9 +730,12 @@ function validateHamTerminalRemediationEvidence(
     verifiedAuditBody,
   );
   const ticket = String(verifiedTrailers.ticket || verifiedTrailers['worker-ticket'] || '').trim();
-  const closedBy = String(verifiedTrailers['closed-by'] || '').trim();
+  const publicAudit = publicHammerAudit({ publication: publicHammerPublication, audit: verifiedAuditComment,
+    commit: verifiedCommit, range: verifiedRange, reviewedHead, currentHead });
+  const closedBy = String(verifiedTrailers['closed-by'] || publicAudit?.closedBy || '').trim();
   const remediatedFindings = String(verifiedTrailers['remediated-findings'] || '').trim();
-  const remediatedFindingCounts = parseRemediatedFindingsTrailer(remediatedFindings);
+  const remediatedFindingCounts = remediatedFindings
+    ? parseRemediatedFindingsTrailer(remediatedFindings) : publicAudit?.counts ?? null;
   const expectedBlockingCount = Number(blockingFindings?.count);
   const blockingCountMatches =
     blockingFindings?.known === true
@@ -755,24 +783,21 @@ function validateHamTerminalRemediationEvidence(
   const checks = {
     reviewCurrent: terminalReviewProof?.ok !== false,
     exactValidation,
-    workerClass: verifiedTrailers['worker-class'] === 'hammer',
-    ticket: isHamWorkerTicket(ticket),
+    workerClass: verifiedTrailers['worker-class'] === 'hammer' || Boolean(publicAudit),
+    ticket: isHamWorkerTicket(ticket) || Boolean(publicAudit),
     head:
       verifiedCommitSha !== ''
       && verifiedCommitSha === String(currentHead || '')
       && shaClaimMatches(commitSha, verifiedCommitSha),
     parent: exactValidation || directReviewedParent || reviewedHeadTrailerCoversRebase,
-    commitIdentity: hamCommitIdentityMatches(verifiedCommit, { trailers: verifiedTrailers }),
+    commitIdentity: Boolean(publicAudit) || hamCommitIdentityMatches(verifiedCommit, { trailers: verifiedTrailers }),
     nonEmptyCommit: verifiedCommitHasNonEmptyDiff(verifiedCommit),
     auditComment:
       claimedAuditBody !== ''
       && verifiedAuditBody !== ''
       && claimedAuditBody === verifiedAuditBody
       && findingMap.ok
-      && hamAuditBodyCoversFindings(
-        verifiedAuditBody,
-        evidence?.auditComment?.findings || evidence?.addressedFindings,
-      ),
+      && hamAuditBodyCoversFindings(verifiedAuditBody, findings),
     auditCommentAuthor: hamAuditCommentAuthorMatches(verifiedAuditComment),
     docCurrency: docCurrency.ok,
     closedBy: closedBy === 'hammer (adversarial-pipe-mode)',
@@ -820,6 +845,9 @@ function validateHamTerminalRemediationEvidence(
     activeAuthorized,
     ok,
     safetyCoreOk,
+    publicTerminalAudit: Boolean(publicAudit),
+    unresolvedBlockingClaim: Array.isArray(findings)
+      && findings.some(finding => finding?.blocking === true && finding?.addressed !== true),
     reasonCode,
     commitIdentity,
     advisoryShortfall,
@@ -871,6 +899,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
   const adversarialMergeRequestedEvidence = options?.adversarialMergeRequested || null;
   const recoveryEvidence = options?.recoveryEvidence || null;
   const fastMergeState = options?.fastMergeState || null;
+  const publicHammerPublication = options?.publicHammerPublication || null;
   // AMA-05 head-scoped evidence for `adversarial-merge-blocked`.
   // Missing or null evidence falls back to label-presence (fail-closed).
   // Only a non-null evidence object can prove the label is stale/unapplied
@@ -947,6 +976,7 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
       verifiedRange: options?.hamTerminalRemediationGroundTruth?.range || null,
       blockingFindings,
       terminalReviewProof,
+      publicHammerPublication,
       logger: options?.logger || null,
     },
   );
@@ -973,6 +1003,21 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
   const standingBlockingFindings = blockingFindings.known
     ? { ...blockingFindings, count: Math.max(0, blockingFindings.count - hammerAdjudication.withdrawnCount) }
     : blockingFindings;
+  // The exhausted public closer can use the current-head HAM verdict from
+  // GitHub. The old review still supplies findings and the start of the range.
+  // An unknown blocker count on the live head cannot be replaced by an audit.
+  const publicTerminalHeadAuthorized = !headMatchOk && !currencyRefused
+    && publicHammerPublication?.budgetExhausted === true
+    && hamTerminalRemediation.ok && hamTerminalRemediation.publicTerminalAudit
+    && hamTerminalRemediation.checks.closedBy && hamTerminalRemediation.checks.nonEmptyCommit
+    && hamTerminalRemediation.remediatedFindingCounts?.blocking === 0
+    && !hamTerminalRemediation.unresolvedBlockingClaim
+    && terminalReviewProof?.ok === true && verdictSettles
+    && remediationStateKnown && !remediationPending
+    && [reviewedHead, currentHead].includes(reviewState?.findingsHeadSha)
+    && standingBlockingFindings.count === 0
+    && (standingBlockingFindings.known || reviewState?.findingsHeadSha === reviewedHead)
+    && (!strictNonBlockingRemediation || (nonBlockingFindings.known && nonBlockingFindings.count === 0));
   const settledSuccess =
     verdictSettles &&
     remediationPending === false &&
@@ -1274,6 +1319,8 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
           : hasNonBlockingReason ? nonBlockingCoverageOk : strictOk;
       } else if (HAM_TERMINAL_STRICT_WAIVABLE_REASONS.has(reason)) {
         waivable = strictOk;
+      } else if (reason === 'stale-review-head') {
+        waivable = publicTerminalHeadAuthorized;
       }
       if (waivable) {
         waivedByHamTerminalRemediation.push(reason);
@@ -1360,7 +1407,8 @@ export function isEligibleForAmaClosure(reviewState, prMetadata, cfg, options = 
       reviewCurrency: reviewCurrency || null,
       reviewed: reviewedHead,
       current: currentHead,
-      ok: headMatchOk,
+      ok: headMatchOk || publicTerminalHeadAuthorized,
+      ...(publicTerminalHeadAuthorized ? { terminalAuthority: { reviewedHead, headSha: currentHead } } : {}),
     },
     remediation: { pending: remediationPending, known: remediationStateKnown },
     config: { enabled: amaEnabled },

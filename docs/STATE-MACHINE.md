@@ -2805,7 +2805,10 @@ An unresolved operation retains its fence and a durable escalation page.
 Every hammer publication that moves the reviewed head requests independent
 review of the new SHA. The review uses author-line changes as context and
 blocks unintended loss of behavior. A settled exact-head review and green
-required CI return the head to leased closure. Archived conflict-proof and
+required CI return the head to leased closure. An already-published head on
+a public-hygiene repository can also proceed through legacy terminal closure
+at the spent review budget when its verified private attribution and Hammer
+audit bind the reviewed-to-live range. Archived conflict-proof and
 primary-change stop records re-enter ordinary closer admission after backoff.
 
 Merge lease scheduling uses FIFO arrival across daemon and closer roles.
@@ -2975,8 +2978,9 @@ review rechecks the preceding review's advisories at the new head so only the
 final delivered review supplies batch candidates. An
 unprovable starting remediation base widens the attested publication range to
 the original reviewed SHA. A publication attestation records custody of the
-new head. The subsequent closure attempt still needs an exact-head settled
-verdict, green required checks and the merge lease. Foreign heads use the ordinary exact-head review admission.
+new head. The subsequent closure attempt needs an exact-head settled
+verdict or the spent-budget public Hammer proof, green required checks and
+the merge lease. Foreign heads use the ordinary exact-head review admission.
 
 HAMVALIDORPHAN-01 repairs automatic review requests that have already lost the
 hammer owner. Before refresh or reviewer admission, the watcher recognizes an

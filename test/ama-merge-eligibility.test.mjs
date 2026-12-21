@@ -58,6 +58,25 @@ test('ham_terminal_remediation_validated verdict is also eligible', () => {
   assert.deepEqual(result, { eligible: true, reasons: [] });
 });
 
+test('the live HAM gate accepts only the authorized pair and fresh review proof', () => {
+  const reviewedHead = 'e'.repeat(40);
+  const state = eligibleState({
+    reviewedHead,
+    verdict: 'ham_terminal_remediation_validated',
+    terminalReviewProof: { ok: true },
+    terminalHeadAuthority: { reviewedHead, headSha: HEAD },
+  });
+  assert.deepEqual(evaluateMergeEligibility(state), { eligible: true, reasons: [] });
+  for (const change of [
+    { terminalHeadAuthority: undefined },
+    { terminalReviewProof: null },
+    { verdict: 'settled-success' },
+    { reviewedHead: 'c'.repeat(40) },
+    { candidateHead: 'b'.repeat(40), validatedHead: 'b'.repeat(40) },
+  ]) assert.ok(evaluateMergeEligibility({ ...state, ...change }).reasons.includes('stale-review-head'));
+  assert.deepEqual(evaluateMergeEligibility({ ...state, requiredChecks: false }).reasons, ['ci-not-green']);
+});
+
 test('current-head operator approval authorizes an older request-changes review', () => {
   const currentHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const evidence = {

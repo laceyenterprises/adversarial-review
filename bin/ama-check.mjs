@@ -21,7 +21,7 @@ import { tenureHeadNeedsReview } from '../src/pr-tenure.mjs';
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -34,10 +34,12 @@ import {
 } from '../src/merge-agent-finding-classification.mjs';
 import { normalizeGithubMergeability } from '../src/github-mergeability.mjs';
 import { extractNonBlockingFindingIdentities } from '../src/kernel/remediation-reply.mjs';
-import { amaAuthoritativeReviewerLoginsForModel, isCurrentAuthoritativeFamilyReview, latestAuthoritativeReviewInAncestry, terminalReviewProofMatches } from '../src/ama/reviewer-authority.mjs';
-import { hammerRangeMatches } from '../src/ama/hammer-head-validation.mjs';
+import { amaAuthoritativeReviewerLoginsForModel, amaReviewerFamilyForLogin, isCurrentAuthoritativeFamilyReview, latestAuthoritativeReviewInAncestry, terminalReviewProofMatches } from '../src/ama/reviewer-authority.mjs';
+import { exactHammerValidation, hammerRangeMatches } from '../src/ama/hammer-head-validation.mjs';
 import { resolveGateStatusContext } from '../src/adversarial-gate-context.mjs';
 import { extractReviewVerdict, normalizeReviewVerdict } from '../src/kernel/verdict.mjs';
+import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
+import { readPublicHammerPublication } from '../src/ama/public-hammer-publication.mjs';
 
 // Blocking-finding state for a head with NO authoritative review body to
 // classify (no review on the reviewed head, blank body). The AMA gate fails
@@ -134,6 +136,26 @@ function classifyBlockersFromReviewBody(body, verdict) {
     nonBlockingFindingIdentities: extractNonBlockingFindingIdentities(text),
     blockingFindingIdentities: blockingFindingIdentitiesFromBody(text),
   };
+}
+
+function exactHeadReviewsClear(reviews, headSha) {
+  if (!Array.isArray(reviews)) return false;
+  const latest = new Map();
+  for (const review of reviews) {
+    if (reviewCommitOid(review) !== headSha || !SUBMITTED_REVIEW_STATES.has(String(review.state).toUpperCase())) continue;
+    const family = amaReviewerFamilyForLogin(normalizeLogin(reviewAuthorLogin(review)));
+    if (!family) continue;
+    const submitted = Date.parse(reviewSubmittedAt(review));
+    if (!Number.isFinite(submitted)) return false;
+    if (!latest.has(family) || submitted >= latest.get(family).submitted) latest.set(family, { review, submitted });
+  }
+  return [...latest.values()].every(({ review }) => {
+    const verdict = normalizedStructuredVerdict(review.body);
+    const { blockingFindingState, blockingFindingCount } = classifyBlockersFromReviewBody(review.body, verdict);
+    return String(review.state).toUpperCase() !== 'CHANGES_REQUESTED'
+      && ['approved', 'comment-only'].includes(verdict)
+      && blockingFindingState === 'known' && blockingFindingCount === 0;
+  });
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -240,7 +262,7 @@ function loadProtectionJson(path, cfg) {
   return parsed;
 }
 
-async function recomputeReviewCycleExhausted({ rootDir, repo, prNumber }) {
+async function recomputeReviewCycleExhausted({ rootDir, repo, prNumber, publicResume = false, labels }) {
   const normalizedRepo = String(repo || '').trim();
   const normalizedPr = Number(prNumber);
   if (!normalizedRepo) {
@@ -265,11 +287,30 @@ async function recomputeReviewCycleExhausted({ rootDir, repo, prNumber }) {
       ? latestMaxRounds
       : resolution.roundBudget;
 
-  return (
+  const remediationExhausted = (
     Number.isFinite(effectiveRoundBudget)
     && effectiveRoundBudget > 0
     && Number(ledger.completedRoundsForPR) >= effectiveRoundBudget
   );
+  if (remediationExhausted || !publicResume) return remediationExhausted;
+
+  const [{ default: Database }, { countCompletedReviewerRereviewRounds, reviewCycleExhaustedFromRounds },
+    { getReviewRow }, { isReviewCycleCapRoutedToHammer }] = await Promise.all([
+    import('better-sqlite3'),
+    import('../src/review-ceiling-metrics.mjs'),
+    import('../src/review-state.mjs'),
+    import('../src/review-cycle-cap-hammer.mjs'),
+  ]);
+  const db = new Database(join(rootDir, 'data', 'reviews.db'), { readonly: true, fileMustExist: true });
+  try {
+    const reviewRow = getReviewRow(db, { repo: normalizedRepo, prNumber: normalizedPr });
+    if (isReviewCycleCapRoutedToHammer({ db, repoPath: normalizedRepo, prNumber: normalizedPr,
+      reviewRow, labelNames: labels })) return true;
+    return reviewCycleExhaustedFromRounds({
+      effectiveRoundBudget,
+      completedRereviewRounds: countCompletedReviewerRereviewRounds({ db, repoPath: normalizedRepo, prNumber: normalizedPr }),
+    });
+  } finally { db.close(); }
 }
 
 /**
@@ -354,6 +395,7 @@ function buildReviewState({
   const reviewState = {
     verdict,
     headSha: reviewedSha,
+    findingsHeadSha: reviewCommitOid(authoritativeReview?.review),
     riskClass,
     // Remediation-pending is operator-side state the closer can't fully
     // observe; default false here. The watcher's eligibility check
@@ -666,10 +708,31 @@ async function main(argv = process.argv.slice(2)) {
     }
     hammerWithdrawnFindings = await carryHammerWithdrawals(recordedWithdrawals, prMetadata.headSha, currency);
   }
+  let publicHammerPublication = null;
+  if (args.repo && !args['tenure-review'] && reviewState.headSha !== prMetadata.headSha
+      && terminalReviewProof?.ok === true
+      && exactHammerValidation(hamTerminalRemediationGroundTruth?.auditComment, prMetadata.headSha)
+      && exactHeadReviewsClear(reviewsJson?.reviews, prMetadata.headSha)
+      && isPublicHygieneRepo(args.repo)) {
+    try {
+      const budgetExhausted = reviewCycleExhausted || await recomputeReviewCycleExhausted({
+        rootDir, repo: args.repo, prNumber: prMetadata.prNumber, publicResume: true, labels: prMetadata.labels,
+      });
+      if (budgetExhausted) {
+        const publication = await readPublicHammerPublication({
+          repo: args.repo, prNumber: prMetadata.prNumber, branch: prJson.headRefName,
+        });
+        if (publication) publicHammerPublication = { ...publication, budgetExhausted };
+      }
+    } catch {
+      process.stderr.write('warning: public HAM publication or review-budget evidence unavailable\n');
+    }
+  }
   const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, {
     hamTerminalRemediation,
     hamTerminalRemediationGroundTruth,
     terminalReviewProof,
+    publicHammerPublication,
     // HAMFINAL-01 ("Hammers judgement is final"): HAM-authored
     // `withdrawn-by-hammer` comments must match successful durable admission.
     hammerWithdrawnFindings,

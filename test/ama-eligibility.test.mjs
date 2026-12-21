@@ -2115,6 +2115,151 @@ function hamGroundTruth({
   };
 }
 
+// The durable #577 trace records the parsed evidence, without the comment body.
+// Reconstruct the body's envelope and preserve the recorded advisory shortfalls.
+function publicHammerAudit577() {
+  const reviewedHead = 'd6cf4c096c44b57f0ce1ae38a12e1a8fc5851f53';
+  const currentHead = '39ad37b31abaeda6de24f98bd46b658f8c9450b4';
+  const { reviewState, prMetadata, cfg } = eligibleFixture({
+    reviewState: {
+      headSha: reviewedHead,
+      findingsHeadSha: reviewedHead,
+      riskClass: 'medium',
+      verdict: 'comment-only',
+      blockingFindingState: 'unknown',
+      nonBlockingFindingCount: 6,
+    },
+    prMetadata: { prNumber: 577, headSha: currentHead },
+    cfg: { strictNonBlockingRemediation: false, branchProtection: { required: false },
+      eligibility: { riskClasses: ['medium'] } },
+  });
+  const docsUpdated = [
+    'apps/factory/run/changes/coding-ticket-lifecycle.md',
+    'docs/data-model/README.md',
+    'docs/data-model/catalog.d/factory-coding-ticket.json',
+    'docs/data-model/factory-coding-ticket.md',
+    'docs/decisions/ADR-factory-coding-ticket-settlement.md',
+    'docs/runbooks/RUNBOOK-factory-coding-ticket.md',
+  ];
+  const changedFiles = [...docsUpdated, 'apps/factory/run/ticket_harness_unix.go',
+    'apps/factory/run/ticket_land_unix.go', 'apps/factory/run/ticket_publish_unix.go',
+    'apps/factory/run/ticket_unix.go', 'apps/factory/run/ticket_unix_test.go',
+    'internal/runner/owner/external_unix.go'];
+  const identities = [
+    'base-branch drift loops as unknown',
+    'repeated full log replays per pass',
+    'grant reservation uses fixture claim identity',
+    'pass lease deadline kills coding runs - insufficient blocking evidence',
+    'declared-but-unlaunched attempt pending forever - insufficient blocking evidence',
+    'failed harness attempt never releases workspace - insufficient blocking evidence',
+  ];
+  reviewState.nonBlockingFindingIdentities = identities;
+  const findings = identities.map((title, index) => ({ title, blocking: false, addressed: index < 2 }));
+  const body = [
+    '<!-- hq:ham-terminal-remediation:audit -->',
+    ...identities.slice(0, 2),
+    `Doc-currency: updated ${docsUpdated.slice(0, -1).join(', ')}`,
+    `HAM-Terminal-Remediation-Head: ${currentHead}`,
+    `HAM-Base-Head: ${reviewedHead}`,
+    `HAM-Validated-Head: ${currentHead}`,
+    'Remediated-Findings: 5 addressed (0 blocking, 5 non-blocking)',
+    'Closed-By: hammer (adversarial-pipe-mode)',
+  ].join('\n');
+  const publisherLogin = 'lacey-codex-agent[bot]';
+  const groundTruth = {
+    commit: { sha: currentHead, parentSha: reviewedHead, trailers: {}, changedFiles,
+      author: publisherLogin, committer: publisherLogin },
+    range: { verified: true, reviewedHead, currentHead, baseSha: reviewedHead, commits: [currentHead] },
+    auditComment: { author: 'the-hammer-lacey[bot]', body },
+    terminalReviewProof: { ok: true },
+  };
+  const options = {
+    env: ENV,
+    hamTerminalRemediation: { active: true, commit: { sha: currentHead, parentSha: reviewedHead },
+      auditComment: { body, findings, docCurrency: { status: 'updated', changedFiles, docsUpdated } } },
+    hamTerminalRemediationGroundTruth: groundTruth,
+  };
+  return { reviewState, prMetadata, cfg, options, groundTruth, publisherLogin };
+}
+
+test('public HAM #577 reproduces the old stale-head decision with the recorded evidence', () => {
+  const { reviewState, prMetadata, cfg, options } = publicHammerAudit577();
+  const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options);
+  assert.equal(result.eligible, false);
+  assert.deepEqual(result.reasons, ['stale-review-head']);
+  const ham = result.trace.hamTerminalRemediation;
+  assert.equal(ham.safetyCoreOk, true);
+  assert.equal(ham.ok, true);
+  assert.deepEqual(ham.advisoryShortfall, ['ticket', 'auditComment', 'docCurrency', 'closedBy', 'remediatedFindings']);
+  assert.equal(result.trace.fastMerge.currentHeadAuthorized, false);
+});
+
+test('public HAM #577 can close with its verified private publication, exhausted budget and exact HAM audit', () => {
+  const { reviewState, prMetadata, cfg, options, publisherLogin } = publicHammerAudit577();
+  options.publicHammerPublication = { ticketVerified: true, publisherLogins: [publisherLogin], budgetExhausted: true };
+  const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options);
+  assert.deepEqual(result.reasons, []);
+  assert.deepEqual(result.trace.headMatch.terminalAuthority, { reviewedHead: reviewState.headSha, headSha: prMetadata.headSha });
+  assert.equal(result.trace.fastMerge.currentHeadAuthorized, false);
+  assert.equal(result.trace.hamTerminalRemediation.checks.ticket, true);
+  assert.equal(result.trace.hamTerminalRemediation.checks.commitIdentity, true);
+  assert.equal(result.trace.hamTerminalRemediation.checks.closedBy, true);
+  assert.equal(result.trace.hamTerminalRemediation.checks.remediatedFindings, false);
+  assert.equal(result.trace.hamTerminalRemediation.remediatedFindingCounts.nonBlocking, 5);
+});
+
+for (const [name, mutate, expected] of [
+  ['standing blockers on the candidate', ({ reviewState, prMetadata }) => Object.assign(reviewState, {
+    findingsHeadSha: prMetadata.headSha, blockingFindingState: 'known', blockingFindingCount: 1,
+  }), 'stale-review-head'],
+  ['unknown blocker count on the candidate', ({ reviewState, prMetadata }) => {
+    reviewState.findingsHeadSha = prMetadata.headSha;
+  }, 'stale-review-head'],
+  ['an unaddressed blocker in the HAM claim', ({ options }) => {
+    options.hamTerminalRemediation.auditComment.findings.at(-1).blocking = true;
+  }, 'stale-review-head'],
+  ['red checks on the candidate', ({ prMetadata }) => {
+    prMetadata.statusCheckRollup[1].conclusion = 'FAILURE';
+  }, 'ci-not-green'],
+  ['a foreign commit author', ({ groundTruth }) => { groundTruth.commit.author = 'ordinary-contributor'; }, 'stale-review-head'],
+  ['a foreign audit author', ({ groundTruth }) => { groundTruth.auditComment.author = 'ordinary-contributor'; }, 'stale-review-head'],
+  ['a range from another head', ({ groundTruth }) => { groundTruth.range.baseSha = 'a'.repeat(40); }, 'stale-review-head'],
+  ['a newer review after validation', ({ groundTruth }) => {
+    groundTruth.terminalReviewProof = { ok: false, reason: 'review-changed-since-validation' };
+  }, 'review-changed-since-validation'],
+  ['a missing private ticket', ({ options }) => { options.publicHammerPublication.ticketVerified = false; }, 'stale-review-head'],
+  ['a budget with rounds left', ({ options }) => { options.publicHammerPublication.budgetExhausted = false; }, 'stale-review-head'],
+  ['outstanding strict advisories', ({ cfg }) => { cfg.strictNonBlockingRemediation = true; }, 'stale-review-head'],
+]) {
+  test(`public HAM #577 remains ineligible with ${name}`, () => {
+    const fixture = publicHammerAudit577();
+    const { reviewState, prMetadata, cfg, options, publisherLogin } = fixture;
+    options.publicHammerPublication = { ticketVerified: true, publisherLogins: [publisherLogin], budgetExhausted: true };
+    mutate(fixture);
+    const result = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options);
+    assert.equal(result.eligible, false);
+    assert.ok(result.reasons.includes(expected), JSON.stringify(result.reasons));
+  });
+}
+
+test('HAM doc-currency reports what the verified audit leaves uncovered', () => {
+  const { reviewState, prMetadata, cfg, options, groundTruth } = publicHammerAudit577();
+  const initial = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options).trace.hamTerminalRemediation;
+  assert.equal(initial.docCurrency.changedFilesMatch, true);
+  assert.equal(initial.docCurrency.docsUpdatedInCommit, true);
+  assert.equal(initial.docCurrency.statusOk, false);
+  assert.equal(initial.docCurrency.auditListsChangedFiles, false);
+  assert.equal(initial.docCurrency.ok, false);
+  const omittedDoc = initial.docCurrency.docsUpdated.at(-1);
+  groundTruth.auditComment.body = groundTruth.auditComment.body
+    .replace(/^(Doc-currency: updated .+)$/m, `$1, ${omittedDoc}`);
+  options.hamTerminalRemediation.auditComment.body = groundTruth.auditComment.body;
+  const complete = isEligibleForAmaClosure(reviewState, prMetadata, cfg, options).trace.hamTerminalRemediation;
+  assert.equal(complete.docCurrency.ok, true);
+  assert.equal(complete.docCurrency.auditListsChangedFiles, false);
+  assert.equal(complete.checks.auditComment, false, 'unaddressed entries do not become audit coverage');
+});
+
 test('ham terminal remediation: exhausted HAM-authored head records validation and still needs independent review', () => {
   const warnings = [];
   const { reviewState, prMetadata, cfg } = eligibleFixture({

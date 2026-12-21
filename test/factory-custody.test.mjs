@@ -185,6 +185,24 @@ printf '{"repository":"example/other","generation":"${'a'.repeat(64)}","reason":
   assert.equal(readFileSync(join(dir, 'calls'), 'utf8'), '--repo=example/pilot\n');
 
   writeFileSync(policy, '75\n');
+  const lookup = ['repo', 'view', '--json', 'nameWithOwner,url'];
+  const create = ['pr', 'create', '--title', 'Fixture'];
+  const resolveRepository = t.mock.fn((_command, args) => {
+    assert.deepEqual(args, lookup);
+    return JSON.stringify({ nameWithOwner: 'example/pilot', url: 'https://github.com/example/pilot' });
+  });
+  const beforeFactoryMutation = t.mock.fn();
+  const options = { beforeFactoryMutation };
+  const held = { code: 'FACTORY_CUSTODY_HELD' };
+  await assert.rejects(meteredExecFile(async (...args) => ({ stdout: resolveRepository(...args) }),
+    'gh', create, options), held);
+  assert.throws(() => meteredExecFileSync(resolveRepository, 'gh', create, options), held);
+  await assert.rejects(hammerNetworkCall('gh', create, undefined, {
+    ...options, execFileImpl: resolveRepository,
+  }), held);
+  assert.equal(resolveRepository.mock.callCount(), 3);
+  assert.equal(beforeFactoryMutation.mock.callCount(), 0);
+
   await assert.rejects(clearPendingReviewsForSelf({ repo: 'example/pilot', prNumber: 7, token: 'fixture',
     selfLogin: 'fixture[bot]', async fetchImpl(_url, options) {
       assert.equal(options.method, undefined, 'custody must prevent the raw DELETE');
@@ -205,6 +223,21 @@ printf '{"repository":"example/other","generation":"${'a'.repeat(64)}","reason":
     'custody-config-unavailable');
   assert.throws(() => checkGhFactoryWriteSync(merge), { code: 'FACTORY_CUSTODY_HELD' });
   await assert.doesNotReject(() => checkGhFactoryWrite(['pr', 'merge', '7', '--repo', 'example/other']));
+});
+
+test('metered reconciliation reads skip unavailable custody config', async t => {
+  const { topPath } = custodyConfig(t);
+  rmSync(topPath);
+  const wait = t.mock.method(Atomics, 'wait', () => assert.fail('reads need no custody retry delay'));
+  const read = ['repo', 'view', '--json', 'nameWithOwner,url'];
+  const transport = t.mock.fn((_command, args) => {
+    assert.equal(args, read);
+    return { stdout: '{}' };
+  });
+  await meteredExecFile(transport, 'gh', read);
+  meteredExecFileSync(transport, 'gh', read);
+  assert.equal(transport.mock.callCount(), 2);
+  assert.equal(wait.mock.callCount(), 0);
 });
 
 test('a hammer retry held by custody preserves the earlier uncertain write result', async t => {

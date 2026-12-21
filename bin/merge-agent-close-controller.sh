@@ -58,7 +58,14 @@ const { parseCloseCommands, renderCloseCommands } = await import(pathToFileURL(`
 const { factoryCustodyExclusions } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
 try {
   const plan = renderCloseCommands(parseCloseCommands(readFileSync(commands, 'utf8')));
-  const inherited = process.env.MERGE_CUSTODY_SCOPE === 'null' ? null : undefined;
+  let inherited;
+  if (process.env.MERGE_CUSTODY_SCOPE) {
+    inherited = null;
+    try {
+      const scope = JSON.parse(process.env.MERGE_CUSTODY_SCOPE);
+      if (Array.isArray(scope)) inherited = scope;
+    } catch { /* Malformed inherited scope is unknown. */ }
+  }
   process.stdout.write(`${JSON.stringify(factoryCustodyExclusions(process.env, inherited))}\n${plan}`);
 } catch (error) {
   console.error(`close-commands-invalid: ${error.code === 'ENOENT' ? 'commands file is missing' : error.message}`);

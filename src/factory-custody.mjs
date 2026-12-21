@@ -292,17 +292,20 @@ function ghWrite(args, { input, cwd, env = process.env, factoryCustodyRepo } = {
   return { transport, target };
 }
 
-export async function checkGhFactoryWrite(args, options, scope = factoryCustodyExclusions()) {
-  if (!factoryCustodyEnabled(scope)) return args;
+export async function checkGhFactoryWrite(args, options, scope = factoryCustodyExclusions) {
+  if (Array.isArray(scope) && !factoryCustodyEnabled(scope)) return args;
   const { transport, target } = ghWrite(args, options);
-  if (target !== undefined) await requireFactoryCustody(target, 'review-service-gh',
-    { signal: options?.signal, exclusions: scope });
+  if (target === undefined) return transport;
+  const exclusions = typeof scope === 'function' ? scope() : scope;
+  await requireFactoryCustody(target, 'review-service-gh', { signal: options?.signal, exclusions });
   return transport;
 }
 
-export function checkGhFactoryWriteSync(args, options, scope = factoryCustodyExclusions()) {
-  if (!factoryCustodyEnabled(scope)) return args;
+export function checkGhFactoryWriteSync(args, options, scope = factoryCustodyExclusions) {
+  if (Array.isArray(scope) && !factoryCustodyEnabled(scope)) return args;
   const { transport, target } = ghWrite(args, options);
-  if (target !== undefined) requireFactoryCustodySync(target, 'review-service-gh', scope);
+  if (target === undefined) return transport;
+  const exclusions = typeof scope === 'function' ? scope() : scope;
+  requireFactoryCustodySync(target, 'review-service-gh', exclusions);
   return transport;
 }

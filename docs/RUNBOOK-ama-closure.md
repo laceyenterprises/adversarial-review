@@ -11,10 +11,13 @@ If the review service cannot read, parse or validate the configuration, or
 review, branch publication and merge writes require an explicit allow from
 `hq factory custody check --repo=OWNER/NAME` for the exact repository. The
 policy command has a three-second timeout. The close controller carries the
-unknown scope through validation admission and refreshes the list before
-pushing and requesting a merge. A custody hold writes `factory-custody-held`
+observed scope through validation admission and refreshes the list before
+pushing and requesting a merge. A previously non-empty list that disappears
+during admission becomes unknown. A custody hold writes `factory-custody-held`
 to the controller's `close-result.json` with the stage and policy evidence.
-Reads remain available for reconciliation.
+Read-only `gh` calls skip custody config reads, including the repository lookup
+used to bind an implicit `gh pr create` destination. The mutation hook runs
+after the create passes custody and before transport starts.
 
 Look for `factory custody hold` in service or controller logs. The JSON
 evidence names the surface, repository, policy generation when available and

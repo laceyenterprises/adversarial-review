@@ -108,7 +108,7 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       ...args, store, live, liveAdapter, ownerId,
     }) };
     return { liveAdapter, gitAdapter, checkReader, identitySurface, mergeSurface, recoveryAdapter,
-      journalPreInvocation: factoryCustodyApplies,
+    journalPreInvocation: repository => factoryCustodyApplies(repository),
       pageAdapter: createQueueInfrastructurePageAdapter({ deliverAlert: alert, env }),
       deliveryAdapters: { 'merge-action-receipt': createQueueMergeActionDelivery({ hqRoot }),
         'closure-audit': createQueueClosureAuditDelivery({ hqRoot }) },

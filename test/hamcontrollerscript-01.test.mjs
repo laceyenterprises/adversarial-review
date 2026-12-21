@@ -2236,6 +2236,33 @@ test('the controller rechecks an initially empty config before pushing the valid
   assert.equal(f.mergeArgv(), null);
 });
 
+test('the controller holds after a scoped default config disappears during slot admission', async t => {
+  const f = mergeFixture(t, { flipCustodyAfter: 'slot-wait' });
+  const defaultConfig = join(f.env.HOME, 'agent-os', 'config.yaml');
+  mkdirSync(join(f.env.HOME, 'agent-os'));
+  writeFileSync(defaultConfig, readFileSync(f.env.AGENT_OS_CONFIG_PATH));
+  delete f.env.AGENT_OS_CONFIG_PATH;
+  const admission = join(f.env.HAM_RUN_DIR, 'admit');
+  writeFileSync(admission, `#!/bin/bash
+set -e
+[ "$MERGE_CUSTODY_SCOPE" = '["fixture/repo"]' ]
+rm "$HOME/agent-os/config.yaml"
+printf 'slot-wait\\n' >> "$FIXTURE_LOG"
+export HAM_VALIDATION_SLOT='{"admission":"wait_ceiling","waitSeconds":300}'
+shift 3
+exec "$@"
+`, { mode: 0o755 });
+  f.env.FIXTURE_SLOT_RUNTIME = admission;
+
+  const result = await f.close();
+  assert.equal(result.status, 75, result.stderr);
+  assert.match(result.stderr, /custody-config-unavailable/);
+  assert.ok(f.events().includes('hq factory custody check --repo=fixture/repo'));
+  assert.ok(f.events().some(event => event.startsWith('lease-release')));
+  assert.equal(f.events().some(event => event.startsWith('git push')), false);
+  assert.equal(f.mergeArgv(), null);
+});
+
 test('the controller bounds a hanging custody check and releases its merge lease', async t => {
   const f = mergeFixture(t, { custodyHangs: true });
   const result = await f.close();

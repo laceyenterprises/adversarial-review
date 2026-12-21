@@ -270,7 +270,9 @@ async function meteredExecFile(execFileImpl = execFileAsync, command, args, {
   }
   let custodyScope = ghCreateRepositoryScope(args);
   if (custodyScope !== undefined && factoryCustodyEnabled(custodyScope)) {
-    const inferred = await meteredExecFile(execFileImpl, command, repositoryLookup, options);
+    const inferred = await meteredExecFile(execFileImpl, command, repositoryLookup, {
+      ...options, beforeFactoryMutation: undefined,
+    });
     const boundArgs = createRepositoryArgs(args, inferred.stdout);
     if (credentialTarget === args) credentialTarget = boundArgs;
     args = boundArgs;
@@ -297,8 +299,10 @@ async function meteredExecFile(execFileImpl = execFileAsync, command, args, {
       active = session.prepare();
       credential = githubCredential({ env: active.env });
     }
-    custodyScope = factoryCustodyExclusions(process.env, custodyScope);
-    const transport = await checkGhFactoryWrite(args, { ...options, env: active.env }, custodyScope);
+    const transport = await checkGhFactoryWrite(args, { ...options, env: active.env }, () => {
+      custodyScope = factoryCustodyExclusions(process.env, custodyScope);
+      return custodyScope;
+    });
     const { beforeFactoryMutation, ...transportOptions } = active;
     beforeFactoryMutation?.();
     try {
@@ -360,17 +364,18 @@ function executeFileSync(execFileImpl, command, args, options = {}) {
   const createScope = ghCreateRepositoryScope(args, factoryCustodyScope.exclusions);
   if (createScope !== undefined) factoryCustodyScope.exclusions = createScope;
   if (createScope !== undefined && factoryCustodyEnabled(createScope)) {
-    const inferred = executeFileSync(execFileImpl, command, repositoryLookup, ghOptions);
+    const inferred = executeFileSync(execFileImpl, command, repositoryLookup, {
+      ...ghOptions, beforeFactoryMutation: undefined, factoryCustodyScope,
+    });
     const boundArgs = createRepositoryArgs(args, inferred?.stdout ?? inferred);
     if (credentialTarget === args) credentialTarget = boundArgs;
     args = boundArgs;
   }
   const prepared = debugOptions(ghOptions);
-  const checkCustody = activeOptions => {
-    const exclusions = factoryCustodyExclusions(process.env, factoryCustodyScope.exclusions);
-    factoryCustodyScope.exclusions = exclusions;
-    return checkGhFactoryWriteSync(args, activeOptions, exclusions);
-  };
+  const checkCustody = activeOptions => checkGhFactoryWriteSync(args, activeOptions, () => {
+    factoryCustodyScope.exclusions = factoryCustodyExclusions(process.env, factoryCustodyScope.exclusions);
+    return factoryCustodyScope.exclusions;
+  });
   return withHammerTokenSync((active, session) => executeGhSync(execFileImpl, command, args,
     active, session, prepared.credentialEnv, credentialTarget, checkCustody), prepared);
 }

@@ -7,9 +7,9 @@ import { writeFileAtomic } from './atomic-write.mjs';
 
 export function createAgyHolderLeaseStore(stateDir) {
   const dir = join(stateDir, 'agy-holder-leases');
-  function paths(user) {
+  function paths(user, suffix = '') {
     if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(user)) throw new Error('invalid agy holder');
-    return { record: join(dir, `${user}.json`), lock: join(dir, `${user}.lock`) };
+    return { record: join(dir, `${user}${suffix}.json`), lock: join(dir, `${user}${suffix}.lock`) };
   }
   function read(user) {
     try {
@@ -28,9 +28,8 @@ export function createAgyHolderLeaseStore(stateDir) {
       throw error; // Corrupt/unreadable occupancy is unknown, never free.
     }
   }
-  async function update(user, fn) {
+  async function updateRecord(path, readRow, fn) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const path = paths(user);
     const fd = openSync(path.lock, 'a', 0o600);
     let locked = false;
     try {
@@ -39,7 +38,7 @@ export function createAgyHolderLeaseStore(stateDir) {
         if (['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return null;
         throw error;
       }
-      const row = read(user);
+      const row = readRow();
       const before = JSON.stringify(row);
       const result = await fn(row);
       const after = JSON.stringify(row);
@@ -50,7 +49,19 @@ export function createAgyHolderLeaseStore(stateDir) {
       closeSync(fd);
     }
   }
-  return { read, update };
+  function updateOutage(user, fn) {
+    const path = paths(user, '.outage');
+    return updateRecord(path, () => {
+      try {
+        const { since, alertedAt } = JSON.parse(readFileSync(path.record, 'utf8'));
+        return { since: Number.isFinite(since) ? since : null, alertedAt: Number.isFinite(alertedAt) ? alertedAt : null };
+      } catch (error) {
+        if (error.code === 'ENOENT') return { since: null, alertedAt: null };
+        throw error;
+      }
+    }, fn);
+  }
+  return { read, update: (user, fn) => updateRecord(paths(user), () => read(user), fn), updateOutage };
 }
 
 export function agyLeaseOwnerAlive(pid) {

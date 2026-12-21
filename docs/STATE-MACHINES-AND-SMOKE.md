@@ -1055,8 +1055,10 @@ Either timeout returns 124 with validation unknown. A canonical deadline or an
 explicit process-inspection no-verdict hands the current head to recovery once
 and prevents another local battery on that head in the same run. After confirmed
 cleanup, the close command can publish a completed conflict repair with an
-UNKNOWN verdict and let the exact published head's required CI decide. If
-required CI authority is unavailable, the watcher retries the published head
+UNKNOWN verdict and let the exact published head's required CI decide. When
+the committed mirror declaration matches the repair's captured PR base, the
+validator refreshes the declaration pin before resolving the managed mirror.
+If required CI authority is unavailable, the watcher retries the published head
 under a fresh lease. A validation stop that requires supervisor cleanup leaves
 one fresh close round to publish after drain. Verify-head reuses a successful
 local validation or confirmed CI deferral for the same published head. A

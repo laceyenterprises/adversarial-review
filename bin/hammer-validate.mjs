@@ -495,7 +495,9 @@ async function validate() {
           : execFileSync('git', ['diff', '--name-only',
             `${process.env.HAM_REVIEWED_SHA || 'origin/main'}...HEAD`],
           { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim().split('\n').filter(Boolean);
-        runner = canonicalHammerValidation(process.cwd(), paths, { node: nodePin.node });
+        runner = canonicalHammerValidation(process.cwd(), paths, {
+          node: nodePin.node, rebase: binding && startedAtValidatedHead() ? binding : null,
+        });
       }
       catch (error) {
         if (error instanceof ManagedMirrorUnavailableError) {

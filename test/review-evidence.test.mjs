@@ -21,6 +21,7 @@ test('REVIEWEVIDENCE-01: every reviewer family and stage requires exact-head fai
   for (const prompt of prompts) {
     assert.match(prompt, /blocking only when.*`path:line`/);
     assert.match(prompt, /Input or state:[\s\S]*Wrong outcome:/);
+    assert.match(prompt, /Punctuation and\s+line breaks between the two labels do not matter/);
     assert.match(prompt, /PR head/);
     assert.match(prompt, /record it as non-blocking/);
   }
@@ -37,6 +38,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { groundBlockingFindingsAtHead } from '../src/review-head-grounding.mjs';
 import { parseReviewFindings } from '../src/kernel/review-findings.mjs';
+import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
+import { main as runHammerEditPlan } from '../bin/hammer-edit-plan.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
 import { openReviewStateDb, ensureReviewStateSchema, getReviewRow, requestReviewRereview } from '../src/review-state.mjs';
@@ -44,6 +47,132 @@ import { openReviewStateDb, ensureReviewStateSchema, getReviewRow, requestReview
 const card = (title, file = 'input.mjs', lines = '1', problem = 'Input or state: input is empty; Wrong outcome: the call throws instead of returning zero.') =>
   `- **${title}**\n  - **File:** \`${file}\`\n  - **Lines:** ${lines}\n  - **Problem:** ${problem}`;
 const review = cards => `## Blocking issues\n${cards}\n\n## Non-blocking issues\n- None.\n\n## Verdict\nRequest changes`;
+const evidenceOptions = {
+  repo: 'synthetic/project', headSha: 'a'.repeat(40), requireEvidence: true,
+  fetchFileAtRefImpl: async () => 'code\n'.repeat(371), log: { warn() {} },
+};
+
+test('a real period-separated finding keeps its Request changes verdict', async () => {
+  // Excerpt from agent-os#12825, review 6438494368 at a75ba16ccc91.
+  const problem = [
+    'Input or state: an isolated DAG step that has already started calls `hq pr open` after a',
+    '`dag_run_plan_adopted` transition has rebound `dag_runs.plan_hash`, while its launch record',
+    'still holds the launch-time hash. `test_started_attempt_can_publish_after_adoption` covers exactly this case.',
+    'Wrong outcome: the governing spec and the code now disagree. `resolve` now takes the public',
+    'keyword-only parameters `*, lrq="", expected_run=""` (line 316). When the proof succeeds,',
+    'it publishes from the launch-time snapshot (`doc = old`, line 371) instead of refusing.',
+  ].join(' ');
+  const body = review(card('resolve() contract changed without SPEC update',
+    'modules/worker-pool/lib/python/cwp_dispatch/pr_open_isolated_plan.py', '316-316; 336-371', problem));
+  const result = await groundBlockingFindingsAtHead(body, {
+    ...evidenceOptions,
+    fetchFileAtRefImpl: async () => [
+      '\n'.repeat(315), 'def resolve(hq_root, raw_plan_path, payload, pr_repo, ticket_ref, *, lrq="", expected_run=""):\n',
+      '\n'.repeat(54), '    doc = old\n',
+    ].join(''),
+  });
+  assert.deepEqual(result.grounding.demoted.map(finding => finding.reason), []);
+  assert.equal(result.reviewText, body);
+  assert.equal(parseReviewFindings(result.reviewText).blocking.count, 1);
+});
+
+test('Markdown and Argus require both behaviour labels and accept ordinary separators', async t => {
+  const input = 'Input or state: input is empty';
+  const outcome = 'Wrong outcome: the call throws';
+  for (const [name, detail, blocking] of [
+    ['period', `${input}. ${outcome}`, true],
+    ['semicolon', `${input}; ${outcome}`, true],
+    ['newline', `${input}\n    ${outcome}`, true],
+    ['list items', `\n    - ${input}\n    - ${outcome}`, true],
+    ['ordered list items', `\n    1. ${input}\n    2. ${outcome}`, true],
+    ['repeated trigger', `${input}. Input or state: input is undefined; ${outcome}`, true],
+    ['earlier outcome mention', `The format includes "Wrong outcome:". ${input}; ${outcome}`, true],
+    ['missing label', input, false],
+    ['reversed labels', `${outcome}. ${input}`, false],
+    ['empty trigger', `Input or state:\n    - ${outcome}`, false],
+    ['empty trigger before punctuation', `Input or state:; ${outcome}`, false],
+    ['empty trigger before ordered item', `Input or state:\n    2. ${outcome}`, false],
+    ['empty outcome', `${input}; Wrong outcome:    `, false],
+    ['symbol-only trigger', `Input or state: \`\` <> |; ${outcome}`, false],
+    ['symbol-only outcome', `${input}; Wrong outcome: <> |`, false],
+    ['template trigger', `Input or state: <concrete trigger>. ${outcome}`, false],
+    ['template outcome', `${input}. Wrong outcome: <observed or directly demonstrated failure>`, false],
+  ]) {
+    await t.test(name, async () => {
+      const body = review(card('Empty input throws', 'input.mjs', '1', detail));
+      const grounded = await groundBlockingFindingsAtHead(body, evidenceOptions);
+      assert.deepEqual(grounded.grounding.demoted.map(finding => finding.reason), blocking ? [] : ['missing-behaviour']);
+      const parsed = parseReviewFindings(grounded.reviewText);
+      assert.equal(parsed.blocking.count, blocking ? 1 : 0);
+      assert.equal(parsed.nonBlocking.count, blocking ? 0 : 1);
+
+      const argus = { verdict: 'block', findings: [{ severity: 'high', path: 'input.mjs:1', detail }] };
+      await argusReview.groundArgusReviewEvidence(argus, evidenceOptions);
+      assert.equal(argus.verdict, blocking ? 'block' : 'approve');
+      assert.equal(argus.findings[0].severity, blocking ? 'high' : 'medium');
+      assert.equal(argus.findings[0].evidenceDowngradeReason, blocking ? undefined : 'missing-behaviour');
+    });
+  }
+});
+
+test('the non-strict edit-plan CLI never captures a demoted blocker as backlog', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'demoted-edit-plan-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const planFile = join(dir, 'plan.json');
+  const ordinary = card('Ordinary advisory', 'input.mjs', '1', 'Prose mentioning demoted from blocking.');
+  const { reviewText } = await groundBlockingFindingsAtHead(
+    review(card('Outcome unspecified', 'input.mjs', '1', 'Input or state: input is empty.')), evidenceOptions,
+  );
+  const body = reviewText.replace('## Verdict', `${ordinary}\n\n## Verdict`);
+  const { blocking, nonBlocking } = parseReviewFindings(body);
+  assert.equal(blocking.state, 'known');
+  assert.equal(blocking.count, 0);
+  assert.equal(nonBlocking.count, 2);
+  assert.equal(nonBlocking.findings[0].demotedFromBlocking, true);
+  const captures = [];
+  const check = (editKind, findingNumber = 1) => {
+    writeFileSync(planFile, JSON.stringify({
+      kind: 'non-blocking', findingNumber, editKind, path: 'input.mjs',
+      startLine: 1, endLine: 1, reason: 'Handle separately.',
+    }));
+    return runHammerEditPlan(['synthetic/project', '1', '2', planFile, '--reviewed-head', evidenceOptions.headSha], {
+      readReviewImpl: async () => ({
+        body, commit_id: evidenceOptions.headSha, state: 'COMMENTED',
+        user: { login: amaAllAuthoritativeReviewerLogins()[0] },
+      }),
+      loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+      assertOwner: () => {},
+      captureImpl: finding => captures.push(finding),
+    });
+  };
+  assert.equal((await check('defer')).action, 'correct');
+  assert.equal((await check('author-lines')).action, 'allow');
+  assert.equal((await check('additive')).action, 'allow');
+  assert.deepEqual(captures, []);
+  assert.equal((await check('author-lines', 2)).action, 'defer');
+  assert.equal(captures[0].deferredFinding.findingNumber, 2);
+});
+
+test('a genuine demotion with blocking verdict prose still fails the closure gate', async () => {
+  const body = review(card('Outcome unspecified', 'input.mjs', '1', 'Input or state: input is empty.'))
+    .replace('Request changes', 'One blocking issue remains.');
+  const result = await groundBlockingFindingsAtHead(body, evidenceOptions);
+  assert.deepEqual(result.grounding.demoted.map(finding => finding.reason), ['missing-behaviour']);
+  assert.match(result.reviewText, /demoted from blocking\./);
+  assert.match(result.reviewText, /## Verdict\nOne blocking issue remains\./);
+  const findings = parseReviewFindings(result.reviewText);
+  assert.equal(findings.verdict_inconsistent, true);
+  assert.equal(findings.blocking.state, 'unknown');
+  assert.equal(findings.nonBlocking.count, 1);
+  const closure = isEligibleForAmaClosure({
+    headSha: evidenceOptions.headSha, remediationPending: false, verdict: 'comment-only',
+    blockingFindingCount: findings.blocking.count, blockingFindingState: findings.blocking.state,
+  }, { isOpen: true, mergeableState: 'MERGEABLE', headSha: evidenceOptions.headSha }, { enabled: true });
+  assert.equal(closure.eligible, false);
+  assert.ok(closure.reasons.includes('verdict-not-settled-success'));
+  assert.ok(closure.reasons.includes('blocking-findings-unknown'));
+});
+
 function gitFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'synthetic-evidence-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

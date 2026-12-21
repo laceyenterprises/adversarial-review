@@ -9,8 +9,9 @@ import { isPublicHygieneRepo } from '../src/public-hygiene.mjs';
 const [repo, pr] = process.argv.slice(2);
 const git = (...args) => hammerLocalGit(['--no-replace-objects', ...args]).toString();
 const network = hammerNetworkCall;
-const api = async (path, input) => JSON.parse((await network('gh',
-  ['api', path, ...(input ? ['--input', '-'] : [])], input ? JSON.stringify(input) : undefined)).toString());
+const api = async (path, input, beforeFactoryMutation) => JSON.parse((await network('gh',
+  ['api', path, ...(input ? ['--input', '-'] : [])], input ? JSON.stringify(input) : undefined,
+  { factoryCustodyRepo: repo, beforeFactoryMutation })).toString());
 const number = String(pr).match(/\/pull\/([1-9]\d*)/)?.[1] || pr;
 let previousHead, pushedHead, localHead, scopeAdmissions;
 let exclusions = {};
@@ -47,12 +48,16 @@ try {
       localTree: git('rev-parse', `${candidate}^{tree}`).trim(), message: git('log', '-1', '--format=%B', candidate).trim(),
       changes: candidate === localHead ? initialChanges : changesAt(entries(candidate)),
       api: async (path, input) => {
+        if (admissionFailure) throw admissionFailure;
         if (input) {
           try { assertHammerSourceValidation(localHead, previousHead, source); }
           catch (error) { admissionFailure = error; throw error; }
-          beginMutation();
         }
-        return api(path, input);
+        try { return await api(path, input, input ? beginMutation : undefined); }
+        catch (error) {
+          if (error.code === 'FACTORY_CUSTODY_HELD') admissionFailure = error;
+          throw error;
+        }
       } });
     if (admissionFailure) throw admissionFailure;
     if (result.route === 'published') {
@@ -75,7 +80,10 @@ try {
   process.stdout.write(`${JSON.stringify({ ...result, previousHead,
     ...(result.route === 'published' && scopeAdmissions?.length && { scopeAdmissions }) })}\n`);
 } catch (error) {
-  process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
+  if (error.code === 'FACTORY_CUSTODY_HELD') {
+    process.stdout.write(`${JSON.stringify({ route: 'held', phaseOutcome: 'factory-custody-held', reason: error.message,
+      previousHead })}\n`);
+  } else process.stdout.write(`${JSON.stringify({ route: 'refused', reason: hammerPublicationFailureReason(error),
     phaseOutcome: hammerPublicationFailureOutcome(error),
     ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }),
     pushedHead, previousHead, ...(pushedHead && { ...exclusions, scopeAdmissions }) })}\n`);

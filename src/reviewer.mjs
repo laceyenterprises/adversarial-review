@@ -30,7 +30,7 @@ import { filterGitHubBody } from './github-outbound-body.mjs';
  * process.
  * ────────────────────────────────────────────────────────────────────────────
  */
-import { assertReviewHeadCurrent, reviewerExecutionFailureExitCode, reviewerPostFailureExitCode,
+import { assertReviewHeadCurrent, reviewerExecutionFailureExitCode, reportReviewerPostFailure,
   REVIEWER_PROMPT_TOO_LARGE_EXIT_CODE, REVIEWER_CHUNK_BUDGET_EXCEEDED_EXIT_CODE, REPOSITORY_STATE_BUSY_EXIT_CODE } from './reviewer-outcomes.mjs';
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -117,7 +117,7 @@ import {
 } from './github-adapter-client.mjs';
 import { exactHeadReviewEventForBody, parseExactHeadReviewArtifactOrNull, postExactHeadReview } from './reviewer-exact-head-post.mjs';
 import {
-  AmbiguousReviewerPostUnreconciledError,
+  AmbiguousReviewerPostUnreconciledError, createReviewPostInvocation,
   findMatchingSubmittedReviewAfterAmbiguousPost,
   withGhRetry,
 } from './reviewer-post-reconcile.mjs';
@@ -1345,9 +1345,8 @@ function isReviewerPostAuthFailure(err, { preWriteSaw401 = false } = {}) {
 }
 
 function isRetryableGhTransportError(err, { allowAuthRefresh = false, preWriteSaw401 = false } = {}) {
-  // Admission refused before the write ran; there is no ambiguous write to
-  // reconcile and no transport retry can spend this credential's budget.
-  if (err?.budgetDeferred) return false;
+  // Both holds defer another transport attempt until a later claim.
+  if (err?.budgetDeferred || err?.code === 'FACTORY_CUSTODY_HELD') return false;
   const detail = buildGhErrorDetail(err);
   const status = Number(err?.status || err?.response?.status || 0);
   if (allowAuthRefresh && isReviewerPostAuthFailure(err, { preWriteSaw401 })) {
@@ -1440,6 +1439,7 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
     );
   }
   const startedAt = Date.now();
+  const { beforeFactoryMutation, custodyError } = createReviewPostInvocation(opts.onBeforeReviewWrite);
   try {
     const postResult = await withGhRetry(
       async () => {
@@ -1452,7 +1452,6 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
         try {
           token = await githubTokenForTarget({ token, tokenEnv: botTokenEnv, env: sourceEnv, target: repo });
           await awaitThrottleIfNeeded('core', githubCredential({ token })); // the posting bot token's budget, never anonymous
-          opts.onBeforeReviewWrite?.(); // REVPOSTSTALL-01: from here the post path owns the outcome.
           adapterEnv = {
             PATH: sourceEnv.PATH ?? '/usr/bin:/bin',
             HOME: sourceEnv.HOME ?? '',
@@ -1470,13 +1469,13 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
           try {
             if (reviewerHeadSha) {
               return await postExactHeadReview({ execFileImpl: execFileImpl === execFileAsync ? spawnCapturedProcessGroup : execFileImpl,
-                repo, prNumber, reviewBody, bodyAlreadyFiltered: true, reviewerHeadSha, env: adapterEnv });
+                repo, prNumber, reviewBody, bodyAlreadyFiltered: true, reviewerHeadSha, env: adapterEnv, beforeFactoryMutation });
             }
             const adapterResult = await writeAdapterPullRequestReview(
               repo,
               prNumber,
               { body: reviewBody, reviewerLogin: writeIdentity },
-              { execFileImpl, env: adapterEnv, rootDir: opts.rootDir || ROOT }
+              { execFileImpl, env: adapterEnv, rootDir: opts.rootDir || ROOT, beforeFactoryMutation }
             );
             adapterHandled = adapterResult?.ran === true;
           } catch (adapterErr) {
@@ -1491,11 +1490,13 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
               {
                 env: adapterEnv,
                 maxBuffer: 5 * 1024 * 1024,
+                beforeFactoryMutation,
               }
             );
           }
           return { reviewArtifact: null };
         } catch (err) {
+          if (err?.code === 'FACTORY_CUSTODY_HELD') throw err;
           const authRetryable = isReviewerPostAuthFailure(err, {
             preWriteSaw401: preWriteLog.tracker.saw401,
           });
@@ -1604,6 +1605,7 @@ async function postGitHubReview(repo, prNumber, reviewBody, botTokenEnv, execFil
     }
     return { ...postResult, reviewBody };
   } catch (err) {
+    if (err?.code === 'FACTORY_CUSTODY_HELD') throw custodyError(err);
     recordApiCall({
       category: 'review_post',
       repo,
@@ -2374,8 +2376,7 @@ async function main() {
     geminiDeadline.dispose();
     deliveryGuard.delivered();
   } catch (err) {
-    console.error(`[reviewer] GITHUB POST FAILED for ${repo}#${prNumber}:`, err.message);
-    process.exit(reviewerPostFailureExitCode(err));
+    process.exit(reportReviewerPostFailure(err, { repo, prNumber }));
   }
 
   const followUpClassification = classifyFollowUpCriticality(fullComment);

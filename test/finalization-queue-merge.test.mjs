@@ -7,11 +7,16 @@ import { join } from 'node:path';
 import { userInfo } from 'node:os';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
+import { fork } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createQueueMergeService, observeQueueMergeOperation, reconcileQueueMergeObservation, queueMergeSubject } from '../src/finalization/queue-merge.mjs';
 import { createQueueClosureAuditDelivery, createQueueMergeActionDelivery } from '../src/finalization/queue-delivery.mjs';
 import { createQueueChecksService } from '../src/finalization/queue-checks.mjs';
 import { createQueueRebaseService } from '../src/finalization/queue-rebase.mjs';
 import { createQueueOwner } from '../src/finalization/queue-owner.mjs';
+import { reconcileProductionOperations } from '../src/finalization/queue-production.mjs';
+import { createQueueAdmissionService } from '../src/finalization/queue-admission.mjs';
+import { factoryCustodyHold } from '../src/factory-custody.mjs';
 import { resolveQueueRequiredSet } from '../src/finalization/queue-check-reader.mjs';
 import { openFinalizationLedgerStore } from '../src/finalization/ledger-store.mjs';
 import { ingestCustody } from '../src/finalization/custody-ingest.mjs';
@@ -71,6 +76,89 @@ const mergeActions = p => {
   try { return readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8'))); }
   catch { return []; }
 };
+
+for (const reason of ['custody-excluded', 'custody-config-unavailable']) {
+  test(`custody ${reason} after admission settles without a merge and can resume`, async t => {
+    const p = await finalizing(t, { noop: reason === 'custody-config-unavailable' });
+    const topPath = join(p.f.root, 'custody.yaml');
+    writeFileSync(topPath, `version: 1\nfactory_custody:\n  excluded_repositories: [${p.entry.lane.repository}]\n`);
+    const run = t.mock.fn(() => reason === 'custody-config-unavailable' ? { status: null, stdout: '' } : {
+      status: 75, stdout: JSON.stringify({ repository: p.entry.lane.repository, allowed: false,
+        generation: 'a'.repeat(64), reason }),
+    });
+    const mergeSurface = { journalsInvocation: true, async merge(request) {
+      assert.equal(p.f.store.operations(p.entry.lane).length, 1);
+      const hold = await factoryCustodyHold(p.entry.lane.repository, 'queue-test', { env: { AGENT_OS_CONFIG_PATH: topPath }, run });
+      if (!hold) {
+        request.beforeFactoryMutation();
+        return p.options.mergeSurface.merge(request);
+      }
+      assert.equal(run.mock.calls[0].arguments[2].timeout, 3000);
+      assert.equal(JSON.parse(hold).reason, reason);
+      return { ok: false, reason: 'factory-custody-held' };
+    } };
+    const held = await p.finalize({ mergeSurface });
+    assert.equal(held.phase, 'parked-hold');
+    assert.equal(held.reason, 'factory-custody-held');
+    assert.deepEqual(p.f.store.operations(p.entry.lane), []);
+    assert.equal(p.f.store.readOwner(p.entry.lane).owner_state, 'idle');
+    const result = p.f.store.db.prepare("SELECT result_json FROM finalization_queue_operation WHERE kind='merge'").get();
+    assert.equal(JSON.parse(result.result_json).sourceRef, 'queue:merge-not-invoked');
+    assert.equal(count(p.f, 'finalization_queue_check_page'), 0);
+
+    const { fence } = await p.a.owner.claim({ lane: held.lane, ownerId: 'next', expiresAt: handoffTime(250) });
+    const args = { fence, entryId: held.entryId };
+    const readmitted = await createQueueAdmissionService(p.options).reconcile(args);
+    assert.equal(readmitted.phase, 'ready');
+    await createQueueRebaseService(p.options).run(args);
+    await createQueueChecksService(p.options).poll(args);
+    writeFileSync(topPath, 'version: 1\n');
+    assert.equal((await p.finalize({ mergeSurface }, fence)).phase, 'merged');
+    assert.equal(run.mock.callCount(), 1);
+    assert.equal(p.calls.length, 1);
+  });
+}
+
+test('a restart before merge transport settles the pre-invocation journal without remote reconciliation', async t => {
+  const p = await finalizing(t);
+  const { f, a, entry } = p;
+  await a.owner.renew({ fence: a.fence, expiresAt: handoffTime(30) });
+  const child = fork(fileURLToPath(new URL('./helpers/queue-crash-issuer.mjs', import.meta.url)),
+    [JSON.stringify({ root: f.root, fence: a.fence, now: f.now(), entryId: entry.entryId,
+      operationId: 'crash-merge', kind: 'merge', deferInvocation: true })], {
+      execArgv: ['--preserve-symlinks', '--preserve-symlinks-main'], env: { ...process.env, NODE_TEST_CONTEXT: '' },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    });
+  const exited = once(child, 'exit');
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+  const [message] = await once(child, 'message');
+  assert.equal(message, 'intent-durable');
+  const [operation] = f.store.operations(entry.lane);
+  assert.equal(JSON.parse(operation.intent_json).invocationPending, true);
+  child.send('crash');
+  await exited;
+  f.clock(31);
+  const owner = createQueueOwner({ store: f.store, now: f.now, recoveryAdapter: {
+    stopDrainAndReconcile: args => reconcileProductionOperations({ ...args, store: f.store, ownerId: 'restarted' }),
+  } });
+  const { fence, ok } = await owner.claim({ lane: entry.lane, ownerId: 'restarted', expiresAt: handoffTime(250) });
+  assert.equal(ok, true);
+  assert.deepEqual(f.store.operations(entry.lane), []);
+  assert.equal(count(f, 'finalization_queue_check_page'), 0);
+  assert.equal((await p.finalize({ owner }, fence)).phase, 'merged');
+  assert.equal(p.calls.length, 1);
+});
+
+test('custody after the merge transport checkpoint leaves an unresolved operation', async t => {
+  const p = await finalizing(t);
+  await assert.rejects(p.finalize({ mergeSurface: { journalsInvocation: true, async merge({ beforeFactoryMutation }) {
+    beforeFactoryMutation();
+    return { ok: false, reason: 'factory-custody-held' };
+  } } }), /merge-requires-drain-reconciliation/);
+  const [operation] = p.f.store.operations(p.entry.lane);
+  assert.equal(JSON.parse(operation.intent_json).invocationPending, false);
+  assert.equal(operation.result_json, null);
+});
 
 test('legacy UNKNOWN receipts still require declared CI even when ordinary no-CI proof is green', async t => {
   const p = await finalizing(t);

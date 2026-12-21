@@ -1,3 +1,4 @@
+import { allowFixtureCustody } from './helpers/local-github-remote.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -65,7 +66,12 @@ function fixture(t) {
   writeFileSync(join(dir, 'config.json'), '{}\n');
   writeFileSync(join(dir, 'config.yaml'), '{}\n');
   writeFileSync(join(dir, 'root-config.yaml'), 'version: 1\n');
+  const contractDir = join(dir, 'platform/contracts/generated');
+  mkdirSync(contractDir, { recursive: true });
+  cpSync(join(root, 'src/generated/config.schema.json'), join(contractDir, 'config.schema.json'));
+  allowFixtureCustody(dir);
   const env = {
+    AGENT_OS_DEPLOY_CHECKOUT: dir,
     // Do not inherit credentials, refresh commands, controller or live HQ paths.
     PATH: `${fakeBin}:${dirname(process.execPath)}:/usr/bin:/bin`,
     HOME: dir, TMPDIR: run, TMP: run, TEMP: run,
@@ -92,7 +98,8 @@ function fixture(t) {
   }).trimEnd();
   git('init', '-q', '-b', 'main');
   writeFileSync(join(checkout, 'example.txt'), 'base\n');
-  git('add', 'example.txt'); git('commit', '-qm', 'Synthetic base');
+  git('add', 'example.txt', 'scripts/ci-mirror/run-ci-mirror.py');
+  git('commit', '-qm', 'Synthetic base');
   git('checkout', '-qb', 'author');
   writeFileSync(join(checkout, 'example.txt'), 'author\n');
   git('commit', '-qam', 'Synthetic author correction');

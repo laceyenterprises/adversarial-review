@@ -1,6 +1,7 @@
 import { formatPrimaryReversalReviewContext } from './ama/primary-reversal-review.mjs';
 import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED } from './reviewer-github-budget.mjs';
-import { assertReviewHeadCurrent, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
+import { assertReviewHeadCurrent, FACTORY_CUSTODY_HOLD_FAILURE_CLASS, reportReviewerPostFailure,
+  PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_MESSAGE } from './reviewer-outcomes.mjs';
 import { createGeneratedReviewDelivery, REDELIVERY_TOKEN_USAGE_SOURCE } from './reviewer-generated-review-delivery.mjs';
 import { formatTenureReviewRange, readTenureReviewRange } from './pr-tenure.mjs';
 import { withRepositoryStateCycle } from './repository-state-lock.mjs';
@@ -451,7 +452,8 @@ function resultWithGitHubPostFailure(result, err) {
   return {
     ...result,
     ok: false,
-    failureClass: err?.code === 'PUBLIC_HYGIENE_HOLD' ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS
+    failureClass: err?.code === 'FACTORY_CUSTODY_HELD' ? FACTORY_CUSTODY_HOLD_FAILURE_CLASS
+      : err?.code === 'PUBLIC_HYGIENE_HOLD' ? PUBLIC_HYGIENE_HOLD_FAILURE_CLASS
       : err?.failureClass === 'stale-review-head' ? err.failureClass : 'review-post',
     stderrTail: previewLogText([result?.stderrTail, detail].filter(Boolean).join('\n')),
     stdoutTail: result?.stdoutTail || null,
@@ -1136,7 +1138,18 @@ async function spawnReviewerOnceWithAccount({
     // CCX-08: a Gemini review leases one agy reviewer identity for its whole
     // run; with one identity (the HQ owner) this calls straight through.
     let agyIdentityUser;
-    let result = await runWithAgyReviewerIdentity({
+    const heldPost = createGeneratedReviewDelivery({
+      rootDir, repo, prNumber, headSha: reviewerHeadSha, passKind, reviewerModel, botTokenEnv,
+      reviewAttemptNumber, reviewDbAttemptNumber, verdictOnly, sessionUuid: reviewerSessionUuid,
+      // Caller-post reviews already run under the watcher's settlement budget.
+      promptStage: 'caller-post', setTimeoutImpl: () => null,
+    });
+    const preservedPost = heldPost.readReusable();
+    if (preservedPost) reviewerAttribution = preservedPost.reviewerAttribution;
+    let result = preservedPost ? {
+      ok: true, reviewBodyDelivery: 'caller-post', reviewBody: preservedPost.rawReviewText,
+      tokenUsage: preservedPost.tokenUsage,
+    } : await runWithAgyReviewerIdentity({
       reviewerModel,
       adapter: activeReviewerRuntimeAdapter,
       pool: agyReviewerIdentityPool,
@@ -1247,6 +1260,7 @@ async function spawnReviewerOnceWithAccount({
     });
     result = { ...result, effectiveReviewerModel: reviewerModel, ...(agyIdentityUser ? { agyIdentityUser } : {}) };
     delete result.verifiedReviewerPostedAt; // Only the posted-pass lookup supplies this evidence.
+    const replayDelivery = preservedPost ? heldPost.armDeliveryDeadline() : null;
     if (
       result.ok &&
       shouldPostAdapterReviewBody(result) &&
@@ -1311,10 +1325,12 @@ async function spawnReviewerOnceWithAccount({
             passKind,
             reviewerSpawnToken,
             reviewerIdentity,
+            onBeforeReviewWrite: replayDelivery?.markWriteStarted,
             hygieneOptions: { loadPublicContent: reviewerHeadSha ? () => readCallerPostPublicContent({
               repo, prNumber, headSha: reviewerHeadSha, execGhImpl: publicContentExecGhImpl,
             }) : null },
             onPublicHygieneHold: (hold) => {
+              if (replayDelivery) return replayDelivery.holdPublicHygiene(hold);
               const generated = createGeneratedReviewDelivery({
                 rootDir, repo, prNumber, headSha: reviewerHeadSha, passKind, reviewerModel, botTokenEnv,
                 reviewAttemptNumber, reviewDbAttemptNumber, verdictOnly, sessionUuid: reviewerSessionUuid,
@@ -1324,11 +1340,15 @@ async function spawnReviewerOnceWithAccount({
             },
             log: console,
           });
+          replayDelivery?.delivered();
           if (posted?.reviewBody) result = { ...result, reviewBody: posted.reviewBody };
           console.log(`[reviewer] Review posted to ${repo}#${prNumber}`);
         }
       } catch (err) {
-        console.error(`[reviewer] GITHUB POST FAILED for ${repo}#${prNumber}:`, err?.message || err);
+        if (err?.code === 'FACTORY_CUSTODY_HELD') {
+          heldPost.preserve({ rawReviewText: result.reviewBody, reviewerAttribution });
+        }
+        reportReviewerPostFailure(err, { repo, prNumber });
         result = resultWithGitHubPostFailure(result, err);
       }
     }
@@ -1362,7 +1382,7 @@ async function spawnReviewerOnceWithAccount({
       tokenSource: runtimeTokenUsage?.source || null,
       workerRunId: runtimeWorkerRunId,
       status: result.ok ? 'completed'
-        : (['cancelled', 'reviewer-stalled', 'github-budget-deferred'].includes(result.failureClass) ? 'cancelled' : 'failed'),
+        : (['cancelled', 'reviewer-stalled', 'github-budget-deferred', FACTORY_CUSTODY_HOLD_FAILURE_CLASS].includes(result.failureClass) ? 'cancelled' : 'failed'),
       metadata: {
         reviewerSessionUuid,
         failureClass: result.failureClass || null,
@@ -1466,7 +1486,7 @@ async function spawnReviewerOnceWithAccount({
               const lateUsage = tagTokenUsage(merged, 'guardrail');
               return withSqliteBusyRetry(() => completeReviewerPassImpl(rootDir, {
                 repo, prNumber, attemptNumber: reviewDbAttemptNumber ?? reviewAttemptNumber ?? 0, passKind,
-                status: result.ok ? 'completed' : (['cancelled', 'reviewer-stalled', 'github-budget-deferred'].includes(result.failureClass) ? 'cancelled' : 'failed'),
+                status: result.ok ? 'completed' : (['cancelled', 'reviewer-stalled', 'github-budget-deferred', FACTORY_CUSTODY_HOLD_FAILURE_CLASS].includes(result.failureClass) ? 'cancelled' : 'failed'),
                 endedAt, tokenUsage: lateUsage, tokenSource: lateUsage?.source || 'unknown', workerRunId,
                 metadata: { reviewerSessionUuid, launchRequestId, workerRunAttribution: attribution },
               }), { label: `reviewer-pass-token-backfill:${repo}#${prNumber}`, log: console }).then((pass) => console.log(
@@ -1524,7 +1544,7 @@ async function spawnReviewerOnceWithAccount({
             passKind,
             reviewerClass: normalizedReviewerClass,
             reviewerModel,
-            status: result.ok ? 'completed' : (['cancelled', 'reviewer-stalled', 'github-budget-deferred'].includes(result.failureClass) ? 'cancelled' : 'failed'),
+            status: result.ok ? 'completed' : (['cancelled', 'reviewer-stalled', 'github-budget-deferred', FACTORY_CUSTODY_HOLD_FAILURE_CLASS].includes(result.failureClass) ? 'cancelled' : 'failed'),
             startedAt,
             endedAt,
             tokenUsage,
@@ -1555,7 +1575,7 @@ async function spawnReviewerOnceWithAccount({
         prNumber,
         attemptNumber: reviewDbAttemptNumber ?? reviewAttemptNumber ?? 0,
         passKind,
-        status: result.ok ? 'completed' : (['cancelled', 'reviewer-stalled', 'github-budget-deferred'].includes(result.failureClass) ? 'cancelled' : 'failed'),
+        status: result.ok ? 'completed' : (['cancelled', 'reviewer-stalled', 'github-budget-deferred', FACTORY_CUSTODY_HOLD_FAILURE_CLASS].includes(result.failureClass) ? 'cancelled' : 'failed'),
         endedAt,
         tokenUsage,
         tokenSource: tokenUsage?.source || 'unknown',
@@ -1777,6 +1797,13 @@ function settleReviewerAttempt({
   markReviewHeartbeat = () => {},
 }) {
   reviewerModel = result.effectiveReviewerModel || reviewerModel;
+  if (!result.ok && result.failureClass === FACTORY_CUSTODY_HOLD_FAILURE_CLASS) {
+    const { changes } = withSqliteBusyRetrySync(
+      () => statements.releaseReviewerClaim.run(reviewerSessionUuid, repoPath, prNumber),
+      { label: `reviewer-custody-hold:${repoPath}#${prNumber}`, log },
+    );
+    return { posted: false, reason: changes === 1 ? FACTORY_CUSTODY_HOLD_FAILURE_CLASS : 'custody-claim-mismatch' };
+  }
   if (!result.ok && result.failureClass === PUBLIC_HYGIENE_HOLD_FAILURE_CLASS) {
     const { changes } = withSqliteBusyRetrySync(
       () => statements.markClaimFailed.run(failureAt, PUBLIC_HYGIENE_HOLD_MESSAGE, repoPath, prNumber, reviewerHeadSha, reviewerSessionUuid),

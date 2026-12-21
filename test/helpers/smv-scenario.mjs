@@ -1,6 +1,7 @@
 // Child of smv-smoke: only synthetic records and file-protocol Git are permitted.
 import assert from 'node:assert/strict';
 import { hammerBootstrapInputs } from './hammer-bootstrap-inputs.mjs';
+import { allowFixtureCustody } from './local-github-remote.mjs';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { userInfo } from 'node:os';
@@ -48,6 +49,9 @@ const { registryProducerSdk } = await import('./registry-classes-fixture.mjs');
 const registrySdk = registryProducerSdk(dispatchReadTransport.sdk());
 dispatchReadTransport.sdk = () => registrySdk;
 const rootDir = process.cwd(), repo = 'fixture/repo', prNumber = 7;
+const custodyDeploy = join(rootDir, 'custody-fixture');
+allowFixtureCustody(custodyDeploy);
+process.env.AGENT_OS_DEPLOY_CHECKOUT = custodyDeploy;
 const quiet = { log() {}, info() {}, warn() {}, error() {} };
 const refuse = () => { throw new Error('unexpected worker/GitHub/notification boundary'); };
 const drain = { rootDir, promptTemplate: 'synthetic', maxConcurrent: 1, log: quiet, logger: quiet,

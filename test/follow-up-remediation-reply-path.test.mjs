@@ -510,6 +510,7 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
     retryDelaysMs: [1, 1],
     sleepImpl: async () => {},
     execFileImpl: async (command, args) => {
+      if (command === 'git' && args.includes('get-url')) return { stdout: 'https://github.com/example/repo.git\n' };
       transientCalls.push({ command, args });
       if (transientCalls.length < 3) {
         const err = new Error('Command failed: git push');
@@ -544,7 +545,8 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
     sleepImpl: async () => {
       throw new Error('non-transient push must not sleep for retry');
     },
-    execFileImpl: async () => {
+    execFileImpl: async (command, args) => {
+      if (command === 'git' && args.includes('get-url')) return { stdout: 'https://github.com/example/repo.git\n' };
       terminalCalls.push(true);
       const err = new Error('Command failed: git push');
       err.stderr = '! [rejected] HEAD -> auth-rescue (stale info)\n'
@@ -568,6 +570,7 @@ test('retryGithubAuthPushOnce retries transient reminted push failures only with
 });
 
 function authRecoveryScopeGit(args) {
+  if (args.includes('get-url')) return { stdout: 'https://github.com/example/repo.git\n' };
   if (args.includes('rev-parse') || args.includes('merge-base')) return { stdout: 'a'.repeat(40) + '\n' };
   if (args.includes('diff') || args.includes('log')) return { stdout: 'feature.txt\0' };
   assert.ok(['check-ref-format', 'cat-file', 'update-ref', 'bundle'].some(command => args.includes(command)),

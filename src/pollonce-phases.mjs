@@ -1,3 +1,4 @@
+import { factoryCustodyHold } from './factory-custody.mjs';
 import { resolveGrokReviewerModeWithSource } from './role-config.mjs';
 import { applyGrokReviewerRoute } from './adapters/subject/github-pr/routing.mjs';
 import { observeOperatorLabelReviewWake } from './operator-label-review-wake.mjs';
@@ -3694,6 +3695,8 @@ async function runReviewSubjectPhases(entry, ctx) {
       const preflight = createReviewerPreflight();
       let preflightConsumed = false;
       let preparation = null;
+      let preparedCustodyHold;
+      const checkAdmissionCustody = () => factoryCustodyHold(repoPath, 'review-admission', { admission: true });
       const preflightInputs = () => {
         const ledger = summarizePRRemediationLedger(ROOT, { repo: repoPath, prNumber });
         const completedRemediationRounds = Math.max(0, Number(ledger.completedRoundsForPR) || 0);
@@ -3830,11 +3833,23 @@ async function runReviewSubjectPhases(entry, ctx) {
             // freshness snapshot before the pool consumes it.
             for (const name of ['freshness', 'dedup']) preflight.invalidate(`${route.reviewerModel}:${route.botTokenEnv}:${name}`);
             await Promise.allSettled([readPreflight('freshness'), readPreflight('dedup')]);
-          })().finally(() => { preparation = null; });
+          })().finally(async () => {
+            // The pool awaits preparation before reserving the launch slot.
+            // A child started in run() can outlast the detached launch wave.
+            try { preparedCustodyHold = await checkAdmissionCustody(); }
+            finally { preparation = null; }
+          });
           return preparation;
         },
         async run() {
           preflightConsumed = true;
+          const custodyHold = preparedCustodyHold === undefined ? await checkAdmissionCustody() : preparedCustodyHold;
+          preparedCustodyHold = undefined;
+          if (custodyHold) {
+            this.retainWakeForCapacity();
+            this.refundDepthSpill('factory-custody-held');
+            return { dispatched: false, reason: 'factory-custody-held' };
+          }
           const custodyDeferral = deferForMergeCustody();
           if (custodyDeferral) {
             this.refundDepthSpill(custodyDeferral);

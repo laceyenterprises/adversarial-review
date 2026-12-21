@@ -1,4 +1,5 @@
-import { githubOwnerTokens } from './github-owner-token.mjs';
+import { githubOwnerTokens, githubTargetRepo } from './github-owner-token.mjs';
+import { isGraphqlRead, requireFactoryCustody } from './factory-custody.mjs';
 import { createRequire } from 'node:module';
 
 import { apiStatusFromError, githubRequestCategory, recordApiCall } from './api-telemetry.mjs';
@@ -230,6 +231,10 @@ function createWatcherOctokit({
     }
     const credential = githubCredential({ token: token || null });
     await awaitThrottleIfNeeded(resource, credential);
+    if (options.method && !/^(GET|HEAD)$/i.test(options.method)
+        && !(resource === 'graphql' && isGraphqlRead(options.query || options.data?.query))) {
+      await requireFactoryCustody(githubTargetRepo(options), 'review-service-octokit');
+    }
     try {
       const response = await request(options);
       recordApiCall({ category: 'github_request', status: response.status,

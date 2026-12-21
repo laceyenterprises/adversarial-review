@@ -8695,6 +8695,9 @@ test('consumeNextFollowUpJob applies and pushes oss-readiness remediation before
           if (command === 'git' && args[2] === 'config' && args[3] === '--get' && args[4] === 'branch.fork-user-fix-pr-72.merge') {
             return { stdout: 'refs/heads/codex/fix-pr-72\n', stderr: '' };
           }
+          if (command === 'git' && args[2] === 'remote' && args[3] === 'get-url') {
+            return { stdout: 'https://github.com/laceyenterprises/clio.git\n', stderr: '' };
+          }
           return { stdout: '', stderr: '' };
         },
         spawnImpl: () => {
@@ -8823,6 +8826,9 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
             }
             if (command === 'git' && args[2] === 'config' && args[3] === '--get' && args[4] === 'branch.fork-user-fix-pr-73.merge') {
               return { stdout: 'refs/heads/codex/fix-pr-73\n', stderr: '' };
+            }
+            if (command === 'git' && args[2] === 'remote' && args[3] === 'get-url') {
+              return { stdout: 'https://github.com/laceyenterprises/clio.git\n', stderr: '' };
             }
             if (command === 'git' && args[2] === 'push') {
               const err = new Error('temporary network failure while pushing');

@@ -49,7 +49,7 @@ test('applyNoMergeHold creates the repo label, applies it to the PR, and writes 
     prNumber: 401,
     reason: 'release freeze',
     requestedAt: '2026-05-24T16:05:00.000Z',
-    requestedBy: 'placey',
+    requestedBy: 'fixture-operator',
     execFileImpl: async (cmd, args) => {
       calls.push({ cmd, args });
       return { stdout: '', stderr: '' };
@@ -265,6 +265,7 @@ test('a gh call that never exits is named in the failure line and its receipt', 
     ...io,
     rootDir,
     timeoutMs: 150,
+    meteredExecFileImpl: (execute, cmd, args) => execute(cmd, args, {}),
     execFileImpl: (cmd, args, options) => { signal = options.signal; return new Promise(() => {}); },
   });
   await clock.flush();

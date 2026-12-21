@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "excluded_repositories": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "x-cfg-repository-list": true
+    }
+  },
+  "type": "object",
+  "x-cfg-strict-always": true
+}

@@ -1,3 +1,4 @@
+import { requireFactoryCustody } from '../../../factory-custody.mjs';
 import { loadAwareTimeoutMs } from '../../../load-aware-timeout.mjs';
 import { meteredExecFile } from '../../../metered-gh.mjs';
 import { filterGitHubBody } from '../../../github-outbound-body.mjs';
@@ -367,6 +368,7 @@ function createGitHubPRCommentsAdapter({
   async function postRawComment({ key, body, event = null, roleId = null }) {
     const { repo, prNumber } = parseSubjectExternalId(key.subjectExternalId);
     const safeBody = filterGitHubBody(redactPublicSafeText(body, 60_000), { repo, rootDir, env, reviewerHeadSha: key.revisionRef });
+    await requireFactoryCustody(repo, 'review-service-comment');
 
     if (octokit?.rest?.issues?.createComment) {
       const { owner, repo: repoName } = splitRepo(repo);
@@ -539,7 +541,7 @@ function createGitHubPRCommentsAdapter({
           deliveredAt,
         };
       } catch (err) {
-        db = openDeliveryDb(rootDir);
+        if (err?.code !== 'FACTORY_CUSTODY_HELD') db = openDeliveryDb(rootDir);
         if (db) {
           insertDeliveryRecord(db, {
             key,

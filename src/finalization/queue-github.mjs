@@ -74,7 +74,7 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
     return async path => JSON.parse((await get(repo, [path], { timeoutMs: deadline - performance.now(), signal })).stdout);
   }
   return { role, credential, childEnv, get, reader,
-    async squashWithExplicitBody({ repo, prNumber, revisionRef, token, timeoutMs, publicCoauthors = [] }) {
+    async squashWithExplicitBody({ repo, prNumber, revisionRef, token, timeoutMs, publicCoauthors = [], beforeFactoryMutation }) {
       const deadline = performance.now() + timeoutMs;
       const remaining = () => Math.floor(deadline - performance.now());
       const path = `repos/${repo}/pulls/${prNumber}`;
@@ -92,16 +92,22 @@ export function createQueueGitHub({ env = process.env, mint = fetchReviewerToken
         const message = buildMergeCommitBody({ repo, selfPrNumber: prNumber, prTitle: pr.title,
           prBody: pr.body, trailers: 'Closed-By: merge-agent', publicCoauthors, reviewerHeadSha: revisionRef });
         if (remaining() <= 0) return { ok: false, reason: 'adapter-unavailable' };
-        mutationStarted = true;
         const { stdout } = await withGitHubBudgetScope({ urgent: false }, () => meteredExecFile(execFileImpl, 'gh',
           ['api', '--hostname', 'github.com', '--method', 'PUT', `${path}/merge`, '-f', `sha=${revisionRef}`,
             '-f', 'merge_method=squash', '-f', `commit_title=${message.subject}`, '-f', `commit_message=${message.text}`], {
             env: childEnv(token), credentialEnv: { MERGE_AGENT_GH_TOKEN: token }, hammerToken: true,
             timeout: Math.max(1, remaining()), killSignal: 'SIGKILL', maxBuffer: 128 * 1024,
+            beforeFactoryMutation() {
+              beforeFactoryMutation?.();
+              mutationStarted = true;
+            },
           }));
         const payload = JSON.parse(stdout);
         return payload.merged === true ? { ok: true, payload } : { ok: false, reason: 'merge-refused', payload };
       } catch (error) {
+        if (!mutationStarted && error?.code === 'FACTORY_CUSTODY_HELD') {
+          return { ok: false, reason: 'factory-custody-held', detail: error.message };
+        }
         if (!mutationStarted) {
           // Keep the existing retry path, but distinguish deterministic message
           // failures and malformed responses from read/credential outages.

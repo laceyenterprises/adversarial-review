@@ -652,7 +652,7 @@ ham_update_branch_with_retries() {
         return 0
       else
         ham_publication_exit=$?
-        case "$ham_publication_exit" in 20|76) return "$ham_publication_exit" ;; esac
+        case "$ham_publication_exit" in 20|75|76) return "$ham_publication_exit" ;; esac
       fi
     fi
     if grep -q '^public rebase publication readback unavailable:' "<<RUN_DIR>>/update-branch.stderr"; then
@@ -827,6 +827,12 @@ ham_rebase_head() {
   HAM_UPDATE_BRANCH_EXIT=$?
   ham_rebase_base="$HAM_CAPTURED_BASE_SHA"
   HAM_REBASED_ONTO_BASE_SHA="$ham_rebase_base"
+  if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 75 ]; then
+    cat "<<RUN_DIR>>/update-branch.stderr" >&2
+    HAM_PHASE_OUTCOME=factory-custody-held
+    ham_release_merge_lease || return 1
+    return 75
+  fi
   if [ "$HAM_UPDATE_BRANCH_EXIT" -eq 76 ]; then
     HAM_PHASE_OUTCOME=git-credential-refresh-failed
     ham_release_merge_lease || return 1

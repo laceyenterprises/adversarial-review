@@ -46,12 +46,40 @@ done
 [[ "$MERGE_PR" =~ ^[1-9][0-9]*$ ]] || merge_close_usage
 [ -n "$MERGE_BASE" ] && [ -n "$MERGE_COMMANDS_FILE" ] || merge_close_usage
 [ -n "${HAM_RUN_DIR:-}" ] && [ -d "$HAM_RUN_DIR" ] || { echo 'merge close: export HAM_RUN_DIR first' >&2; exit 64; }
-# Validate the commands data before any lease side effect.
-MERGE_VALIDATIONS=$("$MERGE_NODE" "$MERGE_CLOSE_ROOT/bin/close-commands.mjs" "$MERGE_COMMANDS_FILE")
+# Capture custody scope alongside the existing validation-plan read. The
+# controller needs no policy subprocess or push-URL lookup for an empty scope.
+MERGE_CLOSE_INPUT=$("$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_COMMANDS_FILE" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [, , root, commands] = process.argv;
+const { parseCloseCommands, renderCloseCommands } = await import(pathToFileURL(`${root}/bin/close-commands.mjs`));
+const { factoryCustodyExclusions } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
+try {
+  const plan = renderCloseCommands(parseCloseCommands(readFileSync(commands, 'utf8')));
+  process.stdout.write(`${JSON.stringify(factoryCustodyExclusions())}\n${plan}`);
+} catch (error) {
+  console.error(`close-commands-invalid: ${error.code === 'ENOENT' ? 'commands file is missing' : error.message}`);
+  process.exitCode = 65;
+}
+NODE
+)
+MERGE_CUSTODY_SCOPE=${MERGE_CLOSE_INPUT%%$'\n'*}
+MERGE_VALIDATIONS=${MERGE_CLOSE_INPUT#*$'\n'}
 if [ -n "$MERGE_VALIDATIONS" ] && [ -z "${HAM_VALIDATION_SLOT:-}" ]; then
   ham_exec_with_validation_slot "$MERGE_CLOSE_ROOT" "$BASH" "${BASH_SOURCE[0]}" \
     --repo "$MERGE_REPO" --base "$MERGE_BASE" --pr "$MERGE_PR" --commands "$MERGE_COMMANDS_FILE"
 fi
+require_merge_custody() {
+  [ "$MERGE_CUSTODY_SCOPE" != '[]' ] || return 0
+  "$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$1" "$MERGE_CUSTODY_SCOPE" <<'NODE'
+import { pathToFileURL } from 'node:url';
+const [, , root, target, scope] = process.argv;
+const { factoryCustodyHold } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
+if (await factoryCustodyHold(target, 'merge-close-controller', { fallbackExclusions: JSON.parse(scope) })) {
+  process.exitCode = 75;
+}
+NODE
+}
 
 MERGE_PR_STATE_JSON=$(mktemp "$HAM_RUN_DIR/merge-pr-state.XXXXXX")
 MERGE_LEASE_JSON="$HAM_RUN_DIR/merge-lease-acquire.json"
@@ -119,6 +147,16 @@ unset HAM_VALIDATION_SLOT HAM_VALIDATION_SLOT_FD HAM_VALIDATION_SLOT_ID
 git fetch --prune origin "$MERGE_BASE"
 CURRENT_BASE=$(git rev-parse --verify "origin/$MERGE_BASE^{commit}")
 POST_REMEDIATION_SHA=$(git rev-parse HEAD)
+if [ "$MERGE_CUSTODY_SCOPE" != '[]' ]; then
+  require_merge_custody "$MERGE_REPO"
+  if ! MERGE_PUSH_URLS=$(git remote get-url --push --all origin) || [ -z "$MERGE_PUSH_URLS" ]; then
+    echo 'merge close: factory custody push destination is ambiguous' >&2
+    exit 75
+  fi
+  while IFS= read -r merge_url; do
+    require_merge_custody "$merge_url"
+  done <<< "$MERGE_PUSH_URLS"
+fi
 git push --force-with-lease="refs/heads/$MERGE_HEAD_REF:$MERGE_SOURCE_HEAD" origin "$POST_REMEDIATION_SHA:refs/heads/$MERGE_HEAD_REF"
 
 set +e
@@ -203,13 +241,17 @@ HAM_COMMIT_BODY=$(printf '%s' "$HAM_COMMIT_BODY_JSON" | jq -er '.text | strings'
   echo 'merge close: commit-body-decode-failed; refusing merge' >&2
   exit 64
 }
-"$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_REPO" "$MERGE_PR" <<'NODE'
+"$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_REPO" "$MERGE_PR" "$MERGE_CUSTODY_SCOPE" <<'NODE'
 import { pathToFileURL } from 'node:url';
-const [, , root, repo, pr] = process.argv;
+const [, , root, repo, pr, scope] = process.argv;
 const { externalContributionBlockReason } = await import(pathToFileURL(`${root}/src/watcher-title-guardrails.mjs`));
 const reason = await externalContributionBlockReason(repo, pr);
 if (reason) {
   console.error(`merge close: ${reason}`);
+  process.exit(75);
+}
+const { factoryCustodyHold } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
+if (await factoryCustodyHold(repo, 'merge-close-controller', { fallbackExclusions: JSON.parse(scope) })) {
   process.exitCode = 75;
 }
 NODE

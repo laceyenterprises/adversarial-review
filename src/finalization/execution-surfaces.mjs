@@ -50,7 +50,7 @@ export function createGithubAdapterMergeSurface({
 } = {}) {
   return {
     name: 'github-adapter (local fallback)',
-    async merge({ subjectExternalId, revisionRef, mergeMethod, timeoutMs }) {
+    async merge({ subjectExternalId, revisionRef, mergeMethod, timeoutMs, beforeFactoryMutation }) {
       const parsed = parseCodePrSubject(subjectExternalId);
       if (!parsed) {
         return { ok: false, reason: 'unsupported-subject', detail: `not a code-pr subject: ${subjectExternalId}` };
@@ -67,9 +67,10 @@ export function createGithubAdapterMergeSurface({
           matchHeadCommit: revisionRef,
           mergeMethod: mergeMethod || defaultMergeMethod,
           deleteBranch,
-        }, { execFileImpl, env, rootDir, producerClass: 'closer-hammer', timeoutMs, envTokenSelector,
+        }, { execFileImpl, env, rootDir, producerClass: 'closer-hammer', timeoutMs, envTokenSelector, beforeFactoryMutation,
           ...(recordReceipt ? {} : { recordReceipt: false }) });
       } catch (err) {
+        if (err?.code === 'FACTORY_CUSTODY_HELD') return { ok: false, reason: 'factory-custody-held', detail: err.message };
         const payload = adapterErrorPayload(err);
         if (isAlreadyMergedAtRevision(payload, revisionRef)) {
           return { ok: true, payload: { ...payload, merged: true, idempotent: true } };

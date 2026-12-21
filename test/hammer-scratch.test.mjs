@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { hammerScratchEnvironment, maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   amaCloserDispatchFilePath, composeCloserPrompt, createHammerScratchDir, cleanupHammerScratchDir,
+  hammerScratchEnvironment as productionHammerScratchEnvironment,
   reconcileAmaCloserDispatches, reconcileAmaCloserLease, substituteTemplate, updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';
 import { acquireAmaCloserLease, amaCloserLeaseFilePath, deleteAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
@@ -1161,6 +1162,19 @@ test('SCRATCHLEAK-01: dispatch environment contains one private pytest base temp
   assert.equal(dispatchEnv.GIT_CEILING_DIRECTORIES.split(':')[0], resolve(record.scratchDir, '..'));
   assert.ok(dispatchEnv.PYTEST_ADDOPTS.includes(`--basetemp=${JSON.stringify(join(dispatchEnv.TMPDIR, 'tmp-tests'))}`));
   assert.ok(dispatchEnv.PYTEST_ADDOPTS.endsWith('-o tmp_path_retention_count=1'));
+});
+
+test('closer fixture permits disabled dispatch without a scratch base', async t => {
+  assert.equal((await maybeDispatchAmaCloser()).reason, 'ama-disabled');
+  assert.equal((await maybeDispatchAmaCloser({ rootDir: fixture(t) })).reason, 'ama-disabled');
+});
+
+test('production closer allocation enforces the socket budget for an explicit parent', async t => {
+  const root = fixture(t);
+  const longBase = join(root, 'synthetic-oversized-socket-parent');
+  mkdirSync(longBase);
+  await assert.rejects(productionHammerScratchEnvironment(root, {}, longBase), /harness-fault:socket-path/);
+  assert.deepEqual(readdirSync(longBase), []);
 });
 
 test('SCRATCHLEAK-01: unreadable lease defers disk cleanup without failing terminal status persistence', t => {

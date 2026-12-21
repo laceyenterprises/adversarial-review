@@ -10,7 +10,7 @@ import { classifyCloserOutcome } from '../src/ama/closer-inconclusive-retry.mjs'
 import { refundInconclusiveExhaustion } from '../src/ama/closure-budget-escalation.mjs';
 import { createValidationScratch, HAMMER_SCRATCH_LINK, HAMMER_TEMPDIR_LINK, reapValidationScratch,
   validationScratchEnv } from '../src/ama/hammer-validation-scratch.mjs';
-import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { hammerScratchEnvironment } from './helpers/closer-dispatch-fixture.mjs';
 
 const validator = new URL('../bin/hammer-validate.mjs', import.meta.url).pathname;
 const socketFault = 'harness-fault:socket-path';
@@ -119,8 +119,8 @@ test('a null closer base follows the default scratch allocation path', t => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('closer dispatch fixtures require an owned scratch base', () => {
-  assert.throws(() => maybeDispatchAmaCloser({}), /fixture scratch base is required/);
+test('closer dispatch fixtures require an owned base when allocating scratch', async () => {
+  await assert.rejects(hammerScratchEnvironment(), /fixture scratch base is required/);
 });
 
 for (const fits of [true, false]) {
@@ -191,8 +191,7 @@ test('orphan reaping through a symlinked base preserves live, recent, and symlin
 
 test('orphan reap batches move past kept roots and retain a batch after an unreadable census', async t => {
   const root = realpathSync(fixture(t));
-  const paths = Array.from({ length: 513 }, (_, index) =>
-    join(root, `ar-hv-${index.toString(16).padStart(8, '0')}`));
+  const paths = ['00000001', '00000002', '00000003'].map(id => join(root, `ar-hv-${id}`));
   for (const path of paths) mkdirSync(path, { mode: 0o700 });
   const orphan = paths.at(-1);
   symlinkSync(join(root, 'gone'), join(orphan, '.closer-scratch'));
@@ -200,7 +199,10 @@ test('orphan reap batches move past kept roots and retain a batch after an unrea
   const now = Date.now() + 25 * hour;
   const kept = { ps: paths.slice(0, -1).join('\n'), lsof: 'p1\nn/fixture' };
 
-  await reapValidationScratch(root, { now, snapshot: async () => kept });
+  // Expire discovery's budget after the second name, then allow the kept
+  // candidates to pass through the independent removal budget.
+  const ticks = [0, 1000, 5000];
+  await reapValidationScratch(root, { now, clock: () => ticks.shift() ?? 5000, snapshot: async () => kept });
   assert.equal(readdirSync(root).filter(name => name.startsWith('ar-hv-')).length, paths.length);
   let attempts = 0;
   await reapValidationScratch(root, { now: now + hour + 10, snapshot: async () => {

@@ -1019,6 +1019,40 @@ test('validation orphan reaping leaves recorded closer temp roots to the closer 
   assert.equal(existsSync(closerTemp), false);
 });
 
+test('validation reaping scans beyond 512 names when the elapsed budget permits', async t => {
+  const { root, options } = fixture(t);
+  const name = 'ar-hv-ffffffff';
+  const path = join(root, name);
+  mkdirSync(path, { mode: 0o700 });
+  const names = Array.from({ length: 512 }, (_, index) => `ar-hv-${index.toString(16).padStart(8, '0')}`);
+  await reapValidationScratch(root, { now: Date.now() + 25 * 60 * 60 * 1000,
+    clock: () => 0, listNames: async () => [...names, name], snapshot: options.readProcessSnapshotImpl });
+  assert.equal(existsSync(path), false);
+});
+
+test('validation reaping retains its elapsed-budget cursor and cools down after a listing error', async t => {
+  const { root, options } = fixture(t);
+  const first = 'ar-hv-00000001';
+  const second = 'ar-hv-00000002';
+  const path = join(root, second);
+  mkdirSync(path, { mode: 0o700 });
+  const start = Date.now() + 25 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const marker = join(root, `.ar-hv-reap-${process.getuid()}`);
+  let elapsed = 0;
+  const sweep = { listNames: async () => [first, second], snapshot: options.readProcessSnapshotImpl };
+  await reapValidationScratch(root, { ...sweep, now: start, clock: () => (elapsed += 5000) });
+  assert.equal(readFileSync(marker, 'utf8'), first);
+  assert.ok(existsSync(path));
+  await assert.rejects(reapValidationScratch(root, { ...sweep, now: start + hour,
+    listNames: async () => { throw new Error('fixture listing error'); } }), /fixture listing error/);
+  assert.equal(readFileSync(marker, 'utf8'), first);
+  await reapValidationScratch(root, { ...sweep, now: start + hour + 1000,
+    listNames: async () => assert.fail('cooldown should skip listing') });
+  await reapValidationScratch(root, { ...sweep, now: start + 2 * hour });
+  assert.equal(existsSync(path), false);
+});
+
 test('HAMTMP-03: a failed worker read is not treated as a missing worker', async t => {
   const f = fixture(t);
   const path = f.scratch();

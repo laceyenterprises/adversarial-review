@@ -42,17 +42,18 @@ branch stacked-base-merged unregistered-repo wake-closeout smv
 
 ## Interface changes
 
-The closer dispatch and environment builder accept a fixture scratch base.
-The tests allocate roots under their own directory and remove them with the
-fixture. The production default still enforces the Unix socket path budget.
+The closer fixture uses a dedicated test allocator under its own directory
+and removes the roots with the fixture. Production allocation enforces the
+Unix socket path budget for both default and explicitly supplied bases.
 
-The validation reaper holds its existing marker lock through the pass and
-keeps a cursor in that marker. Each pass lists names and checks at most 512
-in sorted order, including roots retained as live. A failed or incomplete
-three-second census receives one 15-second retry. If the retry is unreadable,
-the same batch remains eligible at the next hourly opportunity. Every removal
-requires a complete process census and a second check of owner, link, age,
-device and inode.
+The validation reaper runs after results are recorded and scratch cleanup is
+attempted. It holds the marker lock through the pass. After listing and sorting
+names, discovery and removal each check a five-second elapsed budget between
+entries. The cursor resumes from the completed portion of the pass. A failed
+or incomplete three-second census receives one 15-second retry. If the retry is
+unreadable or the sweep throws, the previous cursor is retained and the hourly
+cooldown still applies. Every removal requires a complete process census and
+a second check of owner, link, age, device and inode.
 
 ## Verification
 
@@ -61,7 +62,13 @@ device and inode.
   on the baseline. A write interceptor blocked them. Both counts were 17,339.
   The fixed case passed with zero attempts and the count again stayed at 17,339.
   It also verified that fixture cleanup removed all ten roots it created.
-- The reaper fixtures exercise timeout recovery, unreadable retries, bounded
-  batches, reciprocal custody, live PIDs and process references.
+- The reaper fixtures exercise timeout recovery, unreadable retries, elapsed
+  budgets, cooldown after listing failure, reciprocal custody, live PIDs and
+  process references.
 - Existing host roots are left to the normal validator reaper. After deployment,
-  observe the count of expired dangling roots across successful hourly passes.
+  observe creations, removals, validation-active hours and the count of expired
+  dangling roots across successful hourly passes. Use 512 new roots per
+  validation-active hour as the initial peak workload to verify, based on the
+  former cap. The incident did not establish a measured production maximum.
+  Verify removals outpace observed creations while the backlog exists, and
+  extend the observation to the measured peak if it exceeds that workload.

@@ -2932,9 +2932,12 @@ their replaceable pytest base. The generated `inputs.sh` restores the short
 charging an attempt and records a bounded wait. Cleanup and the existing sweep
 retire the temp root with the run's evidence. If the reciprocal link breaks,
 the validation scratch reaper can reclaim an eligible root after 24 hours.
-It resumes the hourly scan in batches of at most 512 scratch names and retries
-an incomplete three-second process census once with a 15-second limit. An
-unreadable retry retains the batch and authorizes no deletion.
+It runs after validation, resuming the sorted hourly scan from its saved
+cursor. After name enumeration, it checks a five-second elapsed budget
+between entries in each of discovery and removal. It retries an incomplete
+three-second process census once with a 15-second limit. An unreadable retry
+authorizes no deletion. Census or sweep failures retain the previous cursor
+and still start the hourly cooldown.
 
 HAMBOOTNOCUSTODY-01 prepares new HAM launches through the rendered foreground
 bootstrap command. It validates the pin before publication and publishes

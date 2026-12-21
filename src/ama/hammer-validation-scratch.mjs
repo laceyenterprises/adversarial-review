@@ -18,7 +18,7 @@ const MAX_SOCKET_BYTES = 92;
 const SOCKET_SUFFIX_BYTES = 64;
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 const REAP_INTERVAL_MS = 60 * 60 * 1000;
-const REAP_BATCH_SIZE = 512;
+const REAP_PHASE_MS = 5000;
 
 export function assertValidationSocketBudget(root) {
   const bytes = Buffer.byteLength(root) + SOCKET_SUFFIX_BYTES;
@@ -99,13 +99,17 @@ async function withReapInterval(base, now, sweep) {
     // and its contents schedule the next batch after the last completed one.
     const last = await marker.stat();
     if (last.size && now - last.mtimeMs < REAP_INTERVAL_MS) return false;
-    const buffer = Buffer.alloc(14);
-    const { bytesRead } = await marker.read(buffer, 0, buffer.length, 0);
-    const cursor = buffer.toString('utf8', 0, bytesRead);
-    const next = await sweep(NAME.test(cursor) ? cursor : '');
-    await marker.write(next || '1', 0);
-    await marker.truncate(next ? next.length : 1);
-    await marker.utimes(now / 1000, now / 1000);
+    try {
+      if (!last.size) await marker.write('1', 0);
+      const buffer = Buffer.alloc(14);
+      const { bytesRead } = await marker.read(buffer, 0, buffer.length, 0);
+      const cursor = buffer.toString('utf8', 0, bytesRead);
+      const next = await sweep(NAME.test(cursor) ? cursor : '');
+      await marker.write(next || '1', 0);
+      await marker.truncate(next ? next.length : 1);
+    } finally {
+      await marker.utimes(now / 1000, now / 1000);
+    }
   } finally { await marker.close(); }
 }
 
@@ -119,21 +123,32 @@ async function completeProcessSnapshot(snapshot) {
   return null;
 }
 
-export async function reapValidationScratch(base, { now = Date.now(), snapshot = readProcessSnapshot } = {}) {
+export async function reapValidationScratch(base, {
+  now = Date.now(), snapshot = readProcessSnapshot,
+  clock = () => performance.now(), listNames = readdir,
+} = {}) {
   base = await realpath(base);
   await withReapInterval(base, now, async cursor => {
-    const names = (await readdir(base)).filter(name => NAME.test(name) && name > cursor).sort();
-    const batch = names.slice(0, REAP_BATCH_SIZE);
+    const names = (await listNames(base)).filter(name => NAME.test(name) && name > cursor).sort();
+    const scanDeadline = clock() + REAP_PHASE_MS;
     const candidates = new Map();
-    for (const name of batch) {
+    let scanned = 0;
+    for (const name of names) {
       const path = join(base, name);
       const stat = await orphanCandidate(path, now);
-      if (stat) candidates.set(path, stat);
+      if (stat) candidates.set(name, stat);
+      scanned++;
+      if (clock() >= scanDeadline) break;
     }
     if (candidates.size) {
       const census = await completeProcessSnapshot(snapshot);
       if (!census) return cursor;
-      for (const [path, before] of candidates) {
+      const removalDeadline = clock() + REAP_PHASE_MS;
+      let completed = cursor;
+      for (const [name, before] of candidates) {
+        if (completed !== cursor && clock() >= removalDeadline) return completed;
+        completed = name;
+        const path = join(base, name);
         if (census.ps.includes(path) || census.lsof.includes(path)) continue;
         const after = await orphanCandidate(path, now);
         if (after?.ino === before.ino && after.dev === before.dev) {
@@ -142,7 +157,7 @@ export async function reapValidationScratch(base, { now = Date.now(), snapshot =
         }
       }
     }
-    return names.length > batch.length ? batch.at(-1) : '';
+    return scanned < names.length ? names[scanned - 1] : '';
   });
 }
 
@@ -168,8 +183,8 @@ async function createScratchIn(base, closer, checkSocketBudget = true) {
   }
 }
 
-export async function createValidationScratch(base, { closer = false, skipSocketBudget = false } = {}) {
-  if (closer && base != null) return createScratchIn(base, closer, !skipSocketBudget);
+export async function createValidationScratch(base, { closer = false } = {}) {
+  if (closer && base != null) return createScratchIn(base, closer);
   base ??= '/tmp';
   try { return await createScratchIn(base, closer); }
   catch (error) {
@@ -179,4 +194,9 @@ export async function createValidationScratch(base, { closer = false, skipSocket
     }
     return createScratchIn(fallback, closer);
   }
+}
+
+// Fixture roots live inside the test's own disposable directory.
+export function createCloserScratchForTests(base) {
+  return createScratchIn(base, true, false);
 }

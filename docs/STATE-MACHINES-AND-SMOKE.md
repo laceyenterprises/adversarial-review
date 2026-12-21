@@ -1982,9 +1982,11 @@ sandbox regression runs the smoke from a mirror path containing a space and a
 percent sign to verify that bootstrap receives the decoded filesystem path.
 The offline scratch suites cover preflight deferrals, failed setup refunds, process protection,
 and orphan reclamation when a reciprocal link breaks. The validator's detached
-root reaper checks up to 512 names per hourly batch and retries an incomplete
-three-second process census once with a 15-second limit. An unreadable retry
-retains the batch for the next invocation. The daemon handoff suite
+root reaper runs after validation. Offline fixtures verify elapsed-budget
+continuation, traversal beyond 512 names, and cursor retention with cooldown
+after a failed listing. An incomplete three-second process census gets one
+15-second retry. An unreadable retry retains the cursor for the next eligible
+invocation. The daemon handoff suite
 covers receipt store faults, launch-less waits for pending checks or unknown
 mergeability on a clean exact-head review, and ordinary repair diagnostics.
 Successful launch or head progress restarts the final-round closure stall deadline. A retained

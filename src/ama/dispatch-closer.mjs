@@ -196,10 +196,13 @@ import {
   attemptDaemonCleanMerge,
   classifyDaemonMergeError,
   daemonMergeBackoffMs,
+  daemonMergeFailure,
   DAEMON_MERGE_DEFAULTS,
   DAEMON_MERGE_DISPOSITION,
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
+  execDaemonMergeCommand,
   isDaemonMergeReviewAllowed,
+  isSilentDaemonMergeInterruption,
   sameFullReviewHead,
 } from './daemon-merge.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
@@ -1340,12 +1343,10 @@ async function runGhPrMergeWithTransientRetry({
       });
       return { exitCode: 0, stdout: String(stdout || ''), stderr: String(stderr || '') };
     } catch (err) {
-      lastFailure = {
-        exitCode: Number.isInteger(err?.code) ? err.code : 1,
-        stdout: String(err?.stdout || ''),
-        stderr: String(err?.stderr || err?.message || ''),
-      };
-      const cls = classifyDaemonMergeError(`${lastFailure.stderr}\n${lastFailure.stdout}`);
+      lastFailure = daemonMergeFailure(err);
+      // The outer merge loop checks live state before retrying an ambiguous click.
+      if (isSilentDaemonMergeInterruption(lastFailure)) return lastFailure;
+      const cls = classifyDaemonMergeError(lastFailure);
       if (cls !== 'retryable' || attempt >= AMA_CLOSER_MERGE_RETRY_CAP) {
         return lastFailure;
       }
@@ -6958,7 +6959,7 @@ async function maybeDispatchAmaCloserAttempt({
               return runGhPrMergeWithTransientRetry({
                 execFileImpl: (...execArgs) => {
                   signal?.throwIfAborted();
-                  return execFileImpl(...execArgs);
+                  return execDaemonMergeCommand(execFileImpl, ...execArgs);
                 },
                 args,
                 repo: mergeRepo,

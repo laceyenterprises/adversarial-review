@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ama-audit",
+      "mergeDiagnostics": "Optional attempts[].mergeDiagnostics records exitCode (number, system error code, or null), signal (string or null), and bounded stderr and stdout tails. Stderr can fall back to the transport error message. Command echoes and proposed merge bodies are omitted."
+    }
+  ]
+}

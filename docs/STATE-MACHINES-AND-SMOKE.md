@@ -170,6 +170,10 @@ The daemon merge fixtures verify that process-wide CI-cost blocking mode reads
 live evidence before and under the lease, including when the supplied environment
 sets advisory mode, an empty value, or an explicitly undefined value.
 
+The daemon and closer merge fixtures exercise a silent subprocess interruption.
+The bounded retry reads the live PR under the lease and records a merge already
+completed at the validated head without issuing a second merge command.
+
 Offline advisory CI recovery fixtures exercise a native fixture repair directly
 on the reviewed head with failed CI and after its ordered replay onto the live
 base with a stale workspace tracking ref, with pending or green CI on the

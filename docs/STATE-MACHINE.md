@@ -1779,6 +1779,11 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 
 ## MSM two-path merge authority (current)
 
+When a daemon or closer merge subprocess is killed or signaled without output,
+the bounded merge loop re-reads the live PR before retrying. A merge already
+completed at the validated head settles as merged. Historical daemon refusals
+backed only by an echoed merge command leave the head eligible for re-evaluation.
+
 For repositories that opt into external contributions, GitHub author identity
 is required before automated closure. External PRs stay with maintainers even
 if they have older fleet review records or receive a clean advisory comment.

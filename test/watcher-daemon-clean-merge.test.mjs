@@ -1240,8 +1240,8 @@ for (const limitKind of [null, 'primary', 'secondary', 'deferred']) test(`daemon
         capturedOptions = options;
         assert.equal(_args[_args.indexOf('--body') + 1], 'Fix: PR #7732');
         assert.equal(_args[_args.indexOf('--subject') + 1], 'Fix PR #7732 regression (#300)');
-        if (limitKind) throw Object.assign(new Error('HTTP 403 forbidden'), limitKind === 'deferred'
-          ? { budgetDeferred: true } : { githubRateLimitKind: limitKind });
+        if (limitKind) throw Object.assign(new Error('HTTP 403 forbidden'), { code: 1 },
+          limitKind === 'deferred' ? { budgetDeferred: true } : { githubRateLimitKind: limitKind });
         return { stdout: '', stderr: '' };
       },
       fetchRollupImpl: async () => ({

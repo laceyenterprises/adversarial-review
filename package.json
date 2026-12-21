@@ -57,7 +57,7 @@
     "acorn": "^8.17.0",
     "eslint": "^10.15.0",
     "globals": "^17.11.0",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "allowScripts": {
     "fs-ext@2.1.1": true,

@@ -22,7 +22,8 @@ test('the closer prompt defers advisory-only work and closes at the reviewed hea
   assert.match(template, /Fix every non-blocking finding under strict policy/);
   assert.match(template, /blocking fix, a code fix for a required check failed\s+by the PR's own code, or a standalone conflict-repair commit/);
   assert.match(template, /During a stopped\s+rebase, stage only the current conflict resolution/);
-  assert.match(template, /cite each advisory from the final review with\s+`editKind: "defer"`/);
+  assert.match(template, /Fix or disprove every finding marked `demoted from blocking`[\s\S]*?Never defer one to the findings batch/);
+  assert.match(template, /cite each remaining advisory from the final\s+review with `editKind: "defer"`/);
   assert.match(template, /Audit deferred findings as deferred and exclude them from remediated counts/);
   assert.match(template, /With nothing to commit, run the close controller at the reviewed head/);
   assert.doesNotMatch(template, /Either way, fix every non-blocking finding/);

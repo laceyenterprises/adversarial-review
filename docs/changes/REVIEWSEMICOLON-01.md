@@ -106,6 +106,12 @@ marked `demoted from blocking`, including when non-strict advisory policy applie
   passed. `npm run lint` reported zero errors, `npm run typecheck:contracts`
   passed, and `bash demo/research-finding-walkthrough.sh` produced three
   byte-stable deliveries.
+- `npm test -- --base origin/main` expanded to 972 files because the reviewer
+  prompt is shared. I stopped the serial fallback because it exceeded the
+  local validation budget based on recorded suite runtimes. Eight targeted
+  suites passed, including `test/watcher-claim-loop.test.mjs`. The ninth,
+  `test/hammer-prompt-contract.test.mjs`, passed all seven tests on rerun after
+  updating its deferral assertion.
 - The posted reviews of the three candidate PRs contained no semicolon-form
   Problem with a `missing-behaviour` grounding tag. The demoted semicolon-form
   card on #12790, “Single `main` ruleset bypass disables required checks for

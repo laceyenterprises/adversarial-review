@@ -15,17 +15,19 @@ None.
 
 ## State transitions
 
-The pager and daemon use the existing open-to-merged and open-to-closed
-lifecycle writes. A verified reopen uses the existing reopen path and its
-failed-review reset. The pending flag keeps closeout work retryable without
-adding a PR state or changing the review admission or settlement transitions.
+The pager and daemon use the existing terminal lifecycle writes. A previously
+closed row observed as merged still queues merge closeout. The lifecycle poll
+selects open and pending terminal rows and clears the pending flag atomically
+with the terminal mark after persisting closeout obligations. A verified reopen
+uses the existing reopen path and its failed-review reset.
 
 ## Verification
 
 The stale-open fixture reproduced a page after a live merge before the change.
 Offline fixtures in `test/ttm-owner.test.mjs`, `test/reviewer-timeout.test.mjs`,
 and `test/ama-daemon-merge.test.mjs` exercise the page boundary and merge write.
-`test/github-api.test.mjs` covers closeout after an early terminal write.
+`test/github-api.test.mjs` covers concurrent terminal writes and verified
+reopen. `test/ttm-owner.test.mjs` covers closed-to-merged and repeat writes.
 
 `npm run lint` completed with zero errors. `npm run typecheck:contracts`
 passed with the reviewed source projection.

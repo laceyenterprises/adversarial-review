@@ -17,10 +17,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   db,
-  stmtGetOpenPRs,
+  stmtGetPRsPendingLifecycleSync,
   stmtGetReviewRow,
-  stmtMarkClosed,
-  stmtMarkMerged,
+  stmtFinalizeClosedLifecycle,
+  stmtFinalizeMergedLifecycle,
 } from './review-state-db.mjs';
 import { listPendingMergeCloseouts } from './review-state.mjs';
 import { pollFastMergeQueue, resolveFastMergePerPollCap } from './follow-up-merge-agent.mjs';
@@ -314,7 +314,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     rootDir: ROOT,
     fetchLiveState,
   });
-  const openRows = stmtGetOpenPRs.all();
+  const openRows = stmtGetPRsPendingLifecycleSync.all();
   if (openRows.length === 0) {
     // Still attest. "Nothing was open" is a verified-clean mirror, and the
     // health surface must be able to distinguish it from "nothing has ever run".
@@ -409,10 +409,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     // scrape (~30-45s worst case) would stall every later PR on the open list
     // when two or more merge between polls. retryPendingMergeCloseouts runs
     // later in the same pollOnce tick and picks up this freshly-merged row.
-    onAfterMark: async ({ repo, prNumber, transition, row }) => {
-      if (row.terminal_sync_pending) {
-        db.prepare('UPDATE reviewed_prs SET terminal_sync_pending = 0 WHERE repo = ? AND pr_number = ?').run(repo, prNumber);
-      }
+    onAfterMark: async ({ repo, prNumber, transition }) => {
       // Opportunistic first attempt at the obligation queued above. On failure
       // the record stays pending and retryPendingTriageSyncs drains it on a
       // later tick, so Linear still converges — without the terminal fact
@@ -429,8 +426,8 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
         + `Linear triage ${result.ok ? 'synced' : 'queued for retry'}`
       );
     },
-    markMerged: (mergedAt, repo, prNumber) => stmtMarkMerged.run(mergedAt, repo, prNumber),
-    markClosed: (closedAt, repo, prNumber) => stmtMarkClosed.run(closedAt, repo, prNumber),
+    markMerged: (mergedAt, repo, prNumber) => stmtFinalizeMergedLifecycle.run(mergedAt, repo, prNumber),
+    markClosed: (closedAt, repo, prNumber) => stmtFinalizeClosedLifecycle.run(closedAt, repo, prNumber),
   });
 
   logLifecycleReconcileSummary(summary);

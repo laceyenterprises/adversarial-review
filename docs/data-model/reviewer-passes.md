@@ -128,9 +128,11 @@ anchor used by TTM and latency reports.
 
 `reviewed_prs.terminal_sync_pending` is an integer boolean that defaults to zero
 for existing and new rows. Early terminal writes set it atomically with PR
-state. The lifecycle poll includes marked rows to queue closeout work, then
-clears the marker after persisting those obligations. A verified reopening
-clears a pending terminal observation through the lifecycle writer.
+state. A transition from closed to merged also sets the marker, and a repeat
+merge observation preserves it. The lifecycle poll includes marked rows and
+persists closeout obligations before marking the terminal state and clearing
+the marker in the same statement. A verified reopening clears a pending
+terminal observation through the lifecycle writer.
 
 ## Draft accounting
 

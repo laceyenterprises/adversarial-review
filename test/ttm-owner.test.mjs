@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence, pageTtmStuckFlags } from '../src/ttm-owner.mjs';
-import { ensureReviewStateSchema } from '../src/review-state.mjs';
+import { ensureReviewStateSchema, persistPRStateToMirror } from '../src/review-state.mjs';
 import { runTtmTrackerWatcherTick } from '../src/ttm-tracker.mjs';
 
 const START = '2026-01-01T00:00:00.000Z';
@@ -38,6 +38,24 @@ function fixture() {
 }
 
 const openPr = async () => ({ prState: 'open' });
+
+test('the mirror queues merge closeout after a finalized close', () => {
+  const db = fixture();
+  try {
+    const read = db.prepare('SELECT pr_state, merged_at, terminal_sync_pending FROM reviewed_prs');
+    const markSettled = db.prepare('UPDATE reviewed_prs SET terminal_sync_pending = 0');
+    db.prepare("UPDATE reviewed_prs SET pr_state = 'closed'").run();
+    const merge = () => persistPRStateToMirror(null, {
+      db, repo: 'example/project', prNumber: 1, prState: 'merged', mergedAt: at(7),
+    });
+    merge();
+    merge();
+    assert.deepEqual(read.get(), { pr_state: 'merged', merged_at: at(7), terminal_sync_pending: 1 });
+    markSettled.run();
+    merge();
+    assert.equal(read.get().terminal_sync_pending, 0);
+  } finally { db.close(); }
+});
 
 function tick(db, minutes, options = {}) {
   return runTtmTrackerWatcherTick({ db, now: () => new Date(at(minutes)), env: {}, readLivePr: openPr,

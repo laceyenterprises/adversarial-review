@@ -600,10 +600,12 @@ through the existing progress-stalled operator alert and its durable per-head re
 The shared pager reads GitHub only after a STUCK alert passes per-head dedup.
 Merged or closed PRs update the review mirror and skip delivery. An open PR
 on a different head skips the old page. An unavailable read preserves ordinary
-paging. A successful daemon merge updates the mirror when GitHub confirms the
-validated head in the same attempt. Early terminal writes stay eligible for
-lifecycle sync until the watcher persists the usual closeout obligations.
-Offline fixtures cover these cases.
+paging. A daemon-executed merge updates the mirror when GitHub confirms the
+validated head in the same attempt. Early terminal writes, including a closed
+row moving to merged, stay eligible for lifecycle sync. The watcher persists
+closeout obligations before atomically marking the terminal state and clearing
+the pending flag. Offline fixtures cover a concurrent write, a closed-to-merged
+transition and a verified reopen.
 Offline coverage in `test/reviewer-timeout.test.mjs` exercises the boot and
 ceiling sweeps and pending alert eligibility.
 The fixtures verify that a fresh release, current-head suppression, a

@@ -1049,7 +1049,7 @@ function persistPRStateToMirror(rootDir, { repo, prNumber, prState, mergedAt, cl
 
     if (prState === 'merged') {
       db.prepare(`UPDATE reviewed_prs
-        SET terminal_sync_pending = (pr_state = 'open' OR terminal_sync_pending = 1),
+        SET terminal_sync_pending = (pr_state <> 'merged' OR terminal_sync_pending = 1),
             pr_state = 'merged', merged_at = COALESCE(?, merged_at), labels_json = COALESCE(?, labels_json)
         WHERE repo = ? AND pr_number = ?`).run(mergedAt || null, Array.isArray(labels) ? JSON.stringify(labels) : null, repo, prNumber);
     } else if (prState === 'closed') {

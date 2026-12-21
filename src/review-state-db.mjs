@@ -407,8 +407,11 @@ export const stmtAutoReclaimFailedOrphan = db.prepare(
       AND COALESCE(reviewer_pgid, '') = COALESCE(?, '')
       AND COALESCE(reviewer_lease_expires_at, '') = COALESCE(?, '')`
 );
-// Early terminal observations still owe the lifecycle poll its closeout work.
 export const stmtGetOpenPRs = db.prepare(
+  "SELECT repo, pr_number, linear_ticket, labels_json FROM reviewed_prs WHERE pr_state = 'open'"
+);
+// Early terminal observations still owe the lifecycle poll its closeout work.
+export const stmtGetPRsPendingLifecycleSync = db.prepare(
   `SELECT repo, pr_number, linear_ticket, labels_json, terminal_sync_pending
    FROM reviewed_prs WHERE pr_state = 'open' OR terminal_sync_pending = 1`
 );
@@ -417,6 +420,15 @@ export const stmtMarkMerged = db.prepare(
 );
 export const stmtMarkClosed = db.prepare(
   "UPDATE reviewed_prs SET pr_state = 'closed', closed_at = ? WHERE repo = ? AND pr_number = ?"
+);
+// Only lifecycle sync can acknowledge the closeout work it queued before the mark.
+export const stmtFinalizeMergedLifecycle = db.prepare(
+  `UPDATE reviewed_prs SET pr_state = 'merged', merged_at = ?, terminal_sync_pending = 0
+   WHERE repo = ? AND pr_number = ?`
+);
+export const stmtFinalizeClosedLifecycle = db.prepare(
+  `UPDATE reviewed_prs SET pr_state = 'closed', closed_at = ?, terminal_sync_pending = 0
+   WHERE repo = ? AND pr_number = ?`
 );
 
 // ── Review-freshness liveness (watcher self-pages when reviews stall) ─────────

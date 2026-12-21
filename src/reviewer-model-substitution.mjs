@@ -20,9 +20,9 @@ function chooseLiveCatalogModel({ allowedModels = [], availableModels = [], refu
   const refused = String(refusedModel).trim();
   for (const entry of allowedModels) {
     const name = String(entry).trim();
-    if (name && name !== refused && offered.has(name)) return { model: name, matchRule: 'exact' };
+    if (name && name !== refused && offered.has(name)) return { model: name, allowedModel: name, matchRule: 'exact' };
     const alias = name && unversionedAlias(name);
-    if (alias && alias !== refused && offered.has(alias)) return { model: alias, matchRule: 'unversioned-alias' };
+    if (alias && alias !== refused && offered.has(alias)) return { model: alias, allowedModel: name, matchRule: 'unversioned-alias' };
   }
   return null;
 }
@@ -39,7 +39,7 @@ async function selectReviewerModelSubstitution({
       allowedModels: await readAllowedModelsImpl('gemini-reviewer', { env }),
       availableModels: detail.availableModels, refusedModel: detail.refusedModel,
     });
-    return chosen && { refusedModel: detail.refusedModel, chosenModel: chosen.model,
+    return chosen && { refusedModel: detail.refusedModel, chosenModel: chosen.model, allowedModel: chosen.allowedModel,
       source: 'live-catalog', matchRule: chosen.matchRule };
   } catch (error) {
     log.warn?.(`[watcher] reviewer model substitution unavailable: ${error?.message || error}`);
@@ -47,4 +47,4 @@ async function selectReviewerModelSubstitution({
   }
 }
 
-export { chooseLiveCatalogModel, selectReviewerModelSubstitution };
+export { chooseLiveCatalogModel, selectReviewerModelSubstitution, unversionedAlias };

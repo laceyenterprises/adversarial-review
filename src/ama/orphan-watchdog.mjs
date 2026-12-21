@@ -23,6 +23,7 @@ import { DISPUTE_REVIEW_REASON } from '../remediation-dispute-handoff.mjs';
 import { readQueueJobRecord } from './queue-job-record-cache.mjs';
 import { sharedProcessIdentity } from './process-identity-memo.mjs';
 import { readWorkerObservation } from '../dispatch-read-client.mjs';
+import { pendingRepairEpoch, reconcileRepairOwner, repairReservationOwnsPr, REPAIR_OWNER_OBSERVE_MS } from '../repair-epochs.mjs';
 
 // Only immutable terminal ledger results are cached; bound fleet memory usage.
 const terminalLaunches = new Map();
@@ -343,6 +344,7 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
   hasOwnerImpl = probeOrphanOwnership, pageImpl = defaultPage, requestRereviewImpl = defaultRereview,
   ownershipOperation = fn => fn({}), ownershipTimeoutMs = loadAwareTimeoutMs(5000),
   onOwnershipObserved = null, ownershipTime = undefined,
+  readRepairHead = () => candidate?.headSha, reconcileRepairOwnerImpl = reconcileRepairOwner,
   logger = console, signal, now = new Date().toISOString(), env = process.env,
   fsImpl = { existsSync, mkdirSync, openSync, closeSync }, DatabaseImpl = Database, flockSyncImpl = fsExt.flockSync }) {
   const held = isOperatorHeld(labels);
@@ -360,6 +362,25 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     db.exec('CREATE TABLE IF NOT EXISTS transition_pages (head TEXT, transition TEXT, PRIMARY KEY(head,transition))');
     const hasTransitionPage = db.prepare('SELECT 1 FROM transition_pages WHERE head=? AND transition=?');
     let selected = result?.nextAction;
+    if (!held && selected?.action === 'hammer' && (selected.actor === 'hammer' || reconcileCloser)) {
+      const epoch = pendingRepairEpoch(rootDir, { repo, prNumber });
+      if (repairReservationOwnsPr(epoch, headSha)) {
+        const age = Date.parse(now) - Date.parse(epoch.ownerObservedAt);
+        if (!(age >= 0 && age < REPAIR_OWNER_OBSERVE_MS)) {
+          try {
+            signal?.throwIfAborted();
+            const currentHead = await readRepairHead();
+            signal?.throwIfAborted();
+            if (currentHead) await reconcileRepairOwnerImpl({ rootDir, repo, prNumber,
+              headSha: currentHead, now: Date.parse(now), logger });
+          } catch {
+            signal?.throwIfAborted();
+            logger?.warn?.(`Repair ownership observation deferred for ${repo}#${prNumber}`);
+          }
+        }
+        return { outcome: 'ama-pending', repairOwned: true, amaClosureResult: { ...result, skipMergeAgent: true } };
+      }
+    }
     let overdue = overdueNextAction(selected, headSha, now, env);
     const overdueDaemonLane = overdue && selected.action === 'daemon-merge' && selected.actor === 'daemon'
       && result.daemonCleanMerge?.reason === 'owner-operation-in-flight';

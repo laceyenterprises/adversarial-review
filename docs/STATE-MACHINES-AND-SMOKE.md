@@ -78,6 +78,13 @@ plist. A subsequent inconclusive read clears the disabled-lookup diagnostic.
 
 ### Closure recovery and repair successors
 
+When a pending repair epoch owns the PR, orphan Hammer recovery observes that
+epoch on the existing 30-second cadence and skips dispatch preflight. The
+final dispatch guard still catches custody acquired during preflight. Repair
+reconciliation on a recovery-owned pass uses the current head observed by
+recovery and waits for the next pass if the current head is unknown. Offline
+watchdog and watcher claim-loop fixtures cover both paths.
+
 CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to
 `close-unconfirmed` when GitHub does not acknowledge the close. Recovery keeps
 the head budget held and pages for operator inspection. Later passes perform

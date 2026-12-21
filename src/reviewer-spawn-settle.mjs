@@ -715,7 +715,7 @@ async function spawnReviewerWithinRepositoryCycle(args) {
     try {
       await (args.deliverAlertImpl || deliverAlert)(
         `Adversarial reviewer model refused: ${detail.refusedModel}\nAvailable models:\n${detail.availableModels.join('\n')}\n`
-        + (substitution ? `Retrying once on allowlisted ${substitution.chosenModel} (${substitution.matchRule}). ` : '')
+        + (substitution ? `Retrying once on allowlisted ${substitution.allowedModel} (${substitution.matchRule}). ` : '')
         + 'Update the configured reviewer model.',
         { event: 'reviewer.model_unavailable', payload: detail, env: args.env || process.env },
       );
@@ -736,7 +736,7 @@ async function spawnReviewerWithinRepositoryCycle(args) {
         console.info(`[watcher] reviewer-selection ${args.repo}#${args.prNumber}: ${substitution.refusedModel} → ${substitution.chosenModel} (${substitution.source}/${substitution.matchRule})`);
         result = await runOnce({
           reviewerSessionUuid,
-          reviewerModelOverride: substitution.chosenModel,
+          reviewerModelOverride: substitution.allowedModel,
           reviewerModelSubstitution: substitution,
           reviewDbAttemptNumber: nextReviewerPassAttemptNumber(rootDir, {
             repo: args.repo, prNumber: args.prNumber, passKind: args.passKind || 'first-pass',
@@ -1182,6 +1182,8 @@ async function spawnReviewerOnceWithAccount({
           claudeBrokerProvider,
           reviewerAccountReceipt,
           ...(reviewerModelOverride ? { reviewerModelOverride } : {}),
+          ...(reviewerModelSubstitution?.matchRule === 'unversioned-alias'
+            ? { reviewerOfferedModel: reviewerModelSubstitution.chosenModel } : {}),
           ...(reviewerArm?.harness === normalizeReviewerModel(reviewerModel) ? { reviewerArm } : {}),
           reviewerAttribution,
           ...(agyIdentity ? { agyIdentity } : {}),

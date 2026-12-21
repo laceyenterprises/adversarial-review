@@ -123,6 +123,8 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
     if (plan.kind !== 'non-blocking') return reject('edit-kind-invalid', 'editKind defer is only for kind=non-blocking.');
     if (strictNonBlockingRemediation) return reject('edit-kind-invalid',
       'strict non-blocking remediation cannot defer a finding; fix it in this commit.');
+    if (plan.codeRepair === 'canonical-docs') return reject('code-repair-invalid',
+      'codeRepair canonical-docs must be completed before landing.');
     if (!reason || reason.length > 300 || /[\r\n]/.test(reason)) return reject('edit-kind-invalid',
       'defer needs a one-line reason of at most 300 characters.');
     return { action: 'defer', reason: 'finding-kind-not-authorizing', deferReason: reason };

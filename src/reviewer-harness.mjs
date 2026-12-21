@@ -3,7 +3,7 @@ import { reviewWithGrok } from './grok-reviewer.mjs';
 import { normalizeReviewerModel } from './adapters/subject/github-pr/routing.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { reviewerStallOptions, isReviewerStall } from './reviewer-stall.mjs';
-import { resolveClaudeBrokerProvider } from './claude-account-routing.mjs';
+import { resolveClaudeBrokerProvider, reviewerCredentialKey } from './claude-account-routing.mjs';
 // Reviewer model-execution harness.
 //
 // ARC-10: the bespoke per-harness spawn surface (Claude/Codex/Gemini/Antigravity
@@ -94,6 +94,7 @@ import {
   resolveAgyAuthProbeTimeoutMs,
 } from './agy-reviewer-auth.mjs';
 import { resolveGeminiRuntime, resolveGeminiAntigravityModel } from './role-config.mjs';
+import { unversionedAlias } from './reviewer-model-substitution.mjs';
 import { agyReviewText, agyStreamEvidence, readAgyUsage } from './agy-usage.mjs';
 import {
   AGY_REVIEWER_PINNED_AGY,
@@ -312,8 +313,9 @@ async function prepareClaudeOAuthEnv({
 } = {}) {
   const { env, stripped } = scrubOAuthFallbackEnv(sourceEnv);
   const provider = resolveClaudeBrokerProvider(env);
+  const corporate = reviewerCredentialKey('claude', provider) !== 'claude';
   const transport = resolveClaudeReviewerOAuthTransport(env);
-  if (provider === 'claude-code-corp' && transport !== 'broker') {
+  if (corporate && transport !== 'broker') {
     throw new OAuthError('claude', 'corporate Claude reviewer requires broker transport');
   }
   if (transport !== 'broker') {
@@ -321,7 +323,7 @@ async function prepareClaudeOAuthEnv({
   }
 
   const brokerModel = model || (await resolveReviewerExecutionAsync('claude', { env, log: logger, ensureWorkerRegistryReadyImpl })).model;
-  if (provider === 'claude-code-corp' && !brokerModel) {
+  if (corporate && !brokerModel) {
     throw new RegistryUnavailableError('claude-reviewer');
   }
   const brokerEnv = {
@@ -1102,12 +1104,15 @@ const CODEX_EXEC_CONFIG_FORWARD_KEYS = [
   'model_reasoning_effort',
 ];
 
-function resolveReviewerExecution(harness, { env = process.env, fallbackEffort = null, modelPin = '', reasoningPin = '', mesDecision = null, seed, log = console } = {}) {
+function resolveReviewerExecution(harness, { env = process.env, fallbackEffort = null, modelPin = '', reasoningPin = '',
+  mesDecision = null, seed, log = console, runtime = null } = {}) {
   const pin = modelPin || (harness === 'gemini' ? env.GEMINI_REVIEWER_MODEL : '');
   // Account routing changes the broker binding, not the governed reviewer role.
   const className = `${harness}-reviewer`;
   const resolution = resolveRemediationModel(className, { env, pin, reasoningPin, mesDecision, seed, log });
-  const model = resolution.resolvedModel;
+  const offeredModel = env.GEMINI_REVIEWER_OFFERED_MODEL;
+  const model = harness === 'gemini' && runtime === 'antigravity' && pin && offeredModel
+    && offeredModel === unversionedAlias(resolution.resolvedModel) ? offeredModel : resolution.resolvedModel;
   const effort = resolution.resolvedReasoningLevel || fallbackEffort;
   const modelSource = resolution.modelSource;
   const effortSource = resolution.resolvedReasoningLevel ? resolution.reasoningSource : (fallbackEffort ? 'host-config' : 'none');
@@ -3021,7 +3026,7 @@ async function reviewWithGemini(diff, extraContext = '', {
     // (e.g. "Gemini 3.8 Flash (High)"). Feeding the cli slug to agy is the bug
     // that previously left the model unbound — agy ignores an unknown token and
     // falls back to its persisted default (Flash).
-    const reviewerExecution = await resolveReviewerExecutionAsync('gemini', { env: reviewEnv, mes, log, ensureWorkerRegistryReadyImpl });
+    const reviewerExecution = await resolveReviewerExecutionAsync('gemini', { env: reviewEnv, runtime, mes, log, ensureWorkerRegistryReadyImpl });
     // agy requires a display-name token; the registry's Gemini CLI slug is
     // invalid for that runtime and would silently select its persisted default.
     const model = runtime === 'antigravity' && !/^Gemini\s/u.test(reviewerExecution.model || '')

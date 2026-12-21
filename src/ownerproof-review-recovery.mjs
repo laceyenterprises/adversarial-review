@@ -2,6 +2,7 @@ import { recoverOrphan, overdueNextAction, isOrphanRecoveryWait } from './ama/or
 import { readNoProgressLane } from './watcher-no-progress-lane.mjs';
 import { deriveNextActionSnapshot, nextAction } from './pr-next-action.mjs';
 import { isOperatorHeld } from './operator-hold-labels.mjs';
+import { fetchPullRequestHeadAndState } from './github-api.mjs';
 const fetchMergeAgentCandidate = async (...args) => (await import('./merge-agent-candidate.mjs')).fetchMergeAgentCandidate(...args);
 import { normalizeEffectiveReviewVerdict } from './review-verdict.mjs';
 import { redactPublicSafeText } from './adapters/comms/github-pr-comments/redaction.mjs';
@@ -40,8 +41,12 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   })) : null;
   if (!overdueNextAction(selected, subject.headSha, now, env)) return null;
   const labels = (subject.labels || []).map(label => typeof label === 'string' ? label : label.name);
+  let candidateReadStarted = false;
+  let observedHeadSha = null;
   const dispatch = async orphanRecovery => {
+    candidateReadStarted = true;
     const candidate = await fetchCandidateImpl(repo, prNumber, { rootDir, execFileImpl });
+    observedHeadSha = candidate?.headSha || null;
     if (discoveryHeld(candidate?.labels)) {
       return { dispatched: false, recoveryWait: true, reason: 'recovery-candidate-held' };
     }
@@ -79,12 +84,18 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   const recovered = await recoverImpl({ rootDir, repo, prNumber, headSha: subject.headSha, reviewStateRow, labels, now, env, logger,
     candidate: { prState: 'open', headSha: subject.headSha },
     result: { amaEnabled: true, nextAction: selected, reason: 'next-action-deadline-expired' },
+    readRepairHead: async () => (await fetchPullRequestHeadAndState(repo, prNumber,
+      { execFileImpl, env, withLabels: false }))?.headRefOid,
     dispatchHammer: dispatch,
     reconcileCloser: allowCloserReconciliation && selected.action === 'hammer'
       && reviewStateRow?.review_status === 'posted' && reviewStateRow.reviewer_head_sha && !selected.queue?.deferredBy
       ? reconcileCloser : null,
   });
-  if (recovered?.closerReconciled) return recovered.continueWalk ? null : recovered;
+  if (recovered?.repairOwned) return recovered;
+  if (candidateReadStarted && observedHeadSha !== subject.headSha) {
+    return { ...recovered, outcome: recovered?.outcome || 'ama-pending', observedHeadSha };
+  }
+  if (recovered?.closerReconciled) return recovered.continueWalk ? null : { ...recovered, observedHeadSha };
   if (NO_EFFECT_OUTCOMES.has(recovered?.outcome) && !recovered.amaClosureResult?.reviewRequest
     && !recoveryRunsSelected(selected, subject.headSha)) {
     logger?.log?.(`[watcher] CLOSERPARKOWNER-02: ${repo}#${prNumber}@${subject.headSha.slice(0, 12)} ` +
@@ -92,7 +103,7 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
       `row=${reasonCode(String(selected.row || '').toLowerCase())}; continuing ordinary discovery`);
     return null;
   }
-  return recovered;
+  return recovered && { ...recovered, observedHeadSha };
 }
 
 // Posted rows already visit the closure watchdog. Visit the other routable

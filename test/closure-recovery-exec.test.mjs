@@ -1009,7 +1009,12 @@ for (const unreadable of [true, false]) test(`CLOSERPARKOWNER-02: ${unreadable ?
         pages.push(event); return { queued: true };
       } }),
     });
-    assert.equal(await recoverOverdueOwnership(options), null, 'ordinary discovery continues after the page');
+    const result = await recoverOverdueOwnership(options);
+    if (pass === 1) assert.equal(result, null, 'a suppressed reconciliation does not repeat the read');
+    else {
+      assert.equal(result.outcome, 'ama-pending', 'a stale or unreadable candidate holds the current pass');
+      assert.equal(result.observedHeadSha, unreadable ? null : 'd'.repeat(40));
+    }
     // Exercise both the suppressed receipt and a later live retry.
     if (pass === 1) now += 5 * MINUTE;
   }

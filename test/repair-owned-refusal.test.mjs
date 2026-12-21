@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { recoverOrphan, isOrphanRecoveryWait } from '../src/ama/orphan-watchdog.mjs';
+import { pendingRepairEpoch, reconcileRepairOwner, reserveRepairEpoch } from '../src/repair-epochs.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 
 // Simulated timestamps exercise the idle policy independently of host load.
@@ -64,6 +65,35 @@ test('a repair-owned hammer refusal spends no attempt and never pages', async t 
   // The refusal is no longer spent: ordinary recovery still launches afterwards.
   await tick(20);
   assert.equal(calls.launches.length, 1);
+});
+
+test('a pending repair is observed without running dispatch preflight', async t => {
+  const { args, tick, calls } = setup(t);
+  const headSha = 'a'.repeat(40);
+  const identity = { rootDir: args.rootDir, repo: args.repo, prNumber: args.prNumber, headSha };
+  const reservation = reserveRepairEpoch({ ...identity, ownerKey: 'synthetic-repair', cause: 'closure-retry-exhausted' });
+  assert.equal(reservation.ok, true);
+  const reads = { head: 0, repair: 0 };
+  const overrides = { headSha, candidate: { prState: 'open', headSha },
+    result: { ...args.result, nextAction: syntheticDecision(headSha) },
+    readRepairHead: async () => { reads.head++; return headSha; },
+    reconcileRepairOwnerImpl: input => reconcileRepairOwner({ ...input, readImpl: async () => {
+      reads.repair++;
+      return { ok: true, roots: [], absenceProof: { version: 1, kind: 'canonical-exact-selector-absence' } };
+    } }),
+  };
+  for (const now of ['2026-10-11T16:15:00Z', '2026-10-11T16:15:10Z', '2026-10-11T16:15:30Z']) {
+    assert.equal((await tick(15, { ...overrides, now })).outcome, 'ama-pending');
+  }
+  assert.deepEqual(reads, { head: 2, repair: 2 });
+  assert.equal(pendingRepairEpoch(args.rootDir, identity).absentObservations, 2);
+  const unavailable = await tick(16, { ...overrides,
+    readRepairHead: async () => null,
+    reconcileRepairOwnerImpl: () => assert.fail('repair reconciliation requires a current head'),
+  });
+  assert.equal(unavailable.outcome, 'ama-pending');
+  assert.deepEqual(calls.launches, []);
+  assert.deepEqual(calls.pages, []);
 });
 
 test('other refusal reasons still spend attempts and page at exhaustion', async t => {

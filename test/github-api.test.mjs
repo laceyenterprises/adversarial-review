@@ -1982,6 +1982,7 @@ export async function load(url, context, nextLoad) {
                   run: (closedAt, repo, prNumber) => {
                     const row = findRow(repo, prNumber);
                     if (!row) return { changes: 0 };
+                    if (row.pr_state === 'merged' && normalized.includes("pr_state <> 'merged'")) return { changes: 0 };
                     row.pr_state = 'closed';
                     row.closed_at = closedAt;
                     if (normalized.includes('terminal_sync_pending = 0')) row.terminal_sync_pending = 0;
@@ -2215,7 +2216,8 @@ await pollOnce(octokit, {
   },
 });
 const rows = db.prepare('SELECT repo, pr_number, pr_state, merged_at, closed_at FROM reviewed_prs ORDER BY pr_number').all();
-if (globalThis.__githubApiWatcherScenario.earlyTerminal) {
+const { earlyTerminal, rollup } = globalThis.__githubApiWatcherScenario;
+if (earlyTerminal && (earlyTerminal === 'closed' || rollup.mergedAt)) {
   const { syncPRLifecycle } = await import(${JSON.stringify(fileUrl('src', 'pr-lifecycle-sync.mjs'))});
   await syncPRLifecycle(octokit, { syncTriageStatus: async () => { throw new Error('Unexpected second closeout'); } }, 'code-pr');
 }
@@ -3278,6 +3280,15 @@ for (const state of ['merged', 'closed']) {
     assert.deepEqual(summary.triage.map(entry => entry.state), [state === 'merged' ? 'finalized' : 'halted']);
   });
 }
+
+test('watcher close finalization preserves a concurrent merge and its pending closeout', () => {
+  const summary = runWatcherScenario({
+    ...makeExpectedRollup(), state: 'closed', mergedAt: null, closedAt: '2026-06-06T08:45:00.000Z',
+  }, { earlyTerminal: 'merged' });
+  assert.equal(summary.rows[0].pr_state, 'merged');
+  assert.equal(summary.rows[0].closed_at, null);
+  assert.equal(summary.terminalSyncPending, 1);
+});
 
 test('watcher lifecycle clears an early close on verified reopen', () => {
   const summary = runWatcherScenario({

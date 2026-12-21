@@ -93,8 +93,8 @@ for (const { name, live, shouldPage } of [
       const reads = [];
       const options = {
         deliverAlertFn: async (_, alert) => pages.push(alert.payload),
-        readLivePr: async identity => {
-          reads.push(identity);
+        readLivePr: async ({ repo, prNumber }) => {
+          reads.push({ repo, prNumber });
           if (live instanceof Error) throw live;
           return live;
         },
@@ -117,6 +117,35 @@ for (const { name, live, shouldPage } of [
     } finally { db.close(); }
   });
 }
+
+test('stuck pager defers excess reads and throttles moved heads until discovery or retry', async () => {
+  const db = fixture();
+  try {
+    const reads = [];
+    const pages = [];
+    const flags = [1, 2, 3].map(prNumber => ({ repo: 'example/project', prNumber,
+      flagKind: 'ownerless', progressClass: 'stuck', details: { headSha: 'head-a' } }));
+    const scan = (minutes, currentFlags = flags) => pageTtmStuckFlags(db, currentFlags, {
+      observedAt: at(minutes),
+      readLivePr: async ({ prNumber }) => {
+        reads.push(prNumber);
+        return { prState: 'open', headSha: prNumber === 1 ? 'head-b' : 'head-a' };
+      },
+      deliverAlertFn: async (_, { payload }) => pages.push(payload.prNumber),
+    });
+    await scan(0);
+    assert.deepEqual(reads, [1, 2]);
+    assert.deepEqual(pages, [2]);
+    await scan(5);
+    assert.deepEqual(reads, [1, 2, 3]);
+    assert.deepEqual(pages, [2, 3]);
+    await scan(10, [{ ...flags[0], details: { headSha: 'head-b' } }]);
+    assert.deepEqual(pages, [2, 3, 1], 'a newly discovered head is immediately eligible');
+    await scan(15);
+    assert.deepEqual(reads, [1, 2, 3, 1, 1], 'the old tuple can be probed again after cooldown');
+    assert.deepEqual(pages, [2, 3, 1], 'the old head still does not page');
+  } finally { db.close(); }
+});
 
 test('suppressed review is ownerless after cadence plus margin and pages once per head, across restarts and resolution', async () => {
   const db = fixture();

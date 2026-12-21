@@ -4,9 +4,11 @@
 
 The shared stuck-page sender checks GitHub after page deduplication. It skips
 merged and closed PRs, records their terminal state in `reviewed_prs`, and skips
-flags for open PRs whose head moved. Failed reads preserve delivery. The merge
-daemon also updates the mirror after its existing exact-head confirmation, so
-its own confirmed merges no longer wait for the next lifecycle sync. The
+flags for open PRs whose head moved. Each scan starts at most two live lookups
+with a ten-second deadline apiece. Excess flags wait for later scans. A moved
+head gets a 15-minute, in-process cooldown for that PR and head. Failed reads
+preserve delivery. The daemon mirrors any merge confirmed at the validated
+head, including external merges. The
 terminal row stays eligible for closeout until lifecycle sync queues the owed work.
 
 ## Interface changes
@@ -18,7 +20,8 @@ None.
 The pager and daemon use the existing terminal lifecycle writes. A previously
 closed row observed as merged still queues merge closeout. The lifecycle poll
 selects open and pending terminal rows and clears the pending flag atomically
-with the terminal mark after persisting closeout obligations. A verified reopen
+with the terminal mark after persisting closeout obligations. Close finalization
+preserves a concurrent merge and its pending closeout. A verified reopen
 uses the existing reopen path and its failed-review reset.
 
 ## Verification

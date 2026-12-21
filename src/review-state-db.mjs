@@ -428,7 +428,7 @@ export const stmtFinalizeMergedLifecycle = db.prepare(
 );
 export const stmtFinalizeClosedLifecycle = db.prepare(
   `UPDATE reviewed_prs SET pr_state = 'closed', closed_at = ?, terminal_sync_pending = 0
-   WHERE repo = ? AND pr_number = ?`
+   WHERE repo = ? AND pr_number = ? AND pr_state <> 'merged'`
 );
 
 // ── Review-freshness liveness (watcher self-pages when reviews stall) ─────────

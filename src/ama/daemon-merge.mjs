@@ -201,19 +201,26 @@ function normalizeFindingCount(value) {
   return null;
 }
 
-const MERGE_COMMAND_ECHO = /^Command failed: (?:\S*\/)?gh pr merge(?:\s|$)/;
+const MERGE_COMMAND_ECHO = /^Command failed: (?:[^\r\n]*\/)?gh pr merge(?:\s|$)/;
 
 function mergeErrorText(value) {
   const text = String(value ?? '');
   return MERGE_COMMAND_ECHO.test(text) ? '' : text;
 }
 
-export async function execDaemonMergeCommand(execFileImpl, ...args) {
+export async function execDaemonMergeCommand(execFileImpl, file, args, ...options) {
   try {
-    return await execFileImpl(...args);
+    return await execFileImpl(file, args, ...options);
   } catch (error) {
-    if (MERGE_COMMAND_ECHO.test(error?.message ?? '')) error.message = '';
-    throw error;
+    if (!MERGE_COMMAND_ECHO.test(error?.message ?? '')) throw error;
+    // Node joins the arguments verbatim, including newlines in --body.
+    const echo = `Command failed: ${file} ${args.join(' ')}\n`;
+    const message = error.message.startsWith(echo)
+      ? error.message.slice(echo.length) : mergeErrorText(error.stderr);
+    throw Object.create(Object.getPrototypeOf(error), {
+      ...Object.getOwnPropertyDescriptors(error),
+      message: { value: message, writable: true, configurable: true },
+    });
   }
 }
 
@@ -228,9 +235,9 @@ export function daemonMergeFailure(error) {
     exitCode: error?.code ?? null,
     signal: error?.signal ?? null,
     killed: error?.killed === true,
-    stderr,
+    stderr: stderr.trim() ? stderr : mergeErrorText(error?.message),
     stdout: mergeErrorText(error?.stdout),
-    githubRateLimitKind: rateLimitErrorObservation({ ...error, stderr })?.kind,
+    githubRateLimitKind: error?.githubRateLimitKind || rateLimitErrorObservation({ ...error, stderr })?.kind,
     budgetDeferred: error?.budgetDeferred === true,
   };
 }

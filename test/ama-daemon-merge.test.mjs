@@ -20,6 +20,7 @@ import { timePostedReviewStep } from '../src/posted-review-row.mjs';
 import {
   attemptDaemonCleanMerge,
   classifyDaemonMergeError,
+  execDaemonMergeCommand,
   daemonMergeBackoffMs,
   isDaemonMergeReviewAllowed,
   isFullyCleanSettledReview,
@@ -415,7 +416,7 @@ test('a retarget after a retryable merge failure returns a base deferral without
     execFileImpl: async (_file, args) => {
       assert.deepEqual(args.slice(0, 2), ['pr', 'merge']);
       mergeCalls += 1;
-      throw Object.assign(new Error('fixture transport failure'), { stderr: 'connection reset by peer' });
+      throw new Error('connection reset by peer');
     },
     attemptDaemonCleanMergeImpl: ({ runMergeImpl }) =>
       attemptDaemonCleanMerge(baseArgs(h, { runMergeImpl })),
@@ -536,7 +537,7 @@ test('isFullyCleanSettledReview: known state still rejects missing or boolean co
   assert.equal(__testables__.normalizeFindingCount('0'), 0);
 });
 
-test('a command echo cannot classify a merge failure or mask a real refusal', () => {
+test('a command echo cannot classify a merge failure or mask a real refusal', async () => {
   const message = `Command failed: gh pr merge 7 --match-head-commit ${HEAD} --body already merged, draft\n`;
   assert.equal(classifyDaemonMergeError(message), 'unclassified');
   assert.equal(classifyDaemonMergeError({ stdout: message }), 'unclassified');
@@ -544,6 +545,20 @@ test('a command echo cannot classify a merge failure or mask a real refusal', ()
   for (const stderr of ['permission denied', 'branch protection rules not satisfied', 'merge conflict', 'head changed']) {
     assert.equal(classifyDaemonMergeError({ message, signal: 'SIGTERM', stderr }), 'permanent');
   }
+  const file = '/path with spaces/bin/gh';
+  const args = ['pr', 'merge', '7', '--body', 'subject\nalready merged'];
+  const original = Object.assign(
+    new Error(`Command failed: ${file} ${args.join(' ')}\nbranch protection rules not satisfied`),
+    { code: 1 },
+  );
+  await assert.rejects(execDaemonMergeCommand(async () => { throw original; }, file, args), error => {
+    assert.notEqual(error, original);
+    assert.equal(error.message, 'branch protection rules not satisfied');
+    assert.equal(error.code, 1);
+    assert.equal(classifyDaemonMergeError(error), 'permanent');
+    return true;
+  });
+  assert.match(original.message, /^Command failed:/);
 });
 
 test('classifyDaemonMergeError mirrors the hammer classifier order', () => {

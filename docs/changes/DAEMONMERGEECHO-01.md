@@ -10,7 +10,13 @@ Historical daemon refusals based only on a command echo allow re-evaluation.
 ## Interface changes
 
 Merge failure diagnostics include the exit code and signal and keep the ends
-of stdout and stderr.
+of stdout and stderr. A message-only transport error supplies diagnostics when
+stderr is empty. Known command echoes are stripped using the original arguments
+so a multiline commit body stays out of the diagnostic.
+
+When a follow-up read confirms the exact head merged after a silent
+interruption, the daemon records the closure. The read alone cannot identify
+who executed the merge, so it does not issue an automation merge-action receipt.
 
 ## Verification
 

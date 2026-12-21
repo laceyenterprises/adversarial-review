@@ -140,7 +140,12 @@ No caller or lane is activated by this migration or by opening the store.
 | `finalization_queue_lane` | Primary key `(repository, base)`; monotonically increasing `generation`, `route_generation`, `owner_id`, `owner_state` (`idle`, `active`, `parked`), acquisition/heartbeat/expiry timestamps, reason, atomic readiness counter. Rows survive release so fences cannot repeat. |
 | `finalization_queue_entry` | `entry_id`; unique `(repository, base, pr_number, admission_head, admission_generation)`; unique handoff, ack and readiness sequence within the lane; phase and JSON projection. |
 | `finalization_queue_event` | Global append `seq`, lane, event type, event time, JSON payload. Lane index orders replay. Events are append-only; projection writes and events commit in one immediate transaction. |
-| `finalization_queue_operation` | Globally unique operation id; lane, entry, owner/route generation, push/merge kind, immutable intent JSON and nullable result JSON. Null result means ambiguous, including a crash before invocation. |
+| `finalization_queue_operation` | Globally unique operation id, lane, entry, owner and route generation, push or merge kind, intent JSON and nullable result JSON. Under active repository custody policy, merge intents start with `invocationPending: true`. The owner changes it to `false` under the issuance lock before invoking the merge transport. |
+
+At takeover, an unresolved merge with `invocationPending: true` records
+`not-applied` with source `queue:merge-not-invoked` and can re-evaluate the
+same entry. A null result after the checkpoint, on a legacy intent without the
+flag, or on a push still requires the existing drain and reconciliation.
 
 `migrations/20261109_finalization_queue_gsr.sql` adds
 `finalization_queue_gsr`: `singleton INTEGER PRIMARY KEY CHECK(singleton=1)`,

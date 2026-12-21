@@ -1,3 +1,4 @@
+import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
@@ -287,6 +288,13 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
         }
       }
       try {
+        if (factoryCustodyEnabled()) {
+          await requireFactoryCustody(repo, 'remediation-pr-publication');
+          const destination = !managedPin && pushRoute?.url ? pushRoute.url :
+            (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'],
+              { env: activeEnv, timeout: loadAwareTimeoutMs(15_000), maxBuffer: 1024 * 1024 })).stdout.trim();
+          for (const url of destination.split('\n')) await requireFactoryCustody(url, 'remediation-push');
+        }
         await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C', workspaceDir, 'push',
           `--force-with-lease=${remoteRef}:${expectedRemoteSha}`, managedPin ? 'origin' : pushRoute?.url ?? 'origin',
           `${managedPin ? 'HEAD' : candidate}:${remoteRef}`],

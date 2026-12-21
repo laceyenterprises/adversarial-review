@@ -1415,14 +1415,16 @@ test('APPROVALREARM-01: orchestration clears an approval refusal before exhauste
 
 
 test('APPROVALREARM-01: watcher and closer share the gate-excluded hold baseline', async t => {
-  const f = closureFixture(t);
+  const repo = 'fixture/subject-05';
+  const f = closureFixture(t, { repoPath: repo });
+  f.args.reviewStateRow.repo = repo;
   f.args.env = { HQ_ROOT: f.args.rootDir };
   f.args.deliverAlertImpl = async () => {};
   f.args.candidate.statusCheckRollup.push({ __typename: 'StatusContext',
     context: 'agent-os/adversarial-gate', state: 'PENDING' });
   f.args.loadConfigImpl = () => ({ getMergeAuthorityConfig: () => ({ enabled: true,
     requiredCheckContexts: ['unit'] }) });
-  writeAmaAuditEntry({ hqRoot: f.args.rootDir, ...identity, now: AT,
+  writeAmaAuditEntry({ hqRoot: f.args.rootDir, ...identity, repo, now: AT,
     attempt: { outcome: 'failed-without-merge', attemptPhase: 'hammer-gh-pr-merge',
       validatedHead: HEAD, reason: 'operator-label-required:operator-approved' } });
   let watcherInputs;

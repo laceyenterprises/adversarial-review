@@ -130,6 +130,23 @@ for (const outcome of ['rewrite', 'forward', 'rejected', 'storage-failed', 'unkn
     };
     const options = { workspaceDir: f.root, repo: 'example/repo', baseBranch: 'main', branch: 'topic/sample', previousHead: oldHead,
       expectedRemoteSha: oldHead, env: f.env, execFileImpl: execute, pushCommand: 'fixture-push' };
+    if (['remote-unavailable', 'invalid-remote'].includes(outcome)) {
+      const configDir = mkdtempSync(join(tmpdir(), 'holderproof-custody-'));
+      const configPath = join(configDir, 'config.yaml');
+      writeFileSync(configPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/other]\n');
+      const priorConfig = process.env.AGENT_OS_CONFIG_PATH;
+      process.env.AGENT_OS_CONFIG_PATH = configPath;
+      t.after(() => {
+        if (priorConfig === undefined) delete process.env.AGENT_OS_CONFIG_PATH;
+        else process.env.AGENT_OS_CONFIG_PATH = priorConfig;
+        rmSync(configDir, { recursive: true, force: true });
+      });
+      await assert.rejects(publishRemediation(options), outcome === 'invalid-remote'
+        ? { code: 'FACTORY_CUSTODY_HELD' } : /remote unavailable/);
+      assert.equal(calls.some(args => args.includes('push')), false);
+      assert.equal(readdirSync(f.root).length, 0);
+      return;
+    }
     if (outcome === 'rejected') {
       await assert.rejects(publishRemediation(options), /lease refused/);
       assert.equal(readdirSync(f.root).length, 0);
@@ -140,9 +157,9 @@ for (const outcome of ['rewrite', 'forward', 'rejected', 'storage-failed', 'unkn
     assert.equal(calls.filter(args => args.includes('push')).length, 1);
     if (outcome === 'rewrite') assert.equal(receipt(f.root).newHead, newHead);
     if (outcome === 'forward') assert.equal(readdirSync(f.root).length, 0);
-    if (['unknown-ancestry', 'remote-unavailable', 'invalid-remote'].includes(outcome)) {
+    if (outcome === 'unknown-ancestry') {
       assert.deepEqual(result.rewriteReceiptError, { repo: null, branch: 'topic/sample', oldHead, newHead,
-        actor: 'review-service:remediation', code: outcome === 'invalid-remote' ? 'ERR_INVALID_URL' : 128 });
+        actor: 'review-service:remediation', code: 128 });
       assert.equal(readdirSync(f.root).length, 0);
     }
     if (outcome === 'storage-failed') {

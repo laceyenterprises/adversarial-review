@@ -1,3 +1,4 @@
+import { allowFixtureCustody } from './helpers/local-github-remote.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -758,6 +759,7 @@ test('WFDRIFT-01: daemon persists update proof and resumes verification on the n
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   });
+  allowFixtureCustody(testEnv.AGENT_OS_DEPLOY_CHECKOUT);
   Object.assign(process.env, testEnv);
   let rereviews = 0;
   const reconcile = (currentJob) => reconcileFollowUpJob({ rootDir, job: currentJob,
@@ -849,11 +851,20 @@ test('WFDRIFT-01: ambiguous push failure requires a fresh exact target read', as
 
 test('WFDRIFT-01: ordinary auth recovery preserves the physical entitlement', async (t) => {
   const { args, calls } = fixture(t);
+  const configPath = args.env.AGENT_OS_CONFIG_PATH;
+  writeFileSync(configPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [laceyenterprises/other]\n');
+  const priorConfig = process.env.AGENT_OS_CONFIG_PATH;
+  process.env.AGENT_OS_CONFIG_PATH = configPath;
+  t.after(() => {
+    if (priorConfig === undefined) delete process.env.AGENT_OS_CONFIG_PATH;
+    else process.env.AGENT_OS_CONFIG_PATH = priorConfig;
+  });
   args.requiresWorkflowPush = false;
   args.env.WORKFLOW_PUSH_SCOPED = '1';
   args.execFileImpl = async (command, argv, options) => {
     calls.push({ type: command });
     if (command === 'git') {
+      if (argv.includes('get-url')) return { stdout: 'https://github.com/laceyenterprises/repo.git\n' };
       assert.deepEqual(argv.slice(-4), ['merge-base', '--is-ancestor', oldHead, fixedHead]);
       return { stdout: '' };
     }
@@ -866,8 +877,8 @@ test('WFDRIFT-01: ordinary auth recovery preserves the physical entitlement', as
   const result = await retryGithubAuthPushOnce(args);
   assert.equal(result.pushed, true);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
-  assert.equal(calls.filter(call => call.type === 'git').length, 1);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter(call => call.type === 'git').length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test('WFDRIFT-01: native Git history retains an intermediate workflow edit reverted at the tip', async (t) => {

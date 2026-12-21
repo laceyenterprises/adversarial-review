@@ -252,6 +252,27 @@ try {
   const fixtureBin = path.join(sandboxRoot, 'fixture-bin');
   mkdirSync(fixtureBin);
   writeFileSync(path.join(fixtureBin, 'gh'), '#!/bin/sh\necho "offline fixture: inject a GitHub executor or fake gh" >&2\nexit 78\n', { mode: 0o755 });
+  const fixtureDeploy = path.join(sandboxTmpDir, 'deploy-checkout');
+  const fixtureHqBin = path.join(fixtureDeploy, 'modules/worker-pool/bin');
+  mkdirSync(fixtureHqBin, { recursive: true });
+  writeFileSync(path.join(fixtureHqBin, 'hq'), `#!/bin/sh
+if [ "$1 $2 $3" != "factory custody check" ]; then
+  echo "offline fixture: inject an HQ executor or fake hq" >&2
+  exit 78
+fi
+repo=\${4#--repo=}
+case "$repo" in
+  https://*github.com/*) repo=\${repo#*github.com/} ;;
+  git@github.com:*) repo=\${repo#git@github.com:} ;;
+esac
+repo=\${repo%%/pull/*}
+repo=\${repo%.git}
+case "$repo" in
+  */*/*|/*|*/|*[!A-Za-z0-9_./-]*) exit 75 ;;
+  */*) printf '{"repository":"%s","generation":"${'a'.repeat(64)}","allowed":true,"reason":"agent-os-custody"}\\n' "$repo" ;;
+  *) exit 75 ;;
+esac
+`, { mode: 0o755 });
   writeFileSync(path.join(fixtureBin, 'op'), '#!/bin/sh\necho "offline fixture: inject a fake op" >&2\nexit 78\n', { mode: 0o755 });
   writeFileSync(path.join(fixtureBin, 'codex'), '#!/bin/sh\necho "offline fixture: inject a catalog executor or fake codex" >&2\nexit 78\n', { mode: 0o755 });
   // Home-derived defaults must not be bypassed by inherited auth/session or
@@ -271,6 +292,7 @@ try {
     'CODEX_SESSION_ROOTS', 'CODEX_SESSION_ROOT',
     'CLAUDE_SESSION_ROOTS', 'CLAUDE_SESSION_ROOT', 'CLAUDE_PROJECTS_ROOT',
     'AGENT_OS_CONFIG_PATH', 'AGENT_OS_ROOT', 'AGENT_OS_DEPLOY_CHECKOUT',
+    'GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT',
     'ADVERSARIAL_REVIEW_WORKSPACE_STATE_DIR',
     'AGENT_OS_REVIEWER_QUOTA_STATUS_DIR', 'ADVERSARIAL_REVIEW_QUOTA_STATUS_DIR',
     'AGENT_OS_WORKER_RUN_AS_USER', 'HQ_WORKER_RUN_AS_USER',
@@ -296,7 +318,7 @@ try {
       // node:test coordinator must never inherit the caller's live roots.
       HQ_ROOT: coordinatorHqRoot,
       AGENT_OS_HQ_ROOT: coordinatorHqRoot,
-      AGENT_OS_DEPLOY_CHECKOUT: path.join(sandboxTmpDir, 'deploy-checkout'),
+      AGENT_OS_DEPLOY_CHECKOUT: fixtureDeploy,
       GIT_CEILING_DIRECTORIES: sandboxRoot,
       HOME: coordinatorHome,
       USERPROFILE: coordinatorHome,

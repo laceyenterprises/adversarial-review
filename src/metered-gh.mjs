@@ -2,6 +2,7 @@ import { githubEnvForTarget, invalidateGithubOwnerTokenOnAuthFailure } from './g
 import { withHammerGit, withHammerGitSync, withHammerToken, withHammerTokenSync } from './hammer-token.mjs';
 import { readAdmissionChecks } from './watcher-admission-read-cache.mjs';
 import { observeSynchronousChild } from './watcher-latency.mjs';
+import { checkGhFactoryWrite, checkGhFactoryWriteSync, factoryCustodyRepository, ghNeedsCreateRepository } from './factory-custody.mjs';
 // The only gh execution seam. GH_DEBUG captures headers even for high-level
 // commands (and every page of --paginate) without changing stdout or exit codes.
 // HTTP transcripts, which may contain bodies and credentials, never leave here.
@@ -244,7 +245,19 @@ async function finish(result, { failed = false, resource = 'core', credential = 
   return result;
 }
 
-function meteredExecFile(execFileImpl = execFileAsync, command, args, {
+function createRepositoryArgs(args, stdout) {
+  let repository;
+  try {
+    const { url, nameWithOwner } = JSON.parse(stdout);
+    repository = factoryCustodyRepository(url);
+    if (repository !== factoryCustodyRepository(nameWithOwner)) repository = null;
+  } catch { /* An unresolved destination is held by the transport gate. */ }
+  return repository ? [...args, '--repo', repository] : args;
+}
+
+const repositoryLookup = ['repo', 'view', '--json', 'nameWithOwner,url'];
+
+async function meteredExecFile(execFileImpl = execFileAsync, command, args, {
   repoCredentialResolved = false, credentialTarget = args, ...options
 } = {}) {
   if (!(options.signal instanceof AbortSignal)) delete options.signal;
@@ -253,6 +266,12 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, {
       return withHammerGit(active => execFileImpl(command, args, active), options);
     }
     return execFileImpl(command, args, options);
+  }
+  if (ghNeedsCreateRepository(args)) {
+    const inferred = await meteredExecFile(execFileImpl, command, repositoryLookup, options);
+    const boundArgs = createRepositoryArgs(args, inferred.stdout);
+    if (credentialTarget === args) credentialTarget = boundArgs;
+    args = boundArgs;
   }
   // Resolve refresh-only entitlements before cache keys or budget identities.
   // Retry the whole metered attempt so a renewed credential owns its telemetry.
@@ -276,8 +295,11 @@ function meteredExecFile(execFileImpl = execFileAsync, command, args, {
       active = session.prepare();
       credential = githubCredential({ env: active.env });
     }
+    const transport = await checkGhFactoryWrite(args, { ...options, env: active.env });
+    const { beforeFactoryMutation, ...transportOptions } = active;
+    beforeFactoryMutation?.();
     try {
-      return await finish(await execFileImpl(command, args, active), { credential, resource, includedHeaders });
+      return await finish(await execFileImpl(command, transport, transportOptions), { credential, resource, includedHeaders });
     } catch (err) {
       if (!session.managed && invalidateGithubOwnerTokenOnAuthFailure(err, active.env.GH_TOKEN || active.env.GITHUB_TOKEN)) err.ownerTokenRejected = true;
       await finish(err, { failed: true, credential, resource, includedHeaders });
@@ -331,7 +353,13 @@ function executeFileSync(execFileImpl, command, args, options = {}) {
     }
     return execFileImpl(command, args, options);
   }
-  const { credentialTarget = args, ...ghOptions } = options;
+  let { credentialTarget = args, ...ghOptions } = options;
+  if (ghNeedsCreateRepository(args)) {
+    const inferred = executeFileSync(execFileImpl, command, repositoryLookup, ghOptions);
+    const boundArgs = createRepositoryArgs(args, inferred?.stdout ?? inferred);
+    if (credentialTarget === args) credentialTarget = boundArgs;
+    args = boundArgs;
+  }
   const prepared = debugOptions(ghOptions);
   return withHammerTokenSync((active, session) => executeGhSync(execFileImpl, command, args,
     active, session, prepared.credentialEnv, credentialTarget), prepared);
@@ -382,11 +410,14 @@ function executeGhSync(execFileImpl, command, args, activeOptions, session, cred
     env = activeOptions.env;
     credential = githubCredential({ env });
   }
+  const transport = checkGhFactoryWriteSync(args, activeOptions);
+  const { beforeFactoryMutation, ...transportOptions } = activeOptions;
+  beforeFactoryMutation?.();
   try {
     // execFileSync normally returns only stdout. Capture stderr as well so all
     // successful responses are accounted for; injected executors keep their seam.
     if (execFileImpl === execFileSync) {
-      const result = spawnSync(command, args, { ...activeOptions, stdio: 'pipe' });
+      const result = spawnSync(command, transport, { ...transportOptions, stdio: 'pipe' });
       if (result.error || result.status !== 0) {
         const err = result.error || new Error(`Command failed: gh ${args.slice(0, 2).join(' ')}`);
         Object.assign(err, { stdout: result.stdout, stderr: result.stderr, status: result.status, signal: result.signal });
@@ -394,7 +425,7 @@ function executeGhSync(execFileImpl, command, args, activeOptions, session, cred
       }
       return finishSync(result, { env, resource }).stdout;
     }
-    const result = execFileImpl(command, args, activeOptions);
+    const result = execFileImpl(command, transport, transportOptions);
     if (result && typeof result === 'object' && 'status' in result) {
       if (!session.managed && result.status !== 0) invalidateGithubOwnerTokenOnAuthFailure(result, env.GH_TOKEN || env.GITHUB_TOKEN);
       finishSync(result, { env, resource });

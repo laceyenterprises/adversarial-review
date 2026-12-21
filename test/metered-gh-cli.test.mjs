@@ -10,6 +10,7 @@ import { legacyLaneWriteMain } from '../bin/legacy-lane-write.mjs';
 import { runLegacyLaneWrite } from '../src/finalization/legacy-lane-write.mjs';
 import { openFinalizationQueueStore } from '../src/finalization/queue-store.mjs';
 import { runCommandKeepingOutput } from '../src/run-command-keeping-output.mjs';
+import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const helper = fileURLToPath(new URL('../bin/metered-gh.mjs', import.meta.url));
 
@@ -163,7 +164,7 @@ for (const code of [0, 7]) {
     assert.equal(result.error, undefined);
     assert.equal(result.status, code);
     assert.equal(result.stdout, 'fixture output');
-    assert.equal(result.stderr, 'fixture diagnostic');
+    assert.equal(withoutConfigSchemaDiagnostics(result.stderr), 'fixture diagnostic');
   });
 }
 
@@ -175,7 +176,8 @@ for (const prefix of [[], ['-R', 'fixture/repo'], ['--repo', 'fixture/repo'],
     env.HQ_LAUNCH_REQUEST_ID = 'lrq_fixture';
     env.AGENT_OS_WORKER_LRQ_ID = 'lrq_fixture';
     env.HQ_WORKER_RUN_ID = 'wrun_fixture';
-    const args = [...prefix, 'pr', 'merge', '42', '--squash'];
+    const target = prefix.length ? '42' : 'https://github.com/fixture/repo/pull/42';
+    const args = [...prefix, 'pr', 'merge', target, '--squash'];
     const result = spawnSync(process.execPath, [helper, 'exec-hammer', ...args],
       { env, encoding: 'utf8', timeout: 5000 });
     assert.equal(result.error, undefined);
@@ -235,7 +237,7 @@ setTimeout(() => process.exit(99), 4000);
     assert.equal(result.error, undefined);
     assert.equal(result.status, code);
     assert.equal(result.signal, null);
-    assert.equal(result.stderr, 'fixture diagnostic');
+    assert.equal(withoutConfigSchemaDiagnostics(result.stderr), 'fixture diagnostic');
     const pid = Number(result.stdout.trim());
     assert.ok(Number.isInteger(pid) && pid > 0);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
@@ -301,7 +303,7 @@ for (const [status, kind] of [[403, 'primary'], [429, 'secondary'], [404, null]]
   test(`hammer CLI carries only structured ${status} evidence into shell retry classification`, t => {
     const transcript = `* Request at fixture\n< HTTP/2.0 ${status}\n< X-Ratelimit-Remaining: ${kind === 'primary' ? 0 : 4000}\n< X-Ratelimit-Reset: 4102444800\n\n{}\n* Request took 1ms\ngh: HTTP ${status} rate limit exceeded\n`;
     const env = fixture(t, `process.stderr.write(${JSON.stringify(transcript)}); process.exit(1);`);
-    const result = spawnSync(process.execPath, [helper, 'exec-hammer', 'pr', 'merge', '42'],
+    const result = spawnSync(process.execPath, [helper, 'exec-hammer', 'pr', 'merge', '42', '--repo', 'fixture/repo'],
       { env, encoding: 'utf8', timeout: 5000 });
     assert.equal(result.status, 1, result.stderr);
     if (kind) assert.match(result.stderr, new RegExp(`^github-rate-limit: ${kind}$`, 'm'));

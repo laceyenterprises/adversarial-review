@@ -10,6 +10,8 @@ export const REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE = 79;
 // The wrapper owns this status. Provider text and terminal results cannot set it.
 export const REVIEWER_STALLED_EXIT_CODE = 80;
 export const PUBLIC_HYGIENE_HOLD_EXIT_CODE = 81;
+export const FACTORY_CUSTODY_HOLD_EXIT_CODE = 82;
+export const FACTORY_CUSTODY_HOLD_FAILURE_CLASS = 'factory-custody-held';
 export const PUBLIC_HYGIENE_HOLD_FAILURE_CLASS = 'public-hygiene-hold';
 export const PUBLIC_HYGIENE_HOLD_MESSAGE = `[${PUBLIC_HYGIENE_HOLD_FAILURE_CLASS}] Review publication held. `
   + 'Inspect the exact-head generated review record and scanner location before requesting recovery.';
@@ -45,8 +47,18 @@ export function reviewerExecutionFailureExitCode(error) {
 }
 
 export function reviewerPostFailureExitCode(error) {
+  if (error?.code === 'FACTORY_CUSTODY_HELD') return FACTORY_CUSTODY_HOLD_EXIT_CODE;
   if (error?.code === 'PUBLIC_HYGIENE_HOLD') return PUBLIC_HYGIENE_HOLD_EXIT_CODE;
   return error?.failureClass === 'stale-review-head' ? STALE_REVIEW_HEAD_EXIT_CODE : 1;
+}
+
+export function reportReviewerPostFailure(error, { repo, prNumber, log = console }) {
+  if (error?.code === 'FACTORY_CUSTODY_HELD') {
+    log.warn?.(`[reviewer] factory-custody-held for ${repo}#${prNumber}; review delivery deferred`);
+  } else {
+    log.error?.(`[reviewer] GITHUB POST FAILED for ${repo}#${prNumber}:`, error?.message || error);
+  }
+  return reviewerPostFailureExitCode(error);
 }
 
 export function assertReviewHeadCurrent({ repo, prNumber, normalizedHeadSha, normalizedCurrentHeadSha }) {

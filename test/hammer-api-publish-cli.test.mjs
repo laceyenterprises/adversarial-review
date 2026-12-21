@@ -1,4 +1,5 @@
 import './helpers/rate-limit-state-isolation.mjs';
+import { localGitHubRemote } from './helpers/local-github-remote.mjs';
 import { renderHammerProcedure } from '../src/hammer-procedure.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -268,14 +269,38 @@ test('Git evidence requires an actual update of the PR source on the matching re
   const f = fixture(t, 'success');
   for (const env of [{ FIXTURE_GIT_UP_TO_DATE: '1' }, { FIXTURE_GIT_REMOTE: 'https://github.com/fixture/other' },
     { FIXTURE_GIT_REMOTE: 'github.com:fixture/other.git' },
-    { FIXTURE_GIT_PUSH_URL: 'otherhelper::git@github.com:fixture/repo.git', FIXTURE_GIT_REMOTE: 'github.com:fixture/repo.git' },
     { FIXTURE_SOURCE_REPO: 'fixture/fork', FIXTURE_GIT_REMOTE: 'github.com:fixture/repo.git' }]) {
     assert.equal((await f.push(env)).head, localSha);
     assert.equal(existsSync(evidencePath(f.root)), false);
   }
+  writeFileSync(join(f.root, 'config.yaml'), 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/other]\n');
+  await assert.rejects(f.push({ FIXTURE_GIT_PUSH_URL: 'otherhelper::git@github.com:fixture/repo.git',
+    FIXTURE_GIT_REMOTE: 'github.com:fixture/repo.git' }), /custody-target-ambiguous/);
+  assert.equal(existsSync(evidencePath(f.root)), false);
   assert.equal((await f.push()).head, localSha);
   const { publications } = JSON.parse(readFileSync(evidencePath(f.root), 'utf8'));
   assert.deepEqual(publications.map(entry => entry.headSha), [localSha]);
+});
+
+test('owned Git publication holds the excluded base of a fork pull request', async t => {
+  const f = fixture(t, 'success');
+  writeFileSync(join(f.root, 'config.yaml'), 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/repo]\n');
+  const policyBin = join(f.root, 'modules/worker-pool/bin');
+  mkdirSync(policyBin, { recursive: true });
+  writeFileSync(join(policyBin, 'hq'), `#!/bin/sh
+test "$4" = "--repo=fixture/repo" || exit 78
+echo '{"repository":"fixture/repo","generation":"${'a'.repeat(64)}","allowed":false,"reason":"custody-excluded"}'
+exit 75
+`, { mode: 0o700 });
+  await assert.rejects(f.push({ AGENT_OS_DEPLOY_CHECKOUT: f.root, FIXTURE_SOURCE_REPO: 'fixture/fork',
+    FIXTURE_GIT_PUSH_URL: 'git@github.com:fixture/fork.git' }), error => {
+    const receipt = JSON.parse(error.stdout);
+    assert.equal(error.code, 75);
+    assert.equal(receipt.phaseOutcome, 'factory-custody-held');
+    assert.match(receipt.reason, /hammer-pr.*custody-excluded/);
+    return true;
+  });
+  assert.ok(!f.calls().some(call => call.args[0] === 'push'));
 });
 
 for (const destination of ['workerpush::git@github.com:fixture/repo.git', 'github.com:fixture/repo.git',
@@ -293,7 +318,7 @@ for (const [scenario, observed, exit, phase, url = 'https://github.com/fixture/r
   ['candidate on HTTPS with user info', reducedSha, 0, undefined, 'https://worker@github.com/fixture/repo.git'],
   ['candidate on SSH', reducedSha, 0, undefined, 'git@github.com:fixture/repo.git'],
   ['candidate on the worker push URL', reducedSha, 0, undefined, 'workerpush::git@github.com:fixture/repo.git'],
-  ['candidate on a different destination', reducedSha, 0, undefined, 'https://elsewhere.invalid?@github.com/fixture/repo.git'],
+  ['ambiguous destination', reducedSha, 75, 'factory-custody-held', 'https://elsewhere.invalid?@github.com/fixture/repo.git', 0],
   ['candidate after retry', [beforeSha, reducedSha], 0, undefined, undefined, 2],
   ['expected head after bounded retries', beforeSha, 1, 'source-publication-refused', undefined, 3],
   ['expected head after permanent push failure', beforeSha, 1, 'source-publication-refused'],
@@ -308,6 +333,7 @@ for (const [scenario, observed, exit, phase, url = 'https://github.com/fixture/r
 ]) {
   test(`owned Git publication settles a failed push with ${scenario}`, async t => {
     const f = fixture(t, 'workflow-out-of-scope');
+    if (exit === 75) writeFileSync(join(f.root, 'config.yaml'), 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/other]\n');
     const preload = join(f.root, 'git-executor.mjs');
     const log = join(f.root, 'git-transport.jsonl');
     writeFileSync(preload, `
@@ -350,7 +376,7 @@ syncBuiltinESMExports();
     const result = await f.pushWithExecutor(preload).catch(error => error);
     assert.equal(result.code ?? 0, exit, result.stdout + result.stderr);
     const receipt = JSON.parse(result.stdout);
-    const calls = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+    const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : [];
     const pushCalls = calls.filter(call => call.args[0] === 'push');
     assert.equal(pushCalls.length, attempts);
     for (const { args } of pushCalls) {
@@ -364,14 +390,11 @@ syncBuiltinESMExports();
       assert.equal(receipt.route, 'published');
       assert.equal(receipt.head, reducedSha);
       assert.deepEqual(receipt.scopeObservation.excludedProtectedPaths, ['.github/workflows/ci.yml']);
-      if (scenario === 'candidate on a different destination') {
-        assert.equal(existsSync(evidencePath(f.root)), false);
-      } else {
-        assert.deepEqual(JSON.parse(readFileSync(evidencePath(f.root), 'utf8')).publications.map(entry => entry.headSha), [reducedSha]);
-      }
+      assert.deepEqual(JSON.parse(readFileSync(evidencePath(f.root), 'utf8')).publications.map(entry => entry.headSha), [reducedSha]);
     } else {
-      assert.equal(receipt.route, 'refused');
+      assert.equal(receipt.route, exit === 75 ? 'held' : 'refused');
       assert.equal(receipt.phaseOutcome, phase);
+      if (exit === 75) assert.match(receipt.reason, /custody-target-ambiguous/);
       assert.equal(existsSync(evidencePath(f.root)), false);
       const owner = activeHammerPublication({ rootDir: f.root, ...subject, headSha: beforeSha });
       if (observed === null) assert.equal(owner?.reason, 'closer-publication-unconfirmed');
@@ -777,7 +800,10 @@ for (const route of ['api', 'git-explicit', 'git-tracking', 'api-timeout', 'api-
     await git('config', 'user.name', 'Synthetic hammer');
     await git('config', 'user.email', 'hammer@example.invalid');
     await git('config', 'commit.gpgsign', 'false');
-    await git('remote', 'add', 'origin', remote);
+    const { ssh, url } = localGitHubRemote(root, remote);
+    await git('config', 'core.sshCommand', ssh);
+    await git('config', 'ssh.variant', 'simple');
+    await git('remote', 'add', 'origin', url);
     mkdirSync(join(work, 'src'));
     const filename = 'src/feature.mjs';
     writeFileSync(join(work, filename), 'base();\n');

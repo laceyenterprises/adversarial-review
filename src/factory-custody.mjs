@@ -1,0 +1,278 @@
+import { execFile, spawnSync } from 'node:child_process';
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { githubTargetRepo } from './github-owner-token.mjs';
+import { DEFAULT_TOP_LEVEL_PATH } from './config-base.mjs';
+import { loadConfigCached } from './config-loader.mjs';
+
+const slug = '([a-z0-9][a-z0-9-]{0,38})/([a-z0-9_.-]+)';
+const repositoryPattern = new RegExp(`^${slug}$`, 'i');
+const remotePattern = new RegExp(`^(?:https[:]//(?:[^\\s/?#@]+@)?github\\.com/|ssh[:]//(?:git@)?github\\.com/|(?:git@)?github\\.com:)${slug}(?:/pull/[1-9]\\d*/?(?:[?#][^\\s]*)?)?$`, 'i');
+
+export function factoryCustodyRepository(target) {
+  if (typeof target !== 'string') return null;
+  const remote = target.replace(/^workerpush::/, '');
+  const match = repositoryPattern.exec(target) || remotePattern.exec(remote);
+  if (!match) return null;
+  const name = remote === target && repositoryPattern.test(target) ? match[2] : match[2].replace(/\.git$/i, '');
+  return name && !['.', '..'].includes(name) ? `${match[1]}/${name}`.toLowerCase() : null;
+}
+
+const policyOptions = { timeout: 3_000, killSignal: 'SIGKILL', maxBuffer: 16_384, encoding: 'utf8' };
+const lastExclusions = new Map();
+
+export function factoryCustodyExclusions(env = process.env, fallback = []) {
+  const topPath = env.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;
+  const key = JSON.stringify([topPath, env.AGENT_OS_PROFILE || '']);
+  const prior = lastExclusions.get(key) ?? fallback;
+  if (!existsSync(topPath)) return prior;
+  try {
+    const exclusions = loadConfigCached({ topPath, env }).get('factory_custody.excluded_repositories', []);
+    if (exclusions.length) {
+      if (lastExclusions.size >= 16) lastExclusions.delete(lastExclusions.keys().next().value);
+      lastExclusions.set(key, exclusions);
+    } else lastExclusions.delete(key);
+    return exclusions;
+  } catch {
+    return prior;
+  }
+}
+
+export const factoryCustodyEnabled = () => factoryCustodyExclusions().length > 0;
+
+function custodyApplies(repository, exclusions) {
+  return exclusions.length > 0 && (!repository || exclusions.includes(repository));
+}
+
+function policyCommand(repository, env) {
+  const deploy = env.AGENT_OS_DEPLOY_CHECKOUT || env.AGENT_OS_ROOT;
+  return [deploy ? join(deploy, 'modules/worker-pool/bin/hq') : 'hq',
+    ['factory', 'custody', 'check', `--repo=${repository}`]];
+}
+
+function assess(repository, { stdout, status } = {}) {
+  if (!repository) return { repository, generation: null, reason: 'custody-target-ambiguous' };
+  let decision;
+  try { decision = JSON.parse(stdout); } catch { /* No authoritative decision. */ }
+  const generation = /^[a-f0-9]{64}$/.test(decision?.generation || '') ? decision.generation : null;
+  const matches = typeof decision?.repository === 'string' && decision.repository.toLowerCase() === repository;
+  if (matches && generation && status === 0 && decision.allowed === true && decision.reason === 'agent-os-custody') {
+    return { repository, generation, allowed: true };
+  }
+  let reason = 'custody-config-unavailable';
+  if (decision?.repository != null && !matches) reason = 'custody-target-ambiguous';
+  else if (decision?.allowed === false && ['custody-target-ambiguous', 'custody-config-changing'].includes(decision.reason)) reason = decision.reason;
+  else if (matches && generation && decision.allowed === false && decision.reason === 'custody-excluded') reason = decision.reason;
+  return { repository, generation, reason };
+}
+
+function report(decision, surface) {
+  if (decision.allowed) return null;
+  const evidence = JSON.stringify({ surface, ...decision });
+  console.warn(`factory custody hold ${evidence}`);
+  return evidence;
+}
+
+function readPolicy(command, args, options) {
+  return new Promise(resolveResult => execFile(command, args, options, (error, stdout) => {
+    resolveResult({ status: error ? error.code : 0, stdout });
+  }));
+}
+
+// Admission can reuse a recent positive proof for this repository and host
+// policy process. Only admission shares flights. Transport always reads live.
+const admissions = new Map();
+const admissionTtlMs = 5_000;
+export async function factoryCustodyHold(target, surface, { env = process.env, run = readPolicy,
+  signal, admission = false, fallbackExclusions } = {}) {
+  const repository = factoryCustodyRepository(target);
+  const exclusions = factoryCustodyExclusions(env, fallbackExclusions);
+  if (!custodyApplies(repository, exclusions)) {
+    if (repository) admissions.delete(`${policyCommand(repository, env)[0]}\0${repository}`);
+    return null;
+  }
+  if (!repository) return report(assess(repository), surface);
+  const [command, args] = policyCommand(repository, env);
+  const read = async () => {
+    try {
+      return assess(repository, await run(command, args, { ...policyOptions, env, signal }));
+    } catch { return assess(repository); }
+  };
+  const key = `${command}\0${repository}`;
+  if (!admission || signal || run !== readPolicy || env !== process.env) {
+    const decision = await read();
+    const cached = admissions.get(key);
+    if (run === readPolicy && env === process.env && cached &&
+        (!decision.allowed || cached.generation !== decision.generation)) admissions.delete(key);
+    return report(decision, surface);
+  }
+  const existing = admissions.get(key);
+  if (existing && existing.expires > performance.now()) return report(await existing.proof, surface);
+  if (admissions.size >= 256) admissions.delete(admissions.keys().next().value);
+  const entry = { expires: Infinity };
+  entry.proof = read().then(decision => {
+    entry.generation = decision.generation;
+    entry.expires = decision.allowed ? performance.now() + admissionTtlMs : 0;
+    return decision;
+  });
+  admissions.set(key, entry);
+  return report(await entry.proof, surface);
+}
+
+function refuse(hold) {
+  if (hold) throw Object.assign(new Error(`factory custody hold ${hold}`),
+    { code: 'FACTORY_CUSTODY_HELD', factoryCustody: JSON.parse(hold) });
+}
+
+export async function requireFactoryCustody(target, surface, options) {
+  refuse(await factoryCustodyHold(target, surface, options));
+}
+
+function requireFactoryCustodySync(target, surface) {
+  const repository = factoryCustodyRepository(target);
+  if (!custodyApplies(repository, factoryCustodyExclusions())) return;
+  const result = repository ? spawnSync(...policyCommand(repository, process.env), {
+    ...policyOptions, stdio: ['ignore', 'pipe', 'ignore'],
+  }) : undefined;
+  refuse(report(assess(repository, result), surface));
+}
+
+// Walk executable definitions and skip nested selections, variable defaults,
+// strings and comments. A mixed read/write document always needs custody.
+export function isGraphqlRead(document) {
+  if (typeof document !== 'string') return false;
+  const lexer = /(?:[\s,\uFEFF]+|#[^\r\n]*|"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\\r\n])*"|[_A-Za-z][_0-9A-Za-z]*|.)/gy;
+  const stack = [];
+  let definition, query = false;
+  while (lexer.lastIndex < document.length) {
+    const token = lexer.exec(document)?.[0];
+    if (!token) return false;
+    if (/^[\s,\uFEFF#]/.test(token)) continue;
+    if (!definition) {
+      if (token === 'query' || token === '{') query = true;
+      else if (token !== 'fragment') return false;
+      definition = token;
+    }
+    if ('{(['.includes(token)) stack.push(token);
+    if ('})]'.includes(token)) {
+      if (stack.pop() !== { '}': '{', ')': '(', ']': '[' }[token]) return false;
+      if (token === '}' && !stack.length) definition = undefined;
+    }
+  }
+  return query && !definition;
+}
+
+function queryFile(path, cwd) {
+  let fd;
+  try {
+    const root = cwd instanceof URL ? fileURLToPath(cwd) : cwd;
+    fd = openSync(isAbsolute(path) ? path : resolve(root || process.cwd(), path), constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return null;
+    const buffer = Buffer.alloc(65_537);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(fd, buffer, length, buffer.length - length);
+      if (!count) return buffer.toString('utf8', 0, length);
+      length += count;
+    }
+  } catch { /* Leave unreadable input subject to write admission. */ }
+  finally { if (fd !== undefined) closeSync(fd); }
+  return null;
+}
+
+function githubCommand(args) {
+  let command = 0;
+  while (command < args.length) {
+    const arg = args[command];
+    if (['--repo', '-R', '--hostname'].includes(arg)) command += 2;
+    else if (/^(?:--(?:repo|hostname)=|-R\S)/.test(arg)) command += 1;
+    else break;
+  }
+  return command;
+}
+
+export function ghNeedsCreateRepository(args) {
+  const command = githubCommand(args);
+  return args[command] === 'pr' && args[command + 1] === 'create' && !args.some(arg =>
+    /^(?:--repo(?:=|$)|-R)/.test(arg)) && factoryCustodyEnabled();
+}
+
+function ghWrite(args, { input, cwd, env = process.env, factoryCustodyRepo } = {}) {
+  const command = githubCommand(args);
+  const [kind, action] = args.slice(command);
+  let graphql = false;
+  let transport = args;
+  if (kind === 'api') {
+    const methods = [], queries = [];
+    let hasBody = false, inputPath, endpoint;
+    for (let i = command + 1; i < args.length; i++) {
+      const arg = args[i];
+      if (arg === '--') {
+        endpoint ??= args[i + 1];
+        break;
+      }
+      const flag = /^(--(?:method|raw-field|field|input)(?:=(.*))?|(-X|-f|-F)(.*))$/s.exec(arg);
+      if (!flag) {
+        if (['-H', '--header', '--hostname', '--jq', '-q', '--template', '-t', '--cache', '--preview'].includes(arg)) i++;
+        else if (!arg.startsWith('-')) endpoint ??= arg;
+        continue;
+      }
+      const [, full, equal, short, attached] = flag;
+      const name = short || full.split('=', 1)[0];
+      const start = i;
+      const value = equal ?? (attached ? attached.replace(/^=/, '') : args[++i]);
+      if (name === '--method' || name === '-X') methods.push(value);
+      else {
+        hasBody = true;
+        if (name === '--input') inputPath = value;
+        else if (value?.startsWith('query=')) {
+          let query = value.slice(6);
+          if (['-F', '--field'].includes(name) && query.startsWith('@')) {
+            query = query !== '@-' ? queryFile(query.slice(1), cwd) : null;
+            queries.push({ query, start, count: i - start + 1, file: true });
+          } else queries.push({ query });
+        }
+      }
+    }
+    graphql = /^(?:\/?graphql|https:\/\/api\.github\.com\/graphql)$/.test(endpoint || '');
+    if (methods.length ? methods.every(method => /^(GET|HEAD)$/i.test(method)) : !hasBody) return { transport };
+    if (graphql) {
+      if (inputPath !== undefined) {
+        let query;
+        try { if (inputPath === '-') query = JSON.parse(input).query; } catch { /* Hold unbound writes. */ }
+        if (isGraphqlRead(query)) return { transport };
+      } else if (queries.length === 1 && isGraphqlRead(queries[0].query)) {
+        const { query, file, start, count } = queries[0];
+        if (file) {
+          // Send the same bytes we classified even if the file is replaced.
+          transport = [...args.slice(0, start), '--raw-field', `query=${query}`, ...args.slice(start + count)];
+        }
+        return { transport };
+      }
+    }
+  } else if (!(kind === 'pr' && ['close', 'comment', 'create', 'edit', 'merge', 'ready',
+    'reopen', 'review', 'update-branch'].includes(action)) && !(kind === 'workflow' && action === 'run') &&
+    !(kind === 'run' && ['cancel', 'rerun', 'delete'].includes(action)) &&
+    !(kind === 'label' && ['create', 'delete', 'edit'].includes(action))) return { transport };
+
+  const host = args.reduce((current, arg, i) => arg === '--hostname' ? args[i + 1]
+    : arg.startsWith('--hostname=') ? arg.slice(11) : current, env.GH_HOST || 'github.com');
+  const target = host?.toLowerCase() === 'github.com' ?
+    githubTargetRepo(args, { preferRequestDestination: true }) || (graphql ? factoryCustodyRepo ?? null : null) : null;
+  return { transport, target };
+}
+
+export async function checkGhFactoryWrite(args, options) {
+  if (!factoryCustodyEnabled()) return args;
+  const { transport, target } = ghWrite(args, options);
+  if (target !== undefined) await requireFactoryCustody(target, 'review-service-gh', { signal: options?.signal });
+  return transport;
+}
+
+export function checkGhFactoryWriteSync(args, options) {
+  if (!factoryCustodyEnabled()) return args;
+  const { transport, target } = ghWrite(args, options);
+  if (target !== undefined) requireFactoryCustodySync(target, 'review-service-gh');
+  return transport;
+}

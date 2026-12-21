@@ -255,6 +255,34 @@ test('spawnReviewer posts successful adapter-produced review bodies through GitH
   assert.equal(spawnRequests[0]?.subjectContext?.passKind, 'first-pass');
 });
 
+test('a caller-post custody hold reuses the exact-head body on the next claim', async t => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'spawn-settle-custody-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const head = 'b'.repeat(40);
+  const reviewBody = '## Summary\nLooks good.\n\n## Verdict\nComment only';
+  const runModel = t.mock.fn(async () => ({ ok: true, reviewBody, reviewBodyDelivery: 'caller-post' }));
+  let attempts = 0;
+  const post = t.mock.fn(async ({ onBeforeReviewWrite, reviewBody: body }) => {
+    assert.equal(body.trim(), reviewBody);
+    if (++attempts === 1) throw Object.assign(new Error('policy held'), { code: 'FACTORY_CUSTODY_HELD' });
+    onBeforeReviewWrite();
+  });
+  const options = {
+    rootDir, repo: 'fixture-owner/demo', prNumber: 14, reviewerModel: 'gemini',
+    botTokenEnv: 'GH_GEMINI_REVIEWER_TOKEN', labels: [], builderTag: 'codex',
+    reviewerHeadSha: head, reviewAttemptNumber: 1, passKind: 'first-pass',
+    completedRemediationRounds: 0, maxRemediationRounds: 2,
+    reviewerRuntimeAdapterOverride: { spawnReviewer: runModel },
+    postGitHubReviewWithCaptureImpl: post, fetchPullRequestHeadAndStateImpl: currentHead(head),
+  };
+  const held = await spawnReviewer({ ...options, reviewDbAttemptNumber: 1, reviewerSessionUuid: 'custody-first' });
+  assert.equal(held.failureClass, 'factory-custody-held');
+  const delivered = await spawnReviewer({ ...options, reviewDbAttemptNumber: 2, reviewerSessionUuid: 'custody-retry' });
+  assert.equal(delivered.ok, true);
+  assert.equal(runModel.mock.callCount(), 1);
+  assert.equal(post.mock.callCount(), 2);
+});
+
 test('spawnReviewer settles the verdict from the grounded caller-post body', async t => {
   const root = mkdtempSync(path.join(tmpdir(), 'spawn-settle-grounding-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

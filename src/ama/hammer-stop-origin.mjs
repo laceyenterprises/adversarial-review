@@ -150,6 +150,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   // The close mandate and eligibility predicate require these facts at merge.
   'base-policy-failed': 'world',
   'branch-protection-failed': 'world',
+  'factory-custody-held': 'world',
   'retry-base-not-contained': 'world',
   'stacked-base-merged': 'world',
   'lane-busy': 'world',

@@ -335,6 +335,7 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
     outcome=$(jq -r '.phaseOutcome // empty' <<< "$result")
     case "$outcome" in
       head-changed) HAM_PHASE_OUTCOME=head-changed; status=20 ;;
+      factory-custody-held) HAM_PHASE_OUTCOME=factory-custody-held; status=75 ;;
       git-credential-refresh-failed) HAM_PHASE_OUTCOME=git-credential-refresh-failed; status=76 ;;
       public-identity-refused) HAM_PHASE_OUTCOME=public-identity-refused ;;
       publish-head-read-failed) HAM_PHASE_OUTCOME=publish-head-read-failed ;;
@@ -343,7 +344,8 @@ if [ "${HAM_COMMIT_PUBLICATION_ONLY:-0}" = "1" ]; then
       *) HAM_PHASE_OUTCOME=source-publication-refused ;;
     esac
     HAM_NO_MERGE_NOTE="HAM closing status — no merge. Source publication stopped ($HAM_PHASE_OUTCOME); local commits retained."
-    if [ "$HAM_PHASE_OUTCOME" = public-identity-refused ] || [ "$HAM_PHASE_OUTCOME" = validation-failed ]; then
+    if [ "$HAM_PHASE_OUTCOME" = public-identity-refused ] || [ "$HAM_PHASE_OUTCOME" = validation-failed ] \
+      || [ "$HAM_PHASE_OUTCOME" = factory-custody-held ]; then
       HAM_NO_MERGE_NOTE+=" $(jq -r '.reason // empty' <<< "$result")"
     fi
     observed_head=$(printf '%s\n' "$result" | jq -r '.observedHead // empty')

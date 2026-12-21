@@ -1,3 +1,4 @@
+import { localGitHubRemote } from './helpers/local-github-remote.mjs';
 import './helpers/rate-limit-state-isolation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -143,8 +144,8 @@ test('a live closer lease prevents round recovery', async t => {
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
   GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid' };
-const gitIn = work => (...args) => execFileSync('git', ['-C', work, ...args],
-  { env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitIn = (work, env = gitEnv) => (...args) => execFileSync('git', ['-C', work, ...args],
+  { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 let retainedSeedRoot;
 let retainedSeedHead;
@@ -205,8 +206,10 @@ function retainedFixture(t) {
   const work = join(f.rootDir, 'worker'), remote = join(f.rootDir, 'remote.git');
   cpSync(join(retainedSeedRoot, 'worker'), work, { recursive: true });
   cpSync(join(retainedSeedRoot, 'remote.git'), remote, { recursive: true });
-  const git = gitIn(work);
-  git('remote', 'set-url', 'origin', remote);
+  const transport = localGitHubRemote(f.rootDir, remote);
+  const publicationEnv = { ...gitEnv, GIT_SSH_COMMAND: transport.ssh, GIT_SSH_VARIANT: 'simple' };
+  const git = gitIn(work, publicationEnv);
+  git('remote', 'set-url', 'origin', transport.url);
   git('commit', '-qm', `repair\n\nWorker-Job-Id: ${f.job.jobId}`);
   const head = retainedSeedHead;
   const local = git('rev-parse', 'HEAD');
@@ -232,9 +235,9 @@ Request changes
   writeFollowUpJob(f.jobPath, f.job);
   const execFileImpl = async (cmd, args, opts) => ({ stdout: cmd === 'gh'
     ? `${git('ls-remote', 'origin', 'refs/heads/topic').split('\t')[0]}\n`
-    : execFileSync(cmd, args, { ...opts, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) });
+    : execFileSync(cmd, args, { ...opts, env: publicationEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) });
   return { ...f, work, git, local, head,
-    options: { ...f.options, headSha: head, execFileImpl, publicationEnv: gitEnv } };
+    options: { ...f.options, headSha: head, execFileImpl, publicationEnv } };
 }
 
 test('watcher discovery requeues retained work without git or worker credentials', async t => {
@@ -267,7 +270,7 @@ test(`verified retained work completes without another round: suppliedSnapshot=$
   const result = await recoverEndedRemediationRound({ ...f.options,
     ...(suppliedSnapshot ? { snapshot } : {}), publishImpl: args => {
     pushes++;
-    return publishRemediation({ ...args, pushCommand: 'git', env: gitEnv });
+    return publishRemediation({ ...args, pushCommand: 'git', env: f.options.publicationEnv });
   }, completeImpl: args => completeWorkerPublishedHead({ ...args,
     requestReviewRereviewImpl: () => { reviews++; return { triggered: true, status: 'pending' }; },
     requestRereviewWakeImpl: () => ({ requested: true }),

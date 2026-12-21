@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { localGitHubRemote } from './helpers/local-github-remote.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,6 +11,7 @@ import { publicGitEnvironment, resetPublicRebaseAuthor } from '../src/public-git
 import { retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 
 const execFileAsync = promisify(execFile);
+const fixturePushUrl = 'https://github.com/example/repo.git\n';
 
 function fakeAgentOs(prefix = join(tmpdir(), 'ghadapter-')) {
   const root = mkdtempSync(prefix);
@@ -124,7 +126,7 @@ test('expired spawn token is replaced before recovery push and missing branch co
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HQ_REPO_ROOT: root, GH_TOKEN: 'expired-token', EXPECTED: 'b'.repeat(40) },
     execFileImpl: async (command, args, options) => {
       calls.push({ command, args });
-      if (command === 'git') return { stdout: 'feature/fix\n' };
+      if (command === 'git') return { stdout: args.includes('get-url') ? fixturePushUrl : 'feature/fix\n' };
       return execFileAsync(command, args, options);
     },
   });
@@ -150,6 +152,8 @@ test('moved PR head is rejected by the lease on the recovery push', async () => 
     commitSha: 'a'.repeat(40),
     expectedRemoteSha: 'b'.repeat(40),
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HQ_REPO_ROOT: root },
+    execFileImpl: (command, args, options) => command === 'git' && args.includes('get-url')
+      ? { stdout: fixturePushUrl } : execFileAsync(command, args, options),
   });
   assert.equal(result.reason, 'pr-head-moved');
   assert.equal(result.pushed, false);
@@ -207,6 +211,10 @@ for (const isPublic of [false, true]) test(`recovery publishes a rebased ${isPub
   git(['commit', '-m', 'remediation']);
   const rescuedHead = git(['rev-parse', 'HEAD']);
   assert.throws(() => git(['merge-base', '--is-ancestor', oldHead, rescuedHead]));
+  const transport = localGitHubRemote(root, remote);
+  git(['remote', 'set-url', 'origin', transport.url]);
+  git(['config', 'core.sshCommand', transport.ssh]);
+  git(['config', 'ssh.variant', 'simple']);
   writeFileSync(join(bin, 'git-safe'), '#!/bin/sh\nexec git "$@"\n');
   chmodSync(join(bin, 'git-safe'), 0o755);
 
@@ -248,7 +256,7 @@ test('detached workspace resolves PR head through the gh shim', async () => {
     expectedRemoteSha: 'b'.repeat(40),
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HQ_REPO_ROOT: root, GH_TOKEN: 'expired-token' },
     execFileImpl: async (command, args, options) => {
-      if (command === 'git') return { stdout: 'HEAD\n' };
+      if (command === 'git') return { stdout: args.includes('get-url') ? fixturePushUrl : 'HEAD\n' };
       return execFileAsync(command, args, options);
     },
   });
@@ -271,7 +279,7 @@ test('detached branch lookup retries a transient gh timeout before pushing', asy
     sleepImpl: async (ms) => { delays.push(ms); },
     execFileImpl: async (command, args) => {
       calls.push({ command, args });
-      if (command === 'git') return { stdout: 'HEAD\n' };
+      if (command === 'git') return { stdout: args.includes('get-url') ? fixturePushUrl : 'HEAD\n' };
       if (args[1].includes('pr view')) {
         if (calls.filter((call) => call.args[1]?.includes('pr view')).length === 1) {
           const err = new Error('TLS handshake timeout');
@@ -301,7 +309,7 @@ test('detached branch lookup reports definitive 404 without retry', async () => 
     env: { ...process.env, HQ_REPO_ROOT: root },
     retryDelaysMs: [1],
     execFileImpl: async (command) => {
-      if (command === 'git') return { stdout: 'HEAD\n' };
+      if (command === 'git') return { stdout: args.includes('get-url') ? fixturePushUrl : 'HEAD\n' };
       viewCalls += 1;
       const err = new Error('HTTP 404: Not Found');
       err.stderr = 'HTTP 404: Not Found';
@@ -368,7 +376,7 @@ test('recovery passes the agent-os root through env, so shell metacharacters in 
     expectedRemoteSha: 'b'.repeat(40),
     env: { ...process.env, HQ_REPO_ROOT: root },
     execFileImpl: async (command, args, options) => {
-      if (command === 'git') return { stdout: 'HEAD\n' };
+      if (command === 'git') return { stdout: args.includes('get-url') ? fixturePushUrl : 'HEAD\n' };
       assert.ok(!args[1].includes(root), 'script must reference $AGENT_OS_ROOT, not the interpolated path');
       assert.equal(options.env.AGENT_OS_ROOT, root);
       return execFileAsync(command, args, { ...options, cwd: parent });
@@ -398,6 +406,10 @@ test('recovery lease falls back to the workspace tracking ref, then the reviewed
   git(['add', '.']);
   git(['commit', '-m', 'remediation']);
   const rescuedHead = git(['rev-parse', 'HEAD']);
+  const transport = localGitHubRemote(root, remote);
+  git(['remote', 'set-url', 'origin', transport.url]);
+  git(['config', 'core.sshCommand', transport.ssh]);
+  git(['config', 'ssh.variant', 'simple']);
   writeFileSync(join(bin, 'git-safe'), '#!/bin/sh\nexec git "$@"\n');
   chmodSync(join(bin, 'git-safe'), 0o755);
 

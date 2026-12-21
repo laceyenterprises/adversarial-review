@@ -1,3 +1,4 @@
+import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityRefused } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { runWorkspaceGitWithTransientRetry } from './remediation-git-pr-io.mjs';
@@ -435,6 +436,13 @@ async function pushOssReadinessRemediationCommit({
     await assertPublicPushIdentity({ repo, head: commitSha, previousHead, base: previousHead, git });
     refspec = `${commitSha}:${pushTarget.ref}`;
     lease = [`--force-with-lease=${pushTarget.ref}:${previousHead}`, '--'];
+  }
+  if (factoryCustodyEnabled()) {
+    await requireFactoryCustody(repo, 'remediation-oss-readiness-pr');
+    const urls = (destination === pushTarget.remote ?
+      (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', destination], options)).stdout.trim()
+      : destination).split('\n');
+    for (const url of urls) await requireFactoryCustody(url, 'remediation-oss-readiness-push');
   }
   await networkGit(['push', ...lease, destination, refspec]);
   return {

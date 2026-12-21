@@ -10,6 +10,7 @@ import { legacyLaneWriteMain } from '../bin/legacy-lane-write.mjs';
 import { runLegacyLaneWrite } from '../src/finalization/legacy-lane-write.mjs';
 import { openFinalizationQueueStore } from '../src/finalization/queue-store.mjs';
 import { runCommandKeepingOutput } from '../src/run-command-keeping-output.mjs';
+import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 
 const helper = fileURLToPath(new URL('../bin/metered-gh.mjs', import.meta.url));
 
@@ -163,7 +164,7 @@ for (const code of [0, 7]) {
     assert.equal(result.error, undefined);
     assert.equal(result.status, code);
     assert.equal(result.stdout, 'fixture output');
-    assert.equal(result.stderr, 'fixture diagnostic');
+    assert.equal(withoutConfigSchemaDiagnostics(result.stderr), 'fixture diagnostic');
   });
 }
 
@@ -236,7 +237,7 @@ setTimeout(() => process.exit(99), 4000);
     assert.equal(result.error, undefined);
     assert.equal(result.status, code);
     assert.equal(result.signal, null);
-    assert.equal(result.stderr, 'fixture diagnostic');
+    assert.equal(withoutConfigSchemaDiagnostics(result.stderr), 'fixture diagnostic');
     const pid = Number(result.stdout.trim());
     assert.ok(Number.isInteger(pid) && pid > 0);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });

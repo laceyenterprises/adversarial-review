@@ -851,6 +851,14 @@ test('WFDRIFT-01: ambiguous push failure requires a fresh exact target read', as
 
 test('WFDRIFT-01: ordinary auth recovery preserves the physical entitlement', async (t) => {
   const { args, calls } = fixture(t);
+  const configPath = args.env.AGENT_OS_CONFIG_PATH;
+  writeFileSync(configPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [laceyenterprises/other]\n');
+  const priorConfig = process.env.AGENT_OS_CONFIG_PATH;
+  process.env.AGENT_OS_CONFIG_PATH = configPath;
+  t.after(() => {
+    if (priorConfig === undefined) delete process.env.AGENT_OS_CONFIG_PATH;
+    else process.env.AGENT_OS_CONFIG_PATH = priorConfig;
+  });
   args.requiresWorkflowPush = false;
   args.env.WORKFLOW_PUSH_SCOPED = '1';
   args.execFileImpl = async (command, argv, options) => {

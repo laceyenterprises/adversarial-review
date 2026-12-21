@@ -338,8 +338,11 @@ syncBuiltinESMExports();
 test('public rebase will only receipt porcelain success from an allowed configured destination', t => {
   for (const [helper, confirmed] of [['otherhelper', false], ['workerpush', true]]) {
     const { f, base, extra } = publicRebaseFixture(t);
-    if (!confirmed) writeFileSync(extra.AGENT_OS_CONFIG_PATH,
-      `${readFileSync(extra.AGENT_OS_CONFIG_PATH, 'utf8')}\nfactory_custody:\n  excluded_repositories: [fixture/other]\n`);
+    if (!confirmed) {
+      const config = JSON.parse(readFileSync(extra.AGENT_OS_CONFIG_PATH, 'utf8'));
+      config.factory_custody = { excluded_repositories: ['fixture/other'] };
+      writeFileSync(extra.AGENT_OS_CONFIG_PATH, JSON.stringify(config));
+    }
     const preload = join(f.dir, 'transport.mjs');
     const controller = join(f.dir, 'controller.json');
     const launchRequestId = 'lrq_fixture-rebase', runId = 'wrun_fixture-rebase';

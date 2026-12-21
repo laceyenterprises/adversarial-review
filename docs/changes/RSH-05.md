@@ -53,3 +53,7 @@ on each side of the transport checkpoint. DIRTY holds requeue without charging
 an attempt. Reviewer fixtures check retention for exact-head redelivery and
 prevent deletion of pending reviews while held. The watcher ledger fixture
 requires overlapping reads and one completed lookup per reviewer.
+
+Publication tests explicitly configure custody when exercising push destination
+checks. The metered CLI tests check child stderr independently of the schema
+selection diagnostic emitted by the wrapper.

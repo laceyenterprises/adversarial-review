@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
+import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import {
   evaluateTtmFromDb,
   runTtmTrackerTick,
@@ -12,6 +13,8 @@ import {
 
 const REPO = 'laceyenterprises/agent-os';
 const NOW = '2026-08-09T18:00:00.000Z';
+const REVIEWED_HEAD = 'a'.repeat(40);
+const NEW_HEAD = 'b'.repeat(40);
 const CLEAN_REVIEW_BODY = `## Adversarial Review
 
 ## Summary
@@ -96,8 +99,8 @@ function insertReviewRow(db, overrides = {}) {
   db.prepare(
     `INSERT INTO reviewed_prs
        (repo, pr_number, reviewed_at, reviewer, pr_state, merged_at, closed_at,
-        review_status, posted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        review_status, posted_at, revision_ref)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     overrides.repo || REPO,
     overrides.prNumber,
@@ -107,7 +110,8 @@ function insertReviewRow(db, overrides = {}) {
     overrides.mergedAt ?? null,
     overrides.closedAt ?? null,
     overrides.reviewStatus || 'posted',
-    overrides.postedAt ?? null
+    overrides.postedAt ?? null,
+    overrides.headSha ?? REVIEWED_HEAD,
   );
 }
 
@@ -115,8 +119,8 @@ function insertPass(db, overrides = {}) {
   db.prepare(
     `INSERT INTO reviewer_passes
        (repo, pr_number, attempt_number, reviewer_class, reviewer_model,
-        pass_kind, started_at, ended_at, status, verdict, body_md, metadata_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        pass_kind, started_at, ended_at, status, verdict, body_md, metadata_json, head_sha)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     overrides.repo || REPO,
     overrides.prNumber,
@@ -129,7 +133,8 @@ function insertPass(db, overrides = {}) {
     overrides.status || 'completed',
     overrides.verdict ?? 'comment-only',
     overrides.bodyMd !== undefined ? overrides.bodyMd : CLEAN_REVIEW_BODY,
-    JSON.stringify(overrides.metadata || {})
+    JSON.stringify(overrides.metadata || {}),
+    overrides.headSha ?? REVIEWED_HEAD,
   );
 }
 
@@ -159,6 +164,98 @@ test('TTM timeline aggregation does not bulk-select historical review bodies', (
     assert.ok(result.flags.some((flag) => flag.prNumber === 33 && flag.flagKind === 'terminal_but_unmerged'));
   } finally {
     rawDb.close();
+  }
+});
+
+test('terminal stall and its rollup use the completed verdict and eligibility time of the current head', () => {
+  const db = openDb(tempRoot());
+  const evaluate = (at = NOW) => evaluateTtmFromDb(db, {
+    now: at,
+    config: { baseBudgetMinutes: 120, perRoundBudgetMinutes: 10 },
+  });
+  try {
+    insertReviewRow(db, { prNumber: 34, reviewedAt: '2026-08-09T17:00:00Z' });
+    insertPass(db, { prNumber: 34, startedAt: '2026-08-09T17:01:00Z', endedAt: '2026-08-09T17:05:00Z' });
+    const reviewed = evaluate();
+    assert.equal(reviewed.flags[0].flagKind, 'terminal_but_unmerged');
+    assert.equal(reviewed.flags[0].terminalUnmergedMinutes, 55);
+
+    db.prepare(`UPDATE reviewed_prs SET revision_ref = ?, reviewer_head_sha = ?,
+      review_status = 'pending', rereview_requested_at = '2026-08-09T17:20:00Z'`).run(NEW_HEAD, NEW_HEAD);
+    const pending = evaluate();
+    assert.deepEqual(pending.flags.map(flag => flag.flagKind), ['rereview_unanswered']);
+    assert.equal(pending.rollup.terminalCleanRereviewBlockedOpenCount, 0);
+
+    insertPass(db, { prNumber: 34, attemptNumber: 2, headSha: NEW_HEAD,
+      startedAt: '2026-08-09T17:40:00Z', endedAt: null, status: 'running' });
+    db.prepare(`UPDATE reviewed_prs SET review_status = 'reviewing',
+      reviewer_lease_expires_at = '2026-08-09T18:10:00Z'`).run();
+    const running = evaluate();
+    assert.deepEqual(running.flags, []);
+    assert.equal(running.timelines[0].terminalClean, false);
+    assert.equal(running.rollup.terminalButUnmergedOpenCount, 0);
+
+    db.prepare(`UPDATE reviewer_passes SET status = 'completed', ended_at = '2026-08-09T17:42:00Z'
+      WHERE head_sha = ?`).run(NEW_HEAD);
+    db.prepare(`UPDATE reviewer_passes SET verdict = 'request-changes', ended_at = '2026-08-09T17:45:00Z'
+      WHERE head_sha = ?`).run(REVIEWED_HEAD);
+    db.prepare(`UPDATE reviewed_prs SET review_status = 'posted', posted_at = '2026-08-09T17:55:00Z'`).run();
+    assert.deepEqual(evaluate().flags, []);
+    assert.equal(evaluate('2026-08-09T18:06:00Z').flags[0].terminalUnmergedMinutes, 11);
+    db.prepare(`UPDATE reviewed_prs SET head_wait_started_at = '2026-08-09T17:57:00Z'`).run();
+    assert.deepEqual(evaluate('2026-08-09T18:06:00Z').flags, []);
+  } finally {
+    db.close();
+  }
+});
+
+test('a moved head with no review or owner still raises the ownerless flag', () => {
+  const db = openDb(tempRoot());
+  try {
+    insertReviewRow(db, { prNumber: 35, reviewedAt: '2026-08-09T17:00:00Z', headSha: NEW_HEAD });
+    insertPass(db, { prNumber: 35, startedAt: '2026-08-09T17:01:00Z', endedAt: '2026-08-09T17:05:00Z' });
+    const config = { baseBudgetMinutes: 120, perRoundBudgetMinutes: 10 };
+    assert.deepEqual(runTtmTrackerTick(db, { now: NOW, config }).flags, []);
+    const result = runTtmTrackerTick(db, { now: '2026-08-09T18:08:00Z', config });
+    assert.deepEqual(result.flags.map(flag => [flag.flagKind, flag.details.headSha]), [['ownerless', NEW_HEAD]]);
+  } finally {
+    db.close();
+  }
+});
+
+test('a closer audit starts the terminal clock at certification of its own head', () => {
+  const hqRoot = tempRoot();
+  const db = openDb(tempRoot());
+  const evaluate = (now) => evaluateTtmFromDb(db, {
+    now, hqRoot, config: { baseBudgetMinutes: 120, perRoundBudgetMinutes: 10 },
+  });
+  const certify = (headSha, validatedHead, now) => appendAmaAuditAttempt({
+    hqRoot, repo: REPO, prNumber: 36, headSha, now,
+    attempt: {
+      outcome: 'deferred',
+      preMergeEligible: false,
+      headMatchEvidence: 'ham_terminal_remediation_validated',
+      validatedHead,
+      eligibilityTrace: { trace: { hamTerminalRemediation: { ok: true } } },
+    },
+  });
+  try {
+    insertReviewRow(db, { prNumber: 36, reviewedAt: '2026-08-09T17:00:00Z', headSha: NEW_HEAD });
+    insertPass(db, { prNumber: 36, startedAt: '2026-08-09T17:01:00Z', endedAt: '2026-08-09T17:05:00Z',
+      verdict: 'request-changes' });
+    certify(REVIEWED_HEAD, REVIEWED_HEAD, '2026-08-09T17:10:00Z');
+    certify(NEW_HEAD, REVIEWED_HEAD, '2026-08-09T17:15:00Z');
+    assert.equal(evaluate(NOW).timelines[0].terminalClean, false);
+
+    certify(NEW_HEAD, NEW_HEAD, '2026-08-09T17:55:00Z');
+    assert.deepEqual(evaluate(NOW).flags, []);
+    certify(NEW_HEAD, NEW_HEAD, '2026-08-09T18:04:00Z');
+    const result = evaluate('2026-08-09T18:06:00Z');
+    assert.equal(result.rollup.terminalButUnmergedOpenCount, 1);
+    assert.deepEqual(result.flags.map(flag => [flag.flagKind, flag.details.headSha, flag.terminalUnmergedMinutes]),
+      [['terminal_but_unmerged', NEW_HEAD, 11]]);
+  } finally {
+    db.close();
   }
 });
 

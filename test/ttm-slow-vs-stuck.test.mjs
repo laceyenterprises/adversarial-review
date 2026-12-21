@@ -53,8 +53,8 @@ function insertPr(db, {
   db.prepare(
     `INSERT INTO reviewed_prs
        (repo, pr_number, reviewed_at, reviewer, pr_state, merged_at, closed_at,
-        review_status, posted_at, rereview_requested_at, reviewer_lease_expires_at)
-     VALUES (?, ?, ?, 'codex', ?, ?, ?, ?, ?, ?, ?)`
+        review_status, posted_at, rereview_requested_at, reviewer_lease_expires_at, revision_ref, reviewer_head_sha)
+     VALUES (?, ?, ?, 'codex', ?, ?, ?, ?, ?, ?, ?, 'head-a', 'head-a')`
   ).run(
     REPO, prNumber, reviewedAt, prState, mergedAt, closedAt,
     reviewStatus, postedAt, rereviewRequestedAt, reviewerLeaseExpiresAt
@@ -78,8 +78,8 @@ function insertPass(db, {
   db.prepare(
     `INSERT INTO reviewer_passes
        (repo, pr_number, attempt_number, reviewer_class, reviewer_model,
-        pass_kind, started_at, ended_at, status, verdict, body_md, metadata_json)
-     VALUES (?, ?, ?, 'codex', 'gpt-5', ?, ?, ?, ?, ?, ?, '{}')`
+        pass_kind, started_at, ended_at, status, verdict, body_md, metadata_json, head_sha)
+     VALUES (?, ?, ?, 'codex', 'gpt-5', ?, ?, ?, ?, ?, ?, '{}', 'head-a')`
   ).run(
     REPO, prNumber, attemptNumber,
     attemptNumber > 1 ? 'rereview' : 'first-pass',

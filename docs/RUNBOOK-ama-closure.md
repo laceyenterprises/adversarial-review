@@ -191,9 +191,13 @@ remediation only with `strictNonBlockingRemediation: true`. The security domain
 sets it explicitly.
 
 The closer fixes or disproves findings marked `demoted from blocking` in the
-final review's Head grounding field. A disproof needs evidence at the current
-head. These findings are ineligible for findings-batch deferral even under
-non-strict policy. An inconsistent verdict still fails merge eligibility.
+final review's Head grounding field. The edit-plan helper allows cited repairs
+under non-strict policy and rejects deferral for those cards. The closer
+records each disproof with the finding title, current head and evidence in the
+audit, outside the remediated and deferred counts. If nothing needs committing
+and the verdict is inconsistent, the closer stops with
+`blocking-findings-unknown` and requests operator follow-up for a fresh
+exact-head review in the no-merge closing status.
 
 New work uses ordinary remediation and bounded closer recovery. Existing final
 fix-all jobs retain their recorded custody through settlement.

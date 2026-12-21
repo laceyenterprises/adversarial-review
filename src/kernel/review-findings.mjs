@@ -84,7 +84,7 @@ function extractReviewSection(body, headingPattern) {
 // Fresh grounding retains incomplete cards to demote them instead of dropping
 // them. Historical consumers keep their existing incidental-heading boundary.
 function parseReviewFindingsSection(reviewBody, headingPattern, {
-  includeIncompleteCards = false, countCompactLivePackFindings = true,
+  includeIncompleteCards = false, countCompactLivePackFindings = true, parseDemotions = false,
 } = {}) {
   if (typeof reviewBody !== 'string' || !reviewBody.trim()) return null;
   const rawSection = extractReviewSection(reviewBody, headingPattern);
@@ -100,6 +100,9 @@ function parseReviewFindingsSection(reviewBody, headingPattern, {
   const originalLines = section.split(/\n/);
   const lines = maskReviewFences(section).split('\n');
   if (isNoneFindingsSentinelOnly(lines)) return [];
+  const isDemotionMarker = (line) => parseDemotions
+    && /^[ \t]*-[ \t]+\*\*Head grounding:\*\* .+ \(head [a-f0-9]{12}\); demoted from blocking\.[ \t]*$/i.test(line);
+  const demotedTitle = / — (?:insufficient blocking evidence|unverified at head \(quoted code absent\))(?:\*\*)?[ \t]*$/i;
 
   const matchBoldLabel = (raw) => {
     // Allows an optional `-[ \t]+` bullet prefix so nested-bullet card
@@ -142,7 +145,8 @@ function parseReviewFindingsSection(reviewBody, headingPattern, {
         parts.push('');
         continue;
       }
-      if (indentWidth(raw) <= labelIndent || matchBoldLabel(lines[index]) || isFindingBoundary(lines[index])) break;
+      if (indentWidth(raw) <= labelIndent || matchBoldLabel(lines[index])
+        || isFindingBoundary(lines[index]) || isDemotionMarker(lines[index])) break;
       parts.push(raw.trim());
       end = index;
     }
@@ -172,7 +176,8 @@ function parseReviewFindingsSection(reviewBody, headingPattern, {
     const seen = new Set();
     for (let index = startIndex + 1; index < lines.length; index += 1) {
       const raw = lines[index];
-      if (isFindingBoundary(raw)) break;
+      if (isDemotionMarker(raw) && demotedTitle.test(lines[startIndex])) return true;
+      if (isFindingBoundary(raw) || (parseDemotions && /^[ \t]*-[ \t]+Title[ \t]*:/i.test(raw))) break;
       const parsed = parseBoldLabel(index);
       if (parsed) seen.add(parsed.field);
     }
@@ -183,6 +188,10 @@ function parseReviewFindingsSection(reviewBody, headingPattern, {
   let current = null;
   for (let index = 0; index < lines.length; index += 1) {
     const raw = lines[index];
+    if (isDemotionMarker(raw)) {
+      if (current) current.demotedFromBlocking = true;
+      continue;
+    }
     // Card shape: `### <Title>` heading starts a new finding only when
     // the following block is a real card body. This keeps an incidental
     // H3 like `### Reproduction` inside one card from inflating the
@@ -284,8 +293,7 @@ function parseBlockingFindingsSection(reviewBody, options) {
 }
 
 function parseNonBlockingFindingsSection(reviewBody) {
-  return parseReviewFindingsSection(reviewBody, /^##[ \t]+Non[- \t]+blocking[ \t]+Issues?[ \t]*$/i);
-
+  return parseReviewFindingsSection(reviewBody, /^##[ \t]+Non[- \t]+blocking[ \t]+Issues?[ \t]*$/i, { parseDemotions: true });
 }
 
 // REVIEWVALID-01: require corroborating whole-value placeholders. A title
@@ -331,15 +339,18 @@ function parseReviewFindings(body) {
 // decidable without asking another model to interpret the review.
 function hasFailingBehaviour(problem) {
   const text = String(problem || '');
+  if (/<(?:concrete trigger|observed or directly demonstrated failure)>/i.test(text)) return false;
   // Consume list markers with the labels so an empty value stays empty.
-  const [, firstLabel, input, secondLabel, outcome] = text.split(
-    /(?:^[ \t]*(?:[-+*]|\d+[.)])[ \t]+)?\b(Input or state|Wrong outcome):/im, 5
+  const fields = text.split(
+    /(?:^[ \t]*(?:[-+*]|\d+[.)])[ \t]+)?\b(Input or state|Wrong outcome):/im
   );
-  const hasValue = value => /[^\s\p{P}]/u.test(value ?? '');
-  return firstLabel?.toLowerCase() === 'input or state'
-    && secondLabel?.toLowerCase() === 'wrong outcome'
-    && hasValue(input) && hasValue(outcome)
-    && !/<(?:concrete trigger|observed or directly demonstrated failure)>/i.test(text);
+  let hasInput = false;
+  for (let index = 1; index < fields.length; index += 2) {
+    if (!/[\p{L}\p{N}]/u.test(fields[index + 1])) continue;
+    if (fields[index].toLowerCase() === 'input or state') hasInput = true;
+    else if (hasInput) return true;
+  }
+  return false;
 }
 
 function findingEvidenceLocation(finding) {

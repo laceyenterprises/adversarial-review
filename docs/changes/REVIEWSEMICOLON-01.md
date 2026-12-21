@@ -32,56 +32,29 @@ November 8.
 ### Findings on the affected merge heads
 
 Posted reviews confirmed 34 of the 40 cards. The configured GitHub reader
-could not resolve the three Rundix PRs to retrieve the other card titles.
+could not resolve the three Rundix PRs, which account for the other six cards.
 
-- Required repairs need a finding, Canonical repairs enter the backlog,
-  Undeclared documentation stop transition.
-  [adversarial-review #2357](https://github.com/laceyenterprises/adversarial-review/pull/2357)
-- Stale head retires repair custody, Refunded refusals rerun dispatch,
-  Stale recovery deadline declarations.
-  [adversarial-review #2358](https://github.com/laceyenterprises/adversarial-review/pull/2358)
-- Alias rejected by child allowlist, Explicit review intent loses ownership,
-  Reviewer pass catalog drift, Reviewer retry lifecycle drift.
-  [adversarial-review #2359](https://github.com/laceyenterprises/adversarial-review/pull/2359)
-- Live credential-issuer pending tickets rewritten, Live harness-execution
-  pending tickets rewritten, RHX-04 mandatory sandbox probe lacks dependency,
-  RHX-10 consumes route without RHX-04/RHX-05 dependency, Remediation edited
-  live GitHub-connector plan and SPEC, GitHub-connector SPEC.meta acceptance
-  criterion left stale, Pending RHX-11/RHX-12 scope rewritten in live pack,
-  Pending RLH-03/RLH-11 scope rewritten in live pack.
-  [agent-os #12768](https://github.com/laceyenterprises/agent-os/pull/12768)
-- Unprotected GitHub revocation error stalls model lease reaping, Partial
-  failure after vend leaks leases and GitHub tokens, Startup bearer-load
-  failure permanently disables Rundix auth silently, Zero clock-skew
-  tolerance rejects valid GitHub installation tokens.
-  [agent-os #12775](https://github.com/laceyenterprises/agent-os/pull/12775)
-- Eight-observation cap never reached.
-  [agent-os #12776](https://github.com/laceyenterprises/agent-os/pull/12776)
-- Sentinel state inventory not regenerated.
-  [agent-os #12783](https://github.com/laceyenterprises/agent-os/pull/12783)
-- Event-filtered steps listed at points they never run, `hq ci value` added
-  without worker-pool SPEC update.
-  [agent-os #12794](https://github.com/laceyenterprises/agent-os/pull/12794)
-- Fan-in removal breaks PR pointer disposition.
-  [agent-os #12795](https://github.com/laceyenterprises/agent-os/pull/12795)
-- Dry-run passkey proofs replayable as live writes.
-  [agent-os #12798](https://github.com/laceyenterprises/agent-os/pull/12798)
-- Plan rewrites scope and dependencies of pending tickets, Acceptance criteria
-  changed for pending tickets, Prompts add deliverables to pending tickets.
-  [agent-os #12799](https://github.com/laceyenterprises/agent-os/pull/12799)
-- Unverified builder keychain item breaks retries.
-  [agent-os #12801](https://github.com/laceyenterprises/agent-os/pull/12801)
-- Multi-runtime deploy success from one activation, Partial window days
-  published as per-day throughput.
-  [agent-os #12829](https://github.com/laceyenterprises/agent-os/pull/12829)
-- Rundix PRs identified by the probe.
-  [#563](https://github.com/laceyenterprises/rundix/pull/563),
-  [#576](https://github.com/laceyenterprises/rundix/pull/576),
-  [#598](https://github.com/laceyenterprises/rundix/pull/598)
+- 3 in [adversarial-review #2357](https://github.com/laceyenterprises/adversarial-review/pull/2357)
+- 3 in [adversarial-review #2358](https://github.com/laceyenterprises/adversarial-review/pull/2358)
+- 4 in [adversarial-review #2359](https://github.com/laceyenterprises/adversarial-review/pull/2359)
+- 8 in [agent-os #12768](https://github.com/laceyenterprises/agent-os/pull/12768)
+- 4 in [agent-os #12775](https://github.com/laceyenterprises/agent-os/pull/12775)
+- 1 in [agent-os #12776](https://github.com/laceyenterprises/agent-os/pull/12776)
+- 1 in [agent-os #12783](https://github.com/laceyenterprises/agent-os/pull/12783)
+- 2 in [agent-os #12794](https://github.com/laceyenterprises/agent-os/pull/12794)
+- 1 in [agent-os #12795](https://github.com/laceyenterprises/agent-os/pull/12795)
+- 1 in [agent-os #12798](https://github.com/laceyenterprises/agent-os/pull/12798)
+- 3 in [agent-os #12799](https://github.com/laceyenterprises/agent-os/pull/12799)
+- 1 in [agent-os #12801](https://github.com/laceyenterprises/agent-os/pull/12801)
+- 2 in [agent-os #12829](https://github.com/laceyenterprises/agent-os/pull/12829)
+- Six across [Rundix #563](https://github.com/laceyenterprises/rundix/pull/563),
+  [#576](https://github.com/laceyenterprises/rundix/pull/576) and
+  [#598](https://github.com/laceyenterprises/rundix/pull/598) combined.
 
 ## Interface changes
 
-Both labels still require substantive values in order. The shared evidence
+A trigger label must precede an outcome label, and each value must contain
+a letter or digit. Earlier label mentions do not invalidate a later pair. The shared evidence
 prompt uses a period and permits punctuation and line breaks between the
 labels. Blocking citations still have to resolve at the reviewed head.
 
@@ -94,7 +67,10 @@ its verdict. Both consumers use the same labels and benefit from accepting
 both values across separator styles.
 
 The hammer prompt requires the closer to repair or disprove every finding
-marked `demoted from blocking`, including when non-strict advisory policy applies.
+marked `demoted from blocking`. The edit-plan helper permits cited repairs and
+rejects deferral under non-strict policy. Disproofs are recorded with exact-head
+evidence. An inconsistent verdict with no repair to publish stops for operator
+follow-up on a fresh exact-head review.
 
 ## Verification
 
@@ -114,8 +90,7 @@ marked `demoted from blocking`, including when non-strict advisory policy applie
   updating its deferral assertion.
 - The posted reviews of the three candidate PRs contained no semicolon-form
   Problem with a `missing-behaviour` grounding tag. The demoted semicolon-form
-  card on #12790, “Single `main` ruleset bypass disables required checks for
-  fleet merges,” was tagged `unverified at head (quoted code absent)`. Its
+  card on #12790 was tagged `unverified at head (quoted code absent)`. Its
   separate location-grounding check could not find the quotation at
   `84284501c33b`. A different card in that review was tagged `missing-behaviour`.
   The semicolon-form card in #12793's later review stayed blocking. The posted

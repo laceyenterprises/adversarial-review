@@ -106,6 +106,7 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
     || !Number.isSafeInteger(plan.findingNumber) || plan.findingNumber < 1
     || !parsed.findings[plan.kind]?.[plan.findingNumber - 1]) return reject('finding-citation-invalid',
     'kind and findingNumber must resolve to a parsed finding listed below.');
+  const { demotedFromBlocking } = parsed.findings[plan.kind][plan.findingNumber - 1];
   if (!['author-lines', 'additive', 'in-place', 'defer'].includes(plan.editKind)) {
     return reject('edit-kind-invalid', 'editKind must be author-lines, additive, in-place or defer.');
   }
@@ -115,12 +116,15 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
     return reject('code-repair-invalid', 'codeRepair must be a string: required-ci, conflict or canonical-docs.');
   }
   if (plan.kind === 'non-blocking' && plan.editKind === 'in-place') {
-    const allowed = strictNonBlockingRemediation ? 'additive|author-lines' : 'additive|author-lines|defer';
+    const allowed = strictNonBlockingRemediation || demotedFromBlocking
+      ? 'additive|author-lines' : 'additive|author-lines|defer';
     return reject('edit-kind-invalid', `allowed editKinds for kind=non-blocking are ${allowed}.`, 'correctable: ');
   }
   if (plan.editKind === 'defer') {
     const reason = typeof plan.reason === 'string' ? plan.reason.trim() : '';
     if (plan.kind !== 'non-blocking') return reject('edit-kind-invalid', 'editKind defer is only for kind=non-blocking.');
+    if (demotedFromBlocking) return reject('edit-kind-invalid',
+      'A finding demoted from blocking must be repaired or disproved at the current head.');
     if (strictNonBlockingRemediation) return reject('edit-kind-invalid',
       'strict non-blocking remediation cannot defer a finding; fix it in this commit.');
     if (!reason || reason.length > 300 || /[\r\n]/.test(reason)) return reject('edit-kind-invalid',
@@ -135,7 +139,7 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
       'codeRepair canonical-docs needs a path on a canonical documentation surface (docs/, README, walkthrough, '
       + 'changes/ fragment, state-machines.json, post-merge-verify.json); other paths are not doc-currency repairs.');
   }
-  if (plan.kind === 'non-blocking' && !strictNonBlockingRemediation
+  if (plan.kind === 'non-blocking' && !strictNonBlockingRemediation && !demotedFromBlocking
     && !['required-ci', 'conflict', 'canonical-docs'].includes(plan.codeRepair)) {
     // The closer cites one final authoritative review for all findings in the run.
     const { blocking } = parseReviewFindings(review.body);

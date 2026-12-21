@@ -321,15 +321,23 @@ an advisory when resolving the conflict itself fixes it. Apply this policy to
 remaining advisories after the replay is published and independently reviewed.
 Diagnose required check failures and conflicts before planning advisory edits.
 Fix or disprove every finding marked `demoted from blocking` in the final
-review's Head grounding field, even under non-strict policy. Use evidence at
-the current head to disprove it. Never defer one to the findings batch.
+review's Head grounding field, even under non-strict policy. Never defer one to
+the findings batch. Record a disproof in the audit details as a single line:
+`- <exact title> (non-blocking) — Disproved at <head SHA>: <file:line or test and observed result>`.
+Use `addressed: false` in `terminal-remediation.json` if proceeding to the
+controller, and exclude disproofs from both remediated and deferred counts.
 When no such change is needed, cite each remaining advisory from the final
 review with `editKind: "defer"` and a one-line reason for the findings batch.
 Under non-strict policy, remaining advisories that cannot be repaired safely
 may also be deferred this way.
 Audit deferred findings as deferred and exclude them from remediated counts.
 Use `addressed: false` for deferred findings in `terminal-remediation.json`.
-With nothing to commit, run the close controller at the reviewed head.
+With nothing to commit and an inconsistent verdict (blocking verdict prose
+with an empty blocking section), stop with `blocking-findings-unknown` using
+the terminal stop procedure. Include any disproof lines in the no-merge
+closing status and ask the operator for a fresh exact-head review. With
+nothing to commit and a consistent verdict, run the close controller at the
+reviewed head.
 The live predicate independently resolves policy.
 
 Before remediation, run bounded `node <<ROOT_DIR>>/bin/guard-forbidden-paths.mjs <<REPO>> <<PR_NUMBER>> <complete-final-review-file> <<STRICT_NON_BLOCKING_REMEDIATION>>` with each planned remediation path to `projects/<slug>/SPEC.md` or `projects/<slug>/SPEC.meta.json` as a separate trailing argument. Follow `instructions` and add `auditDetails` to the HAM audit. Rerun with any newly planned spec paths before editing them. Require `live: false` for the pack before making the spec edit.

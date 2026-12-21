@@ -5955,7 +5955,22 @@ parallel files cap the actual worker count. Its internal deadline stays at
 900 seconds when those files fit within the configured worker limit; otherwise
 it is `900 * 8 / min(8, limit)` seconds. The hammer’s outer load-aware
 validation budget and idle limit remain independently authoritative. The
-`hammer-validate: targeted Node validation` log line records the selected file
+shipped closer controllers share the Agent OS builder-validation slot pool
+using `validation.max_concurrent_runs`. Slot admission precedes the validation
+deadline, the child-output idle timer, and any merge lease acquisition for
+that validation. The head run and any serial base replay retain one slot
+through suite cleanup. The outer controller deadline and cancellation still
+apply during admission. The legacy merge-agent can hold an admitted slot
+before validation through the PR lookup, up to 300 seconds of merge-lease
+waiting, and the base fetch and rebase. The outer controller deadline bounds
+that pre-validation hold. When a local validation receipt is written, it records
+`validationSlot.admission` and `validationSlot.waitSeconds`. At the pool wait
+ceiling, or when the runtime is unavailable or admission raises an error, the
+closer continues without a slot. Ordinary non-canonical commands only record
+admission in an existing caller-supplied receipt. CI-mirror validation keeps
+its own evidence receipt.
+
+The `hammer-validate: targeted Node validation` log line records the selected file
 count, configured worker limit, wall time, outer budget, and validator exit
 status. Use it with the `run-bounded` timeout reason to compare duration and
 timeout frequency across worker limits after deployment. Focus on selections

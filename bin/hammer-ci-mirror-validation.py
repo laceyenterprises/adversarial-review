@@ -78,6 +78,26 @@ def compatible_shell_runner(runner):
 
 def run_attached(command, *, cwd, env, timeout, capture):
     deadline = None if timeout is None else time.monotonic() + timeout
+    pass_fds = ()
+    effective_env = os.environ if env is None else env
+    if effective_env.get("HAM_VALIDATION_SLOT_FD") == "9":
+        try:
+            lock = os.fstat(9)
+            if f"{lock.st_dev}:{lock.st_ino}" != effective_env.get(
+                "HAM_VALIDATION_SLOT_ID"
+            ):
+                raise OSError("descriptor does not match the admitted lock")
+        except OSError as exc:
+            print(
+                f"hammer CI mirror: validation slot descriptor 9 unavailable: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            env = dict(effective_env)
+            env.pop("HAM_VALIDATION_SLOT_FD", None)
+            env.pop("HAM_VALIDATION_SLOT_ID", None)
+        else:
+            pass_fds = (9,)
     proc = subprocess.Popen(
         command,
         cwd=cwd,
@@ -85,6 +105,7 @@ def run_attached(command, *, cwd, env, timeout, capture):
         shell=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        pass_fds=pass_fds,
     )
 
     def remaining():
@@ -286,8 +307,10 @@ def main():
                 previous_count = len(tests)
                 for line in lines:
                     match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
-                    if match and line.lstrip().startswith(b"not ok ") and re.search(
-                        rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE
+                    if (
+                        match
+                        and line.lstrip().startswith(b"not ok ")
+                        and re.search(rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE)
                     ):
                         continue
                     if match and len(tests) < 20:
@@ -454,7 +477,9 @@ def main():
             and not row.get("diagnostics")
             and output
         ):
-            log, _, capture, _ = open_diagnostic(row, capture_failures=result.status == "fail")
+            log, _, capture, _ = open_diagnostic(
+                row, capture_failures=result.status == "fail"
+            )
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))

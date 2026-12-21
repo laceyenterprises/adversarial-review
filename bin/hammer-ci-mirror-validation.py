@@ -78,6 +78,17 @@ def compatible_shell_runner(runner):
 
 def run_attached(command, *, cwd, env, timeout, capture):
     deadline = None if timeout is None else time.monotonic() + timeout
+    pass_fds = ()
+    if os.environ.get("HAM_VALIDATION_SLOT_FD") == "9":
+        try:
+            os.fstat(9)
+        except OSError as exc:
+            print(f"hammer CI mirror: validation slot descriptor 9 unavailable: {exc}",
+                  file=sys.stderr, flush=True)
+            env = dict(os.environ if env is None else env)
+            env.pop("HAM_VALIDATION_SLOT_FD", None)
+        else:
+            pass_fds = (9,)
     proc = subprocess.Popen(
         command,
         cwd=cwd,
@@ -85,7 +96,7 @@ def run_attached(command, *, cwd, env, timeout, capture):
         shell=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        pass_fds=(9,) if os.environ.get("HAM_VALIDATION_SLOT_FD") == "9" else (),
+        pass_fds=pass_fds,
     )
 
     def remaining():

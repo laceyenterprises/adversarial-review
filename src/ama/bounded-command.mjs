@@ -97,7 +97,7 @@ export async function runBounded(command, args, {
     let cleanupFailed = false;
     let controllerStopRequested = false;
     const stdio = ['inherit', 'pipe', 'pipe'];
-    if (validationSlotFd === 9) stdio[9] = validationSlotFd;
+    if (validationSlotFd === 9) stdio.push(...Array(6).fill('ignore'), validationSlotFd);
     const child = spawnImpl(command, args, { cwd, env, detached: !controlled, stdio });
     stderr.write(`run-bounded: started absolute=${timeoutMs}ms idle=${idleMs}ms\n`);
     function signalGroup(signal) {

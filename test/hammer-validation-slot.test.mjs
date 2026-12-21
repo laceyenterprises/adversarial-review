@@ -8,6 +8,7 @@ import test from 'node:test';
 
 const shim = new URL('../bin/hammer-validation-slot.py', import.meta.url).pathname;
 const bounded = new URL('../src/ama/bounded-command.mjs', import.meta.url).href;
+const mirror = new URL('../bin/hammer-ci-mirror-validation.py', import.meta.url).pathname;
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'closer-slot-'));
@@ -30,6 +31,8 @@ import fcntl, os
 @contextmanager
 def _validation_slot(state, count):
     assert count == 1
+    if os.environ.get('FIXTURE_ADMISSION_ERROR'):
+        raise PermissionError('fixture slot unavailable')
     state.mkdir(exist_ok=True)
     with (state / 'fixture.lock').open('a') as lock:
         try:
@@ -58,6 +61,12 @@ def _validation_slot(state, count):
 }
 
 const printSlot = 'console.log(process.env.HAM_VALIDATION_SLOT)';
+const checkLock = `
+import os
+lock = os.stat(os.path.join(os.environ['HQ_ROOT'], 'state', 'fixture.lock'))
+fd = os.fstat(int(os.environ['HAM_VALIDATION_SLOT_FD']))
+assert (fd.st_dev, fd.st_ino) == (lock.st_dev, lock.st_ino)
+`;
 
 test('second closer waits for the slot and then gets its full deadline for serial head and base runs', { timeout: 8000 }, async t => {
   const f = fixture(t);
@@ -78,7 +87,7 @@ test('second closer waits for the slot and then gets its full deadline for seria
     import { runBounded } from ${JSON.stringify(bounded)};
     ${printSlot};
     for (const suite of ['head', 'base']) {
-      const status = await runBounded(process.execPath, ['-e', 'require("fs").fstatSync(9); console.log(' + JSON.stringify(suite) + ')'],
+      const status = await runBounded('python3', ['-c', ${JSON.stringify(checkLock)} + '\\nprint(' + JSON.stringify(suite) + ')'],
         { timeoutMs: 2000, idleMs: 2000, validationSlotFd: 9 });
       if (status !== 0) process.exit(status);
     }
@@ -116,6 +125,44 @@ test('missing Agent OS imports preserve the command and record the fallback', t 
   const result = f.run(printSlot, { runtime: join(f.root, 'absent') });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { admission: 'runtime-unavailable', waitSeconds: 0 });
+});
+
+test('admission errors fall back while preserving the validator exit status', t => {
+  const f = fixture(t);
+  const result = f.run(`${printSlot}; console.log(process.env.HAM_VALIDATION_SLOT_FD); process.exit(7)`,
+    { env: { FIXTURE_ADMISSION_ERROR: '1', HAM_VALIDATION_SLOT_FD: '9' } });
+  assert.equal(result.status, 7, result.stderr);
+  const [slot, fd] = result.stdout.trim().split('\n');
+  assert.deepEqual(JSON.parse(slot), { admission: 'runtime-unavailable', waitSeconds: 0 });
+  assert.equal(fd, 'undefined');
+  assert.match(result.stderr, /fixture slot unavailable/);
+});
+
+const mirrorCheck = `
+import os, runpy, shlex, sys
+run_attached = runpy.run_path(sys.argv[1])['run_attached']
+command = shlex.join([sys.executable, '-c', sys.argv[2]])
+sys.exit(run_attached(command, cwd=os.getcwd(), env=os.environ, timeout=2,
+                      capture=lambda chunk: None).returncode)
+`;
+
+test('CI mirror check receives the admitted lock through the wrapper', t => {
+  const f = fixture(t);
+  const result = f.run(`
+    import { runBounded } from ${JSON.stringify(bounded)};
+    process.exitCode = await runBounded('python3', ${JSON.stringify(['-c', mirrorCheck, mirror, checkLock])},
+      { timeoutMs: 3000, idleMs: 3000, validationSlotFd: 9 });
+  `);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('CI mirror ignores a closed advertised slot descriptor', () => {
+  const result = spawnSync('python3', ['-c', mirrorCheck, mirror,
+    "import os; assert 'HAM_VALIDATION_SLOT_FD' not in os.environ"], {
+    env: { ...process.env, HAM_VALIDATION_SLOT_FD: '9' }, encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /descriptor 9 unavailable/);
 });
 
 test('both shipped controllers wait outside the merge lease', () => {

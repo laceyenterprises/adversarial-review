@@ -445,7 +445,7 @@ async function validate() {
   }
   startedClean = cleanCheckout();
   binding = conflictBinding();
-  if ((canonical || receipt.validationSlot) && !closeReceipt && head) {
+  if (canonical && !closeReceipt && head) {
     closeReceipt = join(await mkdtemp(join(runDir || tmpdir(), 'ham-validation-evidence-')), 'local-validation.json');
     console.error(`hammer-validate: local validation evidence: ${closeReceipt}`);
   }

@@ -6,5 +6,8 @@ and any base replay run serially under one admission. The existing wait
 ceiling still allows validation to proceed without a slot.
 
 Local validation receipts include `validationSlot` with the admission result
-and wait in seconds. See the incident timeline and causal trace in the
+and wait in seconds when present. Slot admission alone does not create a receipt.
+The runner and its CI-mirror checks inherit the lock on descriptor 9.
+Admission setup failures are logged and fall back to running without a slot.
+See the incident timeline and causal trace in the
 [SEV2 report](../postmortems/SEV2-closer-validation-host-saturation-2026-12-21.md).

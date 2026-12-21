@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCloseCommands } from '../bin/close-commands.mjs';
@@ -31,6 +31,7 @@ test('worker-authored close commands never create local scope evidence', t => {
     cwd: checkout, encoding: 'utf8', timeout: 15_000,
     env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root, HAM_REPO: 'fixture/repo',
       HAM_CLOSE_VALIDATION_HEAD: '', HAM_CLOSE_VALIDATION_RECEIPT: '', HAM_CONTROLLER_RECORD: '',
+      HAM_VALIDATION_SLOT: '{"admission":"runtime-unavailable","waitSeconds":0}', HAM_VALIDATION_SLOT_FD: '',
       HQ_WORKER_RUN_ID: '', HQ_LAUNCH_REQUEST_ID: '', AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '', TMPDIR: root },
     });
   };
@@ -48,6 +49,7 @@ test('worker-authored close commands never create local scope evidence', t => {
   assert.equal(existsSync(evidencePath), false);
   assert.equal(run(0).status, 0);
   assert.equal(existsSync(evidencePath), false);
+  assert.equal(readdirSync(root).some(name => name.startsWith('ham-validation-evidence-')), false);
 });
 
 for (const group of ['normal', 'zombie', 'live']) {

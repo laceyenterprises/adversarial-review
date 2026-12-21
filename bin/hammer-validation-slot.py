@@ -3,10 +3,11 @@
 import json
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 
-def exec_admitted(command):
+def admission_environment(stack, env):
     from agent_os_config import AgentOSConfigError
     from agent_os_config.roots import legacy_hq_root
     from cwp_dispatch.dispatch_core_import import worker_pool_value_runtime
@@ -23,29 +24,33 @@ def exec_admitted(command):
         )
     except (AgentOSConfigError, OSError):
         count = default
-    with _validation_slot(state, count) as (fd, admission, seconds):
-        slot = {"admission": admission, "waitSeconds": round(seconds, 3)}
-        if fd is not None:
-            # FD 4 belongs to the controller. Keep the flock's open file
-            # description across exec and pass it to the suite subprocesses.
-            if fd != 9:
-                os.dup2(fd, 9, inheritable=True)
-            else:
-                os.set_inheritable(9, True)
-            os.environ["HAM_VALIDATION_SLOT_FD"] = "9"
-        run(command, slot)
-
-
-def run(command, slot):
-    os.environ["HAM_VALIDATION_SLOT"] = json.dumps(slot)
-    os.execvp(command[0], command)
+    fd, admission, seconds = stack.enter_context(_validation_slot(state, count))
+    admitted_env = env.copy()
+    admitted_env["HAM_VALIDATION_SLOT"] = json.dumps({
+        "admission": admission, "waitSeconds": round(seconds, 3),
+    })
+    if fd is not None:
+        admitted_env["HAM_VALIDATION_SLOT_FD"] = "9"
+        # FD 4 belongs to the controller. Keep the flock's open file
+        # description across exec and pass it to the suite subprocesses.
+        if fd != 9:
+            os.dup2(fd, 9, inheritable=True)
+        else:
+            os.set_inheritable(9, True)
+    return admitted_env
 
 
 if __name__ == "__main__":
     paths, *command = sys.argv[1:]
-    os.environ.pop("HAM_VALIDATION_SLOT_FD", None)
+    env = os.environ.copy()
+    env.pop("HAM_VALIDATION_SLOT_FD", None)
     sys.path[:0] = paths.split(os.pathsep)
-    try:
-        exec_admitted(command)
-    except ImportError:
-        run(command, {"admission": "runtime-unavailable", "waitSeconds": 0})
+    with ExitStack() as stack:
+        try:
+            admitted_env = admission_environment(stack, env)
+        except Exception as exc:
+            print(f"hammer validation slot unavailable: {exc}", file=sys.stderr, flush=True)
+        else:
+            os.execvpe(command[0], command, admitted_env)
+    env["HAM_VALIDATION_SLOT"] = json.dumps({"admission": "runtime-unavailable", "waitSeconds": 0})
+    os.execvpe(command[0], command, env)

@@ -1064,14 +1064,14 @@ export function readHammerTempDir(scratchDir) {
   }
 }
 
-export async function hammerScratchEnvironment(scratchDir, env = process.env, scratchBase) {
+export async function hammerScratchEnvironment(scratchDir, env = process.env, scratchBase, scratchOptions) {
   // The prompt directory lives inside the service checkout, so a cwd-relative
   // git started in scratch would otherwise walk up and act on that checkout.
   // Fence discovery at the prompt directory and its parent (covers a git
   // started in the prompt directory itself); inherited ceilings still apply.
   const promptDir = dirname(resolve(scratchDir));
   const ceilings = [promptDir, dirname(promptDir), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(':');
-  const tempDir = await createValidationScratch(scratchBase, { closer: true });
+  const tempDir = await createValidationScratch(scratchBase, { ...scratchOptions, closer: true });
   try {
     symlinkSync(realpathSync(scratchDir), join(tempDir, HAMMER_SCRATCH_LINK));
     symlinkSync(tempDir, join(scratchDir, HAMMER_TEMPDIR_LINK));

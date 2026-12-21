@@ -13,9 +13,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { hammerScratchEnvironment, maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
-  amaCloserDispatchFilePath, composeCloserPrompt, createHammerScratchDir, cleanupHammerScratchDir, hammerScratchEnvironment,
+  amaCloserDispatchFilePath, composeCloserPrompt, createHammerScratchDir, cleanupHammerScratchDir,
   reconcileAmaCloserDispatches, reconcileAmaCloserLease, substituteTemplate, updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';
 import { acquireAmaCloserLease, amaCloserLeaseFilePath, deleteAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';

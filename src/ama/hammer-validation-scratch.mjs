@@ -13,7 +13,7 @@ export const HAMMER_SCRATCH_LINK = '.closer-scratch';
 const MAX_SOCKET_BYTES = 92;
 // The longest observed fixture uses 52 suffix bytes. Reserve 64 for nested
 // temp fixtures, leaving at least 12 bytes below Darwin's 104-byte sun_path.
-// The canonical Darwin root /private/tmp/ar-hv-xxxxxxxx is 27 bytes.
+// A scratch root under the canonical Darwin shared temp parent is 27 bytes.
 // With the suffix it uses 91 of the 92 budgeted bytes, one byte of margin.
 const SOCKET_SUFFIX_BYTES = 64;
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
@@ -120,6 +120,7 @@ async function completeProcessSnapshot(snapshot) {
 }
 
 export async function reapValidationScratch(base, { now = Date.now(), snapshot = readProcessSnapshot } = {}) {
+  base = await realpath(base);
   await withReapInterval(base, now, async cursor => {
     const names = (await readdir(base)).filter(name => NAME.test(name) && name > cursor).sort();
     const batch = names.slice(0, REAP_BATCH_SIZE);
@@ -146,8 +147,8 @@ export async function reapValidationScratch(base, { now = Date.now(), snapshot =
 }
 
 async function createScratchIn(base, closer, checkSocketBudget = true) {
-  // On Darwin /tmp resolves to /private/tmp. Pass the real spelling to tools
-  // that canonicalize paths before binding sockets or resolving imports.
+  // Pass canonical paths to tools that resolve paths before binding sockets
+  // or resolving imports.
   const parent = await realpath(base);
   if (checkSocketBudget) assertValidationSocketBudget(join(parent, `${PREFIX}00000000`));
   for (;;) {
@@ -167,9 +168,8 @@ async function createScratchIn(base, closer, checkSocketBudget = true) {
   }
 }
 
-export async function createValidationScratch(base, { closer = false } = {}) {
-  // Dispatch fixtures own their injected directory and never bind worker sockets.
-  if (closer && base !== undefined) return createScratchIn(base, closer, false);
+export async function createValidationScratch(base, { closer = false, skipSocketBudget = false } = {}) {
+  if (closer && base != null) return createScratchIn(base, closer, !skipSocketBudget);
   base ??= '/tmp';
   try { return await createScratchIn(base, closer); }
   catch (error) {

@@ -5931,7 +5931,7 @@ Head/review changes do not erase a head's refund history; a world refusal still
 wins over a later generic controller failure. This adds no merge authority.
 
 The validator gives every local test battery a real, mode-0700 directory
-under `/tmp`. If `/tmp` is unavailable for writing, it tries the caller's
+under the short shared temp parent. If that parent is unavailable for writing, it tries the caller's
 system temp directory under the same 92-byte socket-path budget. It sets
 `TMPDIR`, `TMP`, and `TEMP` to the chosen scratch directory and moves the
 hammer's pytest base temp there. Checkouts and close receipts live in the run
@@ -5958,6 +5958,8 @@ cleanup (exit 125). A per-uid marker in each selected temp parent limits
 orphan scans to once an hour, including when process inspection fails.
 Reaping begins after at least 24 hours and requires matching ownership,
 private permissions and a census that clears the directory of live use.
+The reaper resolves the temp parent before comparing candidates with
+recorded custody links and process paths.
 
 Local validation uses `hammer-validate.mjs --canonical -- <changed files>`.
 Absolute paths, leading hyphens and parent traversal segments print canonical

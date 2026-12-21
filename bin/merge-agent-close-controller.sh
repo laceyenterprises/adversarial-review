@@ -46,8 +46,10 @@ done
 [[ "$MERGE_PR" =~ ^[1-9][0-9]*$ ]] || merge_close_usage
 [ -n "$MERGE_BASE" ] && [ -n "$MERGE_COMMANDS_FILE" ] || merge_close_usage
 [ -n "${HAM_RUN_DIR:-}" ] && [ -d "$HAM_RUN_DIR" ] || { echo 'merge close: export HAM_RUN_DIR first' >&2; exit 64; }
+[ ! -e "$HAM_RUN_DIR/close-result.json" ] || rm -f "$HAM_RUN_DIR/close-result.json"
 # Capture custody scope alongside the existing validation-plan read. The
 # controller needs no policy subprocess or push-URL lookup for an empty scope.
+# JSON null carries unknown custody through the push and merge checks.
 MERGE_CLOSE_INPUT=$("$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_COMMANDS_FILE" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -56,7 +58,8 @@ const { parseCloseCommands, renderCloseCommands } = await import(pathToFileURL(`
 const { factoryCustodyExclusions } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
 try {
   const plan = renderCloseCommands(parseCloseCommands(readFileSync(commands, 'utf8')));
-  process.stdout.write(`${JSON.stringify(factoryCustodyExclusions())}\n${plan}`);
+  const inherited = process.env.MERGE_CUSTODY_SCOPE === 'null' ? null : undefined;
+  process.stdout.write(`${JSON.stringify(factoryCustodyExclusions(process.env, inherited))}\n${plan}`);
 } catch (error) {
   console.error(`close-commands-invalid: ${error.code === 'ENOENT' ? 'commands file is missing' : error.message}`);
   process.exitCode = 65;
@@ -66,19 +69,40 @@ NODE
 MERGE_CUSTODY_SCOPE=${MERGE_CLOSE_INPUT%%$'\n'*}
 MERGE_VALIDATIONS=${MERGE_CLOSE_INPUT#*$'\n'}
 if [ -n "$MERGE_VALIDATIONS" ] && [ -z "${HAM_VALIDATION_SLOT:-}" ]; then
+  export MERGE_CUSTODY_SCOPE
   ham_exec_with_validation_slot "$MERGE_CLOSE_ROOT" "$BASH" "${BASH_SOURCE[0]}" \
     --repo "$MERGE_REPO" --base "$MERGE_BASE" --pr "$MERGE_PR" --commands "$MERGE_COMMANDS_FILE"
 fi
 require_merge_custody() {
-  [ "$MERGE_CUSTODY_SCOPE" != '[]' ] || return 0
-  "$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$1" "$MERGE_CUSTODY_SCOPE" <<'NODE'
+  local pr="${2:-}" head="$MERGE_SOURCE_HEAD"
+  [ -z "$pr" ] || head="$POST_REMEDIATION_SHA"
+  MERGE_CUSTODY_SCOPE=$("$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$1" "$MERGE_CUSTODY_SCOPE" "$pr" "$head" <<'NODE'
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [, , root, target, scope] = process.argv;
-const { factoryCustodyHold } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
-if (await factoryCustodyHold(target, 'merge-close-controller', { fallbackExclusions: JSON.parse(scope) })) {
-  process.exitCode = 75;
+const [, , root, target, scope, pr, head] = process.argv;
+if (pr) {
+  const { externalContributionBlockReason } = await import(pathToFileURL(`${root}/src/watcher-title-guardrails.mjs`));
+  const reason = await externalContributionBlockReason(target, pr);
+  if (reason) {
+    console.error(`merge close: ${reason}`);
+    process.exit(75);
+  }
 }
+const { FACTORY_CUSTODY_HOLD, factoryCustodyExclusions, factoryCustodyHold } =
+  await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
+const exclusions = factoryCustodyExclusions(process.env, JSON.parse(scope));
+const hold = await factoryCustodyHold(target, 'merge-close-controller', { exclusions });
+if (hold) {
+  process.exitCode = 75;
+  const { writeFileAtomic } = await import(pathToFileURL(`${root}/src/atomic-write.mjs`));
+  writeFileAtomic(join(process.env.HAM_RUN_DIR, 'close-result.json'), JSON.stringify({
+    schemaVersion: 1, status: 75, outcome: FACTORY_CUSTODY_HOLD,
+    stage: pr ? 'merge' : 'push', postRemediationSha: head, factoryCustody: JSON.parse(hold),
+  }), { mode: 0o600 });
+}
+process.stdout.write(JSON.stringify(exclusions));
 NODE
+  )
 }
 
 MERGE_PR_STATE_JSON=$(mktemp "$HAM_RUN_DIR/merge-pr-state.XXXXXX")
@@ -147,10 +171,11 @@ unset HAM_VALIDATION_SLOT HAM_VALIDATION_SLOT_FD HAM_VALIDATION_SLOT_ID
 git fetch --prune origin "$MERGE_BASE"
 CURRENT_BASE=$(git rev-parse --verify "origin/$MERGE_BASE^{commit}")
 POST_REMEDIATION_SHA=$(git rev-parse HEAD)
+require_merge_custody "$MERGE_REPO"
 if [ "$MERGE_CUSTODY_SCOPE" != '[]' ]; then
-  require_merge_custody "$MERGE_REPO"
   if ! MERGE_PUSH_URLS=$(git remote get-url --push --all origin) || [ -z "$MERGE_PUSH_URLS" ]; then
     echo 'merge close: factory custody push destination is ambiguous' >&2
+    require_merge_custody ''
     exit 75
   fi
   while IFS= read -r merge_url; do
@@ -241,19 +266,6 @@ HAM_COMMIT_BODY=$(printf '%s' "$HAM_COMMIT_BODY_JSON" | jq -er '.text | strings'
   echo 'merge close: commit-body-decode-failed; refusing merge' >&2
   exit 64
 }
-"$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_REPO" "$MERGE_PR" "$MERGE_CUSTODY_SCOPE" <<'NODE'
-import { pathToFileURL } from 'node:url';
-const [, , root, repo, pr, scope] = process.argv;
-const { externalContributionBlockReason } = await import(pathToFileURL(`${root}/src/watcher-title-guardrails.mjs`));
-const reason = await externalContributionBlockReason(repo, pr);
-if (reason) {
-  console.error(`merge close: ${reason}`);
-  process.exit(75);
-}
-const { factoryCustodyHold } = await import(pathToFileURL(`${root}/src/factory-custody.mjs`));
-if (await factoryCustodyHold(repo, 'merge-close-controller', { fallbackExclusions: JSON.parse(scope) })) {
-  process.exitCode = 75;
-}
-NODE
+require_merge_custody "$MERGE_REPO" "$MERGE_PR"
 gh pr merge "$MERGE_PR" --repo "$MERGE_REPO" --squash --auto --match-head-commit "$POST_REMEDIATION_SHA" \
   --subject "$HAM_COMMIT_SUBJECT" --body "$HAM_COMMIT_BODY"

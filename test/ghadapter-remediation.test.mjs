@@ -308,7 +308,7 @@ test('detached branch lookup reports definitive 404 without retry', async () => 
     expectedRemoteSha: 'b'.repeat(40),
     env: { ...process.env, HQ_REPO_ROOT: root },
     retryDelaysMs: [1],
-    execFileImpl: async (command) => {
+    execFileImpl: async (command, args) => {
       if (command === 'git') return { stdout: args.includes('get-url') ? fixturePushUrl : 'HEAD\n' };
       viewCalls += 1;
       const err = new Error('HTTP 404: Not Found');
@@ -320,6 +320,25 @@ test('detached branch lookup reports definitive 404 without retry', async () => 
   assert.equal(result.workerClass, 'codex');
   assert.match(result.error, /HTTP 404/);
   assert.equal(viewCalls, 1);
+});
+
+test('a custody hold stops auth recovery before its push and leaves the candidate available', async t => {
+  const { root, bin } = fakeAgentOs();
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const config = join(root, 'config.yaml');
+  writeFileSync(config, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/repo]\n');
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  const exec = t.mock.fn(async () => ({ stdout: '' }));
+  const result = await retryGithubAuthPushOnce({
+    workspaceDir: '/unused/workspace', workerClass: 'codex', branch: 'feature/fix', repo: 'example/repo',
+    commitSha: 'a'.repeat(40), expectedRemoteSha: 'b'.repeat(40),
+    env: { ...process.env, HQ_REPO_ROOT: root, AGENT_OS_DEPLOY_CHECKOUT: root, AGENT_OS_CONFIG_PATH: config },
+    execFileImpl: exec,
+  });
+  assert.equal(result.reason, 'factory-custody-held');
+  assert.equal(result.pushed, false);
+  assert.equal(result.attempts, 0);
+  assert.equal(exec.mock.calls.some(call => call.arguments[0] === 'bash'), false);
 });
 
 test('an empty head branch from a successful lookup reports missing-pr-branch', async () => {

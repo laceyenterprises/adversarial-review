@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { publicationBlocker, publishRemediation, runRemediationPublicationCommand } from '../src/remediation-publication.mjs';
 import { OWNER_AUTH_HOLD } from '../src/remediation-owner-auth.mjs';
+import { FACTORY_CUSTODY_HOLD } from '../src/factory-custody.mjs';
 import { normalizePublicationPushDiagnostic, publicationPushDiagnosticText,
   redactGithubAuthRecoveryDetail } from '../src/remediation-publication-diagnostics.mjs';
 import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
@@ -66,7 +67,8 @@ try {
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 } catch (error) {
-  const code = (error.code === 'public-identity-refused' || String(error.code || '').startsWith('remediation-')) ? error.code : 'remediation-publication-unproven';
+  const code = (error.code === FACTORY_CUSTODY_HOLD || error.code === 'public-identity-refused'
+    || String(error.code || '').startsWith('remediation-')) ? error.code : 'remediation-publication-unproven';
   const blocker = publicationBlocker({ code, localCommit, expectedRemoteSha });
   const diagnostic = normalizePublicationPushDiagnostic(error.pushDiagnostic);
   const detail = publicationPushDiagnosticText(diagnostic);
@@ -79,10 +81,11 @@ try {
     previousHead, expectedRemoteSha, refusedAt: new Date().toISOString(),
     ...(error.protectedPaths && { protectedPaths: error.protectedPaths }),
     ...(error.reducedCandidateEmpty && { reducedCandidateEmpty: true }),
+    ...(code === FACTORY_CUSTODY_HOLD && { factoryCustody: error.factoryCustody }),
     ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability, reason: error.reason }) };
   if (values['failure-path']) writeFileAtomic(values['failure-path'], JSON.stringify(failure));
   process.stderr.write(`${failure.code}: ${failure.message}\n`);
-  process.exitCode = 1;
+  process.exitCode = code === FACTORY_CUSTODY_HOLD ? 75 : 1;
 } finally {
   process.off('SIGINT', cancel);
   process.off('SIGTERM', cancel);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildMergeCommitBody } from '../src/ama/closing-keywords.mjs';
@@ -128,6 +128,22 @@ test('public OSS readiness preserves observation errors and refuses completed no
   await assert.rejects(run('ls-remote', networkError), error => error === networkError);
   await assert.rejects(run('merge-base', missingObject), error => error === missingObject);
   await assert.rejects(run('merge-base', nonAncestor), { code: 'public-identity-refused' });
+});
+
+test('OSS readiness reports a custody hold before pushing its retained commit', async t => {
+  const { cwd, git, commit } = workspace(t);
+  const candidate = commit('local readiness change', bot);
+  const bin = join(cwd, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  const config = join(cwd, 'config.yaml');
+  writeFileSync(config, `version: 1\nfactory_custody:\n  excluded_repositories: [${privateRepo}]\n`);
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  const exec = t.mock.fn(async (_command, args) => ({ stdout: args.includes('symbolic-ref') ? 'topic' : 'origin' }));
+  await assert.rejects(pushOssReadinessRemediationCommit({ repo: privateRepo, workspaceDir: cwd, commitSha: candidate,
+    branch: 'topic', env: { ...process.env, AGENT_OS_DEPLOY_CHECKOUT: cwd, AGENT_OS_CONFIG_PATH: config },
+    execFileImpl: exec }), { code: 'factory-custody-held' });
+  assert.equal(exec.mock.calls.some(call => call.arguments[1].includes('push')), false);
+  assert.equal(git(['rev-parse', 'HEAD']).trim(), candidate);
 });
 
 test('public Git replay rewrites both author and committer before publication', async t => {

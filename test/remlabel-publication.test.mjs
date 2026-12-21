@@ -136,6 +136,53 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
 
+test('publisher CLI reports a custody hold and reconciliation refunds the round with the local head intact', async t => {
+  const f = fixture(t);
+  const prior = Object.fromEntries(['HQ_ROOT', 'ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT']
+    .map(key => [key, process.env[key]]));
+  process.env.HQ_ROOT = f.root;
+  process.env.ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT = f.root;
+  t.after(() => { for (const [key, value] of Object.entries(prior)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } });
+  const at = new Date().toISOString();
+  createFollowUpJob({ rootDir: f.root, repo: 'fixture/repo', prNumber: 1, revisionRef: f.previousHead,
+    branch: 'topic', baseBranch: 'main', reviewBody: 'Fix feature', reviewerModel: 'claude', reviewPostedAt: at });
+  const claimed = claimNextFollowUpJob({ rootDir: f.root, claimedAt: at });
+  const replyPath = join(f.root, 'dispatch', 'remediation-replies', claimed.job.jobId, 'remediation-reply.json');
+  mkdirSync(dirname(replyPath), { recursive: true });
+  const spawned = markFollowUpJobSpawned({ rootDir: f.root, jobPath: claimed.jobPath, spawnedAt: at,
+    worker: { processId: 12345, workspaceDir: f.work, replyPath } });
+  writeFileSync(join(f.work, 'feature.txt'), 'held feature repair\n');
+  f.git('commit', '-am', 'Keep local repair');
+  const candidate = f.git('rev-parse', 'HEAD');
+  writeFileSync(f.env.AGENT_OS_CONFIG_PATH, 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/repo]\n');
+  const bin = join(f.root, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  const failurePath = `${replyPath}.publication-failure.json`;
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/remediation-publish.mjs', import.meta.url)),
+    '--base-branch', 'main', '--repo', 'fixture/repo', '--branch', 'topic',
+    '--pr', '1', '--job-id', claimed.job.jobId, '--previous-head', f.previousHead,
+    '--push-command', 'git', '--failure-path', failurePath],
+  { cwd: f.work, env: { ...f.env, AGENT_OS_DEPLOY_CHECKOUT: f.root }, encoding: 'utf8' });
+  assert.equal(result.status, 75, result.stderr);
+  const failure = JSON.parse(readFileSync(failurePath, 'utf8'));
+  assert.equal(failure.code, 'factory-custody-held');
+  assert.equal(failure.localCommit, candidate);
+  const reconciled = await reconcileFollowUpJob({ rootDir: f.root, ...spawned, isWorkerRunning: () => false,
+    resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', headSha: f.previousHead }),
+    postCommentImpl: async () => assert.fail('a policy hold needs no failure comment'),
+    log: { log() {}, warn() {}, error() {} } });
+  assert.equal(reconciled.action, 'requeued');
+  assert.equal(reconciled.reason, 'factory-custody-held');
+  assert.equal(reconciled.job.remediationPlan.currentRound, 0);
+  assert.equal(reconciled.job.remediationPlan.transientRetries, spawned.job.remediationPlan.transientRetries);
+  assert.equal(reconciled.job.remediationPlan.retryHistory.at(-1).retryMetadata.localCommit, candidate);
+  assert.equal(f.git('rev-parse', 'HEAD'), candidate);
+  assert.equal(f.git('--git-dir', f.remote, 'rev-parse', 'refs/heads/topic'), f.previousHead);
+});
+
 test('gitlink repair JSONL stays nested in the guarded publication receipt', async t => {
   const f = fixture(t);
   const deploy = join(f.root, 'deployment');

@@ -1,4 +1,5 @@
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
+import { FACTORY_CUSTODY_HOLD } from './factory-custody.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
 import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute } from './remediation-owner-auth.mjs';
 // Remediation git & PR I/O helpers.
@@ -427,9 +428,10 @@ function preserveInvalidResumeWorkspace({ workspaceDir, workspaceRootDir = dirna
 
 async function inspectWorkspaceForRetry({ workspaceDir, workspaceRootDir, jobId, expectedRepo, retryHistory, execFileImpl, log }) {
   const retry = retryHistory.at(-1)?.retryMetadata;
-  const resumeEligible = (retry?.code === 'worker-killed-resume'
+  const resumeEligible = ((retry?.code === 'worker-killed-resume'
     || (retry?.code === 'credential-refresh-unavailable' && retry.resumeWorkspace === true))
-    && Boolean(retryHistory.at(-1)?.worker?.workspaceDir);
+    && Boolean(retryHistory.at(-1)?.worker?.workspaceDir))
+    || (retry?.code === FACTORY_CUSTODY_HOLD && retry.resumeWorkspace === true && retry.workspaceDir === workspaceDir);
   const workspaceState = await inspectWorkspaceState({ workspaceDir, expectedRepo, allowDirty: resumeEligible, execFileImpl });
   if (resumeEligible && workspaceState.reason === 'missing') {
     log.warn?.(`[follow-up-remediation] resume workspace missing at ${workspaceDir}; preparing a fresh checkout`);

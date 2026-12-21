@@ -2,6 +2,10 @@ import { HAMMER_STOP_ORIGINS, registeredHammerStopOrigin } from './hammer-stop-o
 
 export const HAMMER_RETRYABLE_READ_OUTCOMES = new Set([
   ...Object.keys(HAMMER_STOP_ORIGINS).filter(reason => HAMMER_STOP_ORIGINS[reason] !== 'world'),
+  // Custody is a world decision that can change before the next admission.
+  // It is deferred before the write, with the same retry and accounting as
+  // an unavailable gate read.
+  'factory-custody-held',
 ]);
 
 

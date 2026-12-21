@@ -2015,7 +2015,8 @@ test('ham_gh, ham_git and ham_pr resolve to deployed executables with a minimal 
 function mergeFixture(t, { commands, predecessors = '', ciCostExit = 0, leaseExit = 0, validateExit = 0,
   afterController = false, movedSource = false, prTitle = 'Synthetic change', prBody = 'Synthetic body',
   messageReadExit = 0, messageJson, sanitizerExit = 0, sanitizerOutput, flipCustodyAfter = '',
-  custodyRepository = 'fixture/repo', custodyHangs = false, custodyConfigured = Boolean(flipCustodyAfter) || custodyRepository !== 'fixture/repo' || custodyHangs } = {}) {
+  custodyRepository = 'fixture/repo', custodyHangs = false, custodyMalformed = false,
+  custodyConfigured = Boolean(flipCustodyAfter) || custodyRepository !== 'fixture/repo' || custodyHangs } = {}) {
   const dir = scratch(t, 'hamcontrollerscript-merge-');
   const checkout = join(dir, 'checkout');
   const bin = join(dir, 'fake-bin');
@@ -2042,7 +2043,12 @@ case "\${path##*/}" in
       release) log "lease-release $*" ;;
       needs-revalidation) echo '{"needsRevalidation":false}' ;;
     esac ;;
-  hammer-validate.mjs) log "validate $*"; exit "$FIXTURE_VALIDATE_EXIT" ;;
+  hammer-validate.mjs)
+    log "validate $*"
+    if [ "\${FIXTURE_BREAK_CUSTODY_CONFIG:-}" = 1 ]; then
+      printf 'version: 1\\nfactory_custody: [' > "$AGENT_OS_CONFIG_PATH"
+    fi
+    exit "$FIXTURE_VALIDATE_EXIT" ;;
   ci-cost-check.mjs) log "ci-cost $*"; exit "$FIXTURE_CI_COST_EXIT" ;;
   merge-commit-body.mjs)
     log sanitizer
@@ -2093,8 +2099,8 @@ fi
   writeFileSync(join(run, 'close-commands.json'), JSON.stringify(commands
     ?? { validations: [{ pytest: true, args: ['tests/test_example.py'] }] }));
   const custodyConfig = join(dir, 'config.yaml');
-  writeFileSync(custodyConfig, custodyConfigured
-    ? 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/repo]\n' : 'version: 1\n');
+  writeFileSync(custodyConfig, custodyMalformed ? 'version: 1\nfactory_custody: ['
+    : custodyConfigured ? 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/repo]\n' : 'version: 1\n');
   const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, HAM_NODE_BIN: join(bin, 'node'), HAM_RUN_DIR: run,
     FIXTURE_LOG: log, FIXTURE_BASE: shas.reviewed, FIXTURE_PREDECESSORS: predecessors,
     FIXTURE_CI_COST_EXIT: String(ciCostExit), FIXTURE_LEASE_EXIT: String(leaseExit),
@@ -2183,6 +2189,49 @@ test('the controller refuses a positive policy decision for a different reposito
   const result = await f.close();
   assert.equal(result.status, 75, result.stderr);
   assert.match(result.stderr, /custody-target-ambiguous/);
+  assert.equal(f.events().some(event => event.startsWith('git push')), false);
+  assert.equal(f.mergeArgv(), null);
+});
+
+for (const repairWhileWaiting of [false, true]) test(`a cold controller holds an excluded repo with malformed config${
+  repairWhileWaiting ? ' even after config changes during validation admission' : ''}`, async t => {
+  const f = mergeFixture(t, { custodyMalformed: true, flipCustodyAfter: 'validate' });
+  if (repairWhileWaiting) {
+    const admission = join(f.env.HAM_RUN_DIR, 'admit');
+    writeFileSync(admission, `#!/bin/bash
+printf 'version: 1\\n' > "$AGENT_OS_CONFIG_PATH"
+export HAM_VALIDATION_SLOT='{"admission":"wait_ceiling","waitSeconds":300}'
+shift 3
+exec "$@"
+`, { mode: 0o755 });
+    f.env.FIXTURE_SLOT_RUNTIME = admission;
+  }
+  const result = await f.close();
+  assert.equal(result.status, 75, result.stderr);
+  assert.match(result.stderr, /custody-config-unavailable/);
+  assert.ok(f.events().includes('hq factory custody check --repo=fixture/repo'));
+  assert.equal(f.events().some(event => event.startsWith('git push')), false);
+  assert.equal(f.mergeArgv(), null);
+  assert.ok(f.events().some(event => event.startsWith('lease-release')));
+  const receipt = JSON.parse(readFileSync(join(f.env.HAM_RUN_DIR, 'close-result.json'), 'utf8'));
+  assert.equal(receipt.outcome, 'factory-custody-held');
+  assert.equal(receipt.status, 75);
+  assert.equal(receipt.stage, 'push');
+  assert.equal(receipt.postRemediationSha, f.shas.head);
+  assert.equal(receipt.factoryCustody.reason, 'custody-config-unavailable');
+  assert.equal(receipt.factoryCustody.repository, 'fixture/repo');
+  f.env.FIXTURE_LEASE_EXIT = '70';
+  assert.equal((await f.close()).status, 70);
+  assert.equal(existsSync(join(f.env.HAM_RUN_DIR, 'close-result.json')), false);
+});
+
+test('the controller rechecks an initially empty config before pushing the validated commit', async t => {
+  const f = mergeFixture(t, { custodyConfigured: false, flipCustodyAfter: 'validate' });
+  f.env.FIXTURE_BREAK_CUSTODY_CONFIG = '1';
+  const result = await f.close();
+  assert.equal(result.status, 75, result.stderr);
+  assert.match(result.stderr, /custody-config-unavailable/);
+  assert.equal(f.events().filter(event => event === 'hq factory custody check --repo=fixture/repo').length, 1);
   assert.equal(f.events().some(event => event.startsWith('git push')), false);
   assert.equal(f.mergeArgv(), null);
 });

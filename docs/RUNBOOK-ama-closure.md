@@ -1,3 +1,32 @@
+## Repository custody
+
+`factory_custody.excluded_repositories` delegates review and merge effects for
+the listed GitHub repositories. A readable configuration with the key absent
+or the list empty skips custody subprocesses, retry delays and custody-only
+remote lookups.
+
+If the review service cannot read, parse or validate the configuration, or
+`AGENT_OS_CONFIG_PATH` points to a missing file, it retries the read once after
+50 milliseconds. If the list remains unknown, review admission and guarded
+review, branch publication and merge writes require an explicit allow from
+`hq factory custody check --repo=OWNER/NAME` for the exact repository. The
+policy command has a three-second timeout. The close controller carries the
+unknown scope through validation admission and refreshes the list before
+pushing and requesting a merge. A custody hold writes `factory-custody-held`
+to the controller's `close-result.json` with the stage and policy evidence.
+Reads remain available for reconciliation.
+
+Look for `factory custody hold` in service or controller logs. The JSON
+evidence names the surface, repository, policy generation when available and
+reason. `custody-config-unavailable` means an unknown list could not be resolved
+with an allow decision. Use `hq factory custody status --repo OWNER/NAME` on
+the deployment host to inspect its current decision. Restoring readable policy
+lets held work retry through the normal queue. Deferred remediation appears as
+`factory-custody-held` in `remediationPlan.retryHistory` with its next eligible
+time in `remediationPlan.retryAfter`. DIRTY repair retries start at one minute
+and double to a 30-minute cap. A write whose request may have been sent still
+uses the existing readback path.
+
 ## Lease liveness and terminal closeout
 
 Hammer and closer source publishers record ordinary paths outside the original

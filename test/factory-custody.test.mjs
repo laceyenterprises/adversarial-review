@@ -4,12 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig, validateSchema } from '../src/config-loader.mjs';
-import { factoryCustodyHold, checkGhFactoryWrite, checkGhFactoryWriteSync, factoryCustodyRepository } from '../src/factory-custody.mjs';
+import * as custody from '../src/factory-custody.mjs';
 import { meteredExecFile, meteredExecFileSync } from '../src/metered-gh.mjs';
 import { hammerNetworkCall } from '../src/ama/hammer-api-network.mjs';
+import { publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { postExactHeadReview } from '../src/reviewer-exact-head-post.mjs';
 import { clearPendingReviewsForSelf } from '../src/reviewer-pre-write.mjs';
+
+const { factoryCustodyHold, checkGhFactoryWrite, checkGhFactoryWriteSync, factoryCustodyRepository } = custody;
 
 function custodyConfig(t, repositories = ['example/pilot']) {
   const dir = mkdtempSync(join(tmpdir(), 'factory-custody-'));
@@ -68,7 +71,62 @@ test('bridge scopes an unavailable reader to the configured repository and repor
     reason: 'custody-excluded' });
   writeFileSync(topPath, 'factory_custody: [');
   assert.equal(JSON.parse(await factoryCustodyHold('example/pilot', 'fixture', { env, run })).reason, 'custody-config-unavailable');
-  assert.equal(await factoryCustodyHold('example/other', 'fixture', { env, run }), null);
+  const unreadable = t.mock.fn(() => ({ status: 75, stdout: '{}' }));
+  assert.equal(JSON.parse(await factoryCustodyHold('example/other', 'fixture', { env, run: unreadable })).reason,
+    'custody-config-unavailable');
+  assert.equal(unreadable.mock.callCount(), 1);
+});
+
+test('a cold config error consults policy for each repository, including a missing explicit path', async t => {
+  const { dir, topPath } = custodyConfig(t, []);
+  const generation = 'a'.repeat(64);
+  for (const [path, content] of [[topPath, 'factory_custody: ['],
+    [topPath, 'version: 1\nfactory_custody:\n  excluded_repositories: false\n'],
+    [join(dir, 'missing.yaml')], [dir]]) {
+    if (content) writeFileSync(path, content);
+    const env = { AGENT_OS_CONFIG_PATH: path };
+    const run = t.mock.fn(() => ({
+      status: 0, stdout: JSON.stringify({ repository: 'example/other', generation,
+        allowed: true, reason: 'agent-os-custody' }),
+    }));
+    assert.equal(JSON.parse(await factoryCustodyHold('example/pilot', 'fixture', { env, run })).reason,
+      'custody-config-unavailable');
+    assert.equal(await factoryCustodyHold('Example/Other', 'fixture', { env, run }), null);
+    assert.deepEqual(run.mock.calls.map(call => call.arguments[1]), [
+      ['factory', 'custody', 'check', '--repo=example/pilot'],
+      ['factory', 'custody', 'check', '--repo=example/other'],
+    ]);
+  }
+});
+
+test('a local custody read retries once when deployment replaces a bad file', t => {
+  const { topPath } = custodyConfig(t);
+  writeFileSync(topPath, 'factory_custody: [');
+  const wait = t.mock.method(Atomics, 'wait', (_clock, _index, _value, timeout) => {
+    assert.ok(timeout > 0 && timeout <= 1000);
+    writeFileSync(topPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/pilot]\n');
+    return 'timed-out';
+  });
+  assert.deepEqual(custody.factoryCustodyExclusions(), ['example/pilot']);
+  assert.equal(wait.mock.callCount(), 1);
+});
+
+test('an unknown scope carried from a controller keeps requiring a proof after a readable empty list', async t => {
+  const { topPath } = custodyConfig(t, []);
+  const run = t.mock.fn(() => ({ status: 75, stdout: '{}' }));
+  const result = await factoryCustodyHold('example/pilot', 'fixture', {
+    env: { AGENT_OS_CONFIG_PATH: topPath }, fallbackExclusions: JSON.parse('null'), run,
+  });
+  assert.equal(JSON.parse(result).reason, 'custody-config-unavailable');
+  assert.equal(run.mock.callCount(), 1);
+});
+
+test('pre-invocation journaling uses canonical repository names and includes unknown scope', t => {
+  const { topPath } = custodyConfig(t);
+  assert.equal(custody.factoryCustodyApplies('Example/Pilot'), true);
+  assert.equal(custody.factoryCustodyApplies('Example/Other'), false);
+  writeFileSync(topPath, 'factory_custody: [');
+  assert.equal(custody.factoryCustodyApplies('Example/Other'), true);
 });
 
 test('a flip between review preparation and transport holds writes but keeps reads available', async t => {
@@ -138,10 +196,63 @@ printf '{"repository":"example/other","generation":"${'a'.repeat(64)}","reason":
     beforeFactoryMutation: () => assert.fail('excluded base must hold before mutation'),
     execFileImpl: () => assert.fail('allowed fork must not bypass base custody'),
   }), { code: 'FACTORY_CUSTODY_HELD' });
+
+  writeFileSync(policy, '0\n');
+  assert.equal(await factoryCustodyHold('example/pilot', 'review-admission', { admission: true }), null);
+  writeFileSync(policy, '75\n');
+  writeFileSync(join(dir, 'config.yaml'), 'version: 1\nfactory_custody: [');
+  assert.equal(JSON.parse(await factoryCustodyHold('example/pilot', 'review-admission', { admission: true })).reason,
+    'custody-config-unavailable');
+  assert.throws(() => checkGhFactoryWriteSync(merge), { code: 'FACTORY_CUSTODY_HELD' });
+  await assert.doesNotReject(() => checkGhFactoryWrite(['pr', 'merge', '7', '--repo', 'example/other']));
+});
+
+test('a hammer retry held by custody preserves the earlier uncertain write result', async t => {
+  const { dir, topPath } = custodyConfig(t, []);
+  const priorDeploy = process.env.AGENT_OS_DEPLOY_CHECKOUT;
+  process.env.AGENT_OS_DEPLOY_CHECKOUT = dir;
+  t.after(() => {
+    if (priorDeploy === undefined) delete process.env.AGENT_OS_DEPLOY_CHECKOUT;
+    else process.env.AGENT_OS_DEPLOY_CHECKOUT = priorDeploy;
+  });
+  const bin = join(dir, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  t.mock.method(console, 'warn', () => {});
+  const original = Object.assign(new Error('connection reset by peer'), { code: 'ECONNRESET' });
+  const send = t.mock.fn(() => { throw original; });
+  const begin = t.mock.fn();
+  await assert.rejects(hammerNetworkCall('gh', ['api', 'repos/example/pilot/git/refs/heads/topic',
+    '--method', 'PATCH', '--input', '-'], '{}', {
+    env: { ...process.env, AGENT_OS_DEPLOY_CHECKOUT: dir }, execFileImpl: send,
+    beforeFactoryMutation: begin,
+    sleep: async () => writeFileSync(topPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/pilot]\n'),
+  }), error => error === original);
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(begin.mock.callCount(), 1);
+
+  writeFileSync(topPath, 'version: 1\n');
+  const readback = t.mock.fn(() => JSON.stringify({ commit: { sha: 'c'.repeat(40) } }));
+  const result = await publishHammerTree({ repo: 'example/pilot', branch: 'topic', expectedHead: 'a'.repeat(40),
+    localTree: 'b'.repeat(40), message: 'Fix feature',
+    changes: [{ path: 'feature.txt', mode: '100644', contents: 'Zml4Cg==' }],
+    api: async (path, input) => JSON.parse(await hammerNetworkCall('gh', [
+      'api', path, ...(input ? ['--input', '-'] : []),
+    ], input ? JSON.stringify(input) : undefined, {
+      env: { ...process.env, AGENT_OS_DEPLOY_CHECKOUT: dir }, factoryCustodyRepo: 'example/pilot',
+      execFileImpl: input ? send : readback,
+      sleep: async () => writeFileSync(topPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/pilot]\n'),
+    })),
+  });
+  assert.equal(result.phaseOutcome, 'head-changed');
+  assert.equal(result.mutationUncertain, true);
+  assert.equal(send.mock.callCount(), 2);
+  assert.deepEqual(readback.mock.calls[0].arguments[1], ['api', 'repos/example/pilot/branches/topic']);
 });
 
 test('absent and empty custody allow merge, PR creation and unbound calls without invoking policy', async t => {
   const { topPath } = custodyConfig(t, []);
+  const wait = t.mock.method(Atomics, 'wait', () => assert.fail('a readable config needs no delay'));
   const merge = ['pr', 'merge', '7', '--repo', 'example/pilot'];
   const create = ['pr', 'create', '--title', 'Fixture'];
   const mutation = ['api', 'graphql', '-f', 'query=mutation { x }'];
@@ -161,6 +272,7 @@ test('absent and empty custody allow merge, PR creation and unbound calls withou
     assert.equal(transport.mock.callCount(), 2);
   }
   assert.equal(run.mock.callCount(), 0);
+  assert.equal(wait.mock.callCount(), 0);
 });
 
 test('policy only receives canonical GitHub repos and cannot allow a different target', async t => {

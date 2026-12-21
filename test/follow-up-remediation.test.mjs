@@ -8726,8 +8726,11 @@ test('consumeNextFollowUpJob applies and pushes oss-readiness remediation before
   }
 });
 
-test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-dispatch push fails', async () => {
+for (const custodyHeld of [false, true]) test(`consumeNextFollowUpJob ${
+  custodyHeld ? 'retains local oss-readiness commit during a custody hold'
+    : 'rolls back local oss-readiness commit when pre-dispatch push fails'}`, async t => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const codexHome = path.join(rootDir, '.codex');
   const authPath = path.join(codexHome, 'auth.json');
   const scriptPath = path.join(rootDir, 'fixtures', 'audit-oss-readiness-hardcodes.py');
@@ -8745,6 +8748,8 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
     CODEX_AUTH_PATH: process.env.CODEX_AUTH_PATH,
     CODEX_CLI_PATH: process.env.CODEX_CLI_PATH,
     [OSS_READINESS_APPLY_SCRIPT_ENV]: process.env[OSS_READINESS_APPLY_SCRIPT_ENV],
+    AGENT_OS_CONFIG_PATH: process.env.AGENT_OS_CONFIG_PATH,
+    AGENT_OS_DEPLOY_CHECKOUT: process.env.AGENT_OS_DEPLOY_CHECKOUT,
   };
   process.env.HOME = rootDir;
   process.env.CODEX_HOME = codexHome;
@@ -8753,6 +8758,15 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
   process.env[OSS_READINESS_APPLY_SCRIPT_ENV] = scriptPath;
 
   try {
+    const config = path.join(rootDir, 'config.yaml');
+    if (custodyHeld) {
+      process.env.AGENT_OS_CONFIG_PATH = config;
+      process.env.AGENT_OS_DEPLOY_CHECKOUT = rootDir;
+      writeFileSync(config, 'version: 1\n');
+      const bin = path.join(rootDir, 'modules/worker-pool/bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(path.join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+    }
     await withAppContractDispatchServer(async ({ requests }) => withHqDispatchEnv(rootDir, async () => {
       const created = createFollowUpJob({ branch: 'fixture/remediation',
         rootDir,
@@ -8773,9 +8787,8 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
 
       const commands = [];
       let committed = false;
-      await assert.rejects(
-        () => consumeNextFollowUpJob({
-    guardStackedBaseImpl: async () => null,
+      const consume = () => consumeNextFollowUpJob({
+          guardStackedBaseImpl: async () => null,
           rootDir,
           promptTemplate: 'You are a remediation worker.',
           now: () => '2026-04-21T10:00:00.000Z',
@@ -8813,6 +8826,9 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
             }
             if (command === 'git' && args[2] === 'commit') {
               committed = true;
+              if (custodyHeld) {
+                writeFileSync(config, 'version: 1\nfactory_custody:\n  excluded_repositories: [laceyenterprises/clio]\n');
+              }
               return { stdout: '[codex/fix-pr-73 abc123] Apply oss-readiness remediation\n', stderr: '' };
             }
             if (command === 'git' && args[2] === 'rev-parse' && args[3] === 'HEAD') {
@@ -8844,9 +8860,20 @@ test('consumeNextFollowUpJob rolls back local oss-readiness commit when pre-disp
           spawnImpl: () => {
             throw new Error('legacy spawn path should not run when HQ dispatch is enabled');
           },
-        }),
-        /temporary network failure while pushing/
-      );
+        });
+      if (custodyHeld) {
+        const result = await consume();
+        assert.equal(result.reason, 'factory-custody-held');
+        assert.equal(result.job.status, 'pending');
+        assert.equal(result.job.remediationPlan.currentRound, 0);
+        assert.equal(result.job.remediationPlan.transientRetries, created.job.remediationPlan.transientRetries);
+        assert.equal(result.job.remediationPlan.retryHistory.at(-1).retryMetadata.localCommit, 'abc123');
+        assert.equal(committed, true);
+        assert.equal(commands.some(entry => entry[0] === 'git' && ['push', 'reset', 'clean'].includes(entry[3])), false);
+        assert.equal(requests.find(entry => entry.url === '/v1/dispatch'), undefined);
+        return;
+      }
+      await assert.rejects(consume, /temporary network failure while pushing/);
 
       assert.equal(requests.find((entry) => entry.url === '/v1/dispatch'), undefined);
       assert.ok(commands.some((entry) => entry[0] === 'git' && entry[3] === 'push'));

@@ -1,6 +1,6 @@
 import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { publicCoauthorIdentities } from '../public-git-identity.mjs';
-import { factoryCustodyExclusions, factoryCustodyHold, requireFactoryCustody } from '../factory-custody.mjs';
+import { factoryCustodyApplies, factoryCustodyHold, requireFactoryCustody } from '../factory-custody.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { loadEffectiveMergeAuthorityConfig } from '../ama/effective-policy.mjs';
@@ -108,7 +108,7 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       ...args, store, live, liveAdapter, ownerId,
     }) };
     return { liveAdapter, gitAdapter, checkReader, identitySurface, mergeSurface, recoveryAdapter,
-      journalPreInvocation: repository => factoryCustodyExclusions().includes(repository),
+      journalPreInvocation: factoryCustodyApplies,
       pageAdapter: createQueueInfrastructurePageAdapter({ deliverAlert: alert, env }),
       deliveryAdapters: { 'merge-action-receipt': createQueueMergeActionDelivery({ hqRoot }),
         'closure-audit': createQueueClosureAuditDelivery({ hqRoot }) },

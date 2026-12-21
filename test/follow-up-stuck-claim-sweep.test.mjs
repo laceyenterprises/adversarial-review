@@ -978,19 +978,35 @@ test('applyPreSpawnLifecycleGate: exhausted transient DIRTY setup requeues inste
   assert.match(logs[0], /dirty-pr-transient-requeued/);
 });
 
-test('applyPreSpawnLifecycleGate: a DIRTY custody hold requeues and refunds the round and retry budget', async () => {
+for (const [priorHolds, retryAfter] of [[1, '05:04'], [8, '05:32']]) test(
+  `applyPreSpawnLifecycleGate: DIRTY custody backoff after ${priorHolds} holds skips Git and refunds the round`, async t => {
   const rootDir = makeRoot();
   const workspaceDir = path.join(rootDir, 'workspace');
   mkdirSync(path.join(workspaceDir, '.git'), { recursive: true });
   const { job, jobPath } = seedInProgressJob(rootDir, {
     jobId: 'laceyenterprises__agent-os-pr-1232-dirty-held', prNumber: 1232,
   });
-  job.remediationPlan = { ...job.remediationPlan, currentRound: 2, transientRetries: 2 };
+  const priorEnv = { AGENT_OS_CONFIG_PATH: process.env.AGENT_OS_CONFIG_PATH, AGENT_OS_DEPLOY_CHECKOUT: process.env.AGENT_OS_DEPLOY_CHECKOUT };
+  process.env.AGENT_OS_CONFIG_PATH = path.join(rootDir, 'config.yaml');
+  process.env.AGENT_OS_DEPLOY_CHECKOUT = rootDir;
+  t.after(() => {
+    for (const [key, value] of Object.entries(priorEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  writeFileSync(process.env.AGENT_OS_CONFIG_PATH,
+    `version: 1\nfactory_custody:\n  excluded_repositories: [${job.repo}]\n`);
+  const bin = path.join(rootDir, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  job.remediationPlan = { ...job.remediationPlan, currentRound: 2, transientRetries: 2,
+    retryHistory: Array.from({ length: priorHolds }, () => ({ round: 2, retryMetadata: { code: 'factory-custody-held' } })) };
   writeFollowUpJob(jobPath, job);
   const result = await applyPreSpawnLifecycleGate({
     rootDir, job: { ...job, baseBranch: 'main', branch: 'feature/held' }, jobPath, workspaceDir,
     resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', mergeStateStatus: 'DIRTY' }),
-    dirtyMergeImpl: async () => { throw Object.assign(new Error('custody-excluded'), { code: 'FACTORY_CUSTODY_HELD' }); },
+    execFileImpl: async () => assert.fail('custody hold must precede the fetch and trial merge'),
     now: () => '2026-06-01T05:02:00.000Z',
     log: { warn() {} },
   });
@@ -1000,7 +1016,7 @@ test('applyPreSpawnLifecycleGate: a DIRTY custody hold requeues and refunds the 
   assert.equal(pending.status, 'pending');
   assert.equal(pending.remediationPlan.currentRound, job.remediationPlan.currentRound - 1);
   assert.equal(pending.remediationPlan.transientRetries, job.remediationPlan.transientRetries);
-  assert.equal(pending.remediationPlan.retryAfter, '2026-06-01T05:03:00.000Z');
+  assert.equal(pending.remediationPlan.retryAfter, `2026-06-01T${retryAfter}:00.000Z`);
   assert.equal(pending.remediationPlan.retryHistory.at(-1).retryMetadata.code, 'factory-custody-held');
 });
 

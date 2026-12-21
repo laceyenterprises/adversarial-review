@@ -824,7 +824,7 @@ beside the round's existing reply artifact:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `code` | string | `remediation-empties-pr-diff` for the preservation refusal. `public-identity-refused` when the public Git identity guard rejects outgoing history, including commits without configured bot attribution. `remediation-publication-unproven` includes interrupted pushes, successful push commands whose exact destination ref could not be confirmed, or a public identity guard that could not be evaluated (`public-identity-unavailable` is mapped to this code before any push). Lease and credential refusals keep their specific codes. |
+| `code` | string | `remediation-empties-pr-diff` for the preservation refusal. `public-identity-refused` when the public Git identity guard rejects outgoing history, including commits without configured bot attribution. `factory-custody-held` defers publication and requeues the round. `remediation-publication-unproven` includes interrupted pushes, successful push commands whose exact destination ref could not be confirmed, or a public identity guard that could not be evaluated (`public-identity-unavailable` is mapped to this code before any push). Lease and credential refusals keep their specific codes. |
 | `message` | string | Original diagnostic reason with GitHub credentials and local paths redacted. Stderr prints the same message; the reply-ready blocker keeps fixed public text. |
 | `pushExitCode`, `httpStatus` | optional integers | Positive guarded-push process exit code and GitHub HTTP error status when available. |
 | `stderrTail` | optional string | Last 2,048 UTF-8 bytes of guarded-push stderr after credential and local-path redaction. |
@@ -833,6 +833,7 @@ beside the round's existing reply artifact:
 | `previousHead` | string | Original reviewed head, matched to the job's `revisionRef` before reconciliation trusts the refusal. |
 | `protectedPaths` | optional string array | Repository-relative paths that triggered `remediation-protected-paths`. |
 | `reducedCandidateEmpty` | optional boolean | Set when restoring protected paths left the previous remote tree unchanged. |
+| `factoryCustody` | optional object | On a custody hold, records the guarded surface, resolved repository, policy generation and hold reason. |
 | `localCommit` | SHA or null | Pinned commit retained locally, including a reduced candidate selected before a failed push. |
 | `expectedRemoteSha` | SHA | Exact lease used by this invocation, including when failure precedes the push. |
 | `jobId`, `repo`, `prNumber` | string, string, integer | Job and PR identity for native follow-up invocations. |

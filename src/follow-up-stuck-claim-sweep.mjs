@@ -1,4 +1,4 @@
-import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
+import { FACTORY_CUSTODY_HOLD, factoryCustodyEnabled, factoryCustodyExclusions, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity } from './public-git-identity.mjs';
 import { isWorkerProcessRunning } from './remediation-worker-liveness.mjs';
 import { staleClaimMayBeReclaimed } from './remediation-job-ownership.mjs';
@@ -230,6 +230,7 @@ async function pushDirtyMergeWithRetry({
   publication,
   execFileImpl,
   retryDelaysMs = DIRTY_MERGE_PUSH_RETRY_DELAYS_MS,
+  fallbackExclusions,
 }) {
   const resolvedBranch = normalizeBranchName(branch);
   if (!resolvedBranch) {
@@ -244,11 +245,15 @@ async function pushDirtyMergeWithRetry({
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
     if (delays[attempt] > 0) await sleep(delays[attempt]);
     try {
-      if (factoryCustodyEnabled()) {
-        if (repo) await requireFactoryCustody(repo, 'follow-up-rehead-pr');
+      fallbackExclusions = factoryCustodyExclusions(process.env, fallbackExclusions);
+      if (factoryCustodyEnabled(fallbackExclusions)) {
+        if (repo) await requireFactoryCustody(repo, 'follow-up-rehead-pr', { exclusions: fallbackExclusions });
         const { stdout } = await execFileImpl('git',
           ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'], { maxBuffer: 1024 * 1024 });
-        for (const url of stdout.trim().split('\n')) await requireFactoryCustody(url, 'follow-up-rehead-push');
+        for (const url of stdout.trim().split('\n')) {
+          fallbackExclusions = factoryCustodyExclusions(process.env, fallbackExclusions);
+          await requireFactoryCustody(url, 'follow-up-rehead-push', { exclusions: fallbackExclusions });
+        }
       }
       const result = await execFileImpl('git', args, { maxBuffer: 10 * 1024 * 1024 });
       return { pushed: true, attempts: attempt + 1, result };
@@ -408,6 +413,8 @@ async function attemptDirtyMerge({
   branch,
   execFileImpl,
 }) {
+  let fallbackExclusions = factoryCustodyExclusions();
+  await requireFactoryCustody(repo, 'follow-up-rehead-preflight', { exclusions: fallbackExclusions });
   const resolvedBase = normalizeBranchName(baseBranch);
   if (!workspaceDir || !existsSync(join(workspaceDir, '.git'))) {
     throw new Error('DIRTY pre-spawn gate requires a checked-out git workspace');
@@ -425,6 +432,8 @@ async function attemptDirtyMerge({
     refs: [resolvedBase, resolvedBranch],
     execFileImpl,
   });
+  fallbackExclusions = factoryCustodyExclusions(process.env, fallbackExclusions);
+  await requireFactoryCustody(repo, 'follow-up-rehead-preflight', { exclusions: fallbackExclusions });
   const worktreeParent = mkdtempSync(join(tmpdir(), 'dirty-pr-merge-'));
   const worktreeDir = join(worktreeParent, 'worktree');
   let worktreeAdded = false;
@@ -461,6 +470,7 @@ async function attemptDirtyMerge({
         branch: resolvedBranch,
         publication,
         execFileImpl,
+        fallbackExclusions,
       });
       return { outcome: 'clean-merged', fetch, worktreeAdd, merge, push };
     } catch (err) {
@@ -1272,7 +1282,13 @@ async function applyPreSpawnLifecycleGate({
       const custodyHeld = err?.code === 'FACTORY_CUSTODY_HELD';
       if (custodyHeld || isDirtyMergeTransientExhaustedError(err)) {
         const requeuedAtMs = Date.parse(nowIso);
-        const retryAfter = new Date((Number.isFinite(requeuedAtMs) ? requeuedAtMs : Date.now()) + 60_000).toISOString();
+        const history = job.remediationPlan?.retryHistory || [];
+        let delayMs = 60_000;
+        for (let i = history.length - 1; custodyHeld && i >= 0 && delayMs < 30 * 60_000
+          && history[i].retryMetadata?.code === FACTORY_CUSTODY_HOLD; i--) {
+          delayMs = Math.min(2 * delayMs, 30 * 60_000);
+        }
+        const retryAfter = new Date((Number.isFinite(requeuedAtMs) ? requeuedAtMs : Date.now()) + delayMs).toISOString();
         const phase = err?.dirtyTransientPhase || 'unknown';
         const attempts = err?.dirtyTransientAttempts
           || err?.dirtyFetchAttempts
@@ -1281,7 +1297,7 @@ async function applyPreSpawnLifecycleGate({
           || err?.dirtyPushAttempts
           || err?.dirtyWorktreeRemoveAttempts
           || null;
-        const code = custodyHeld ? 'factory-custody-held' : 'dirty-merge-transient';
+        const code = custodyHeld ? FACTORY_CUSTODY_HOLD : 'dirty-merge-transient';
         const retryReason = custodyHeld ? `${code}: ${err.message}`
           : `DIRTY pre-spawn merge resolution hit transient ${phase} failure after ${attempts || 'unknown'} attempt(s): ${err?.message || err}`;
         const requeued = requeueInProgressFollowUpJobForRetry({

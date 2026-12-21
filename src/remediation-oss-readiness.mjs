@@ -1,4 +1,4 @@
-import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
+import { FACTORY_CUSTODY_HOLD, factoryCustodyEnabled, factoryCustodyExclusions, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityRefused } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { runWorkspaceGitWithTransientRetry } from './remediation-git-pr-io.mjs';
@@ -415,6 +415,15 @@ async function pushOssReadinessRemediationCommit({
   const options = { maxBuffer: 10 * 1024 * 1024, env: withGhGitCredentialEnv(env) };
   const networkGit = (args, overrides) => runWorkspaceGitWithTransientRetry(['-C', workspaceDir, ...args],
     { execFileImpl, repo, ownerRoute, options: { ...options, ...overrides } });
+  let scope = factoryCustodyExclusions(env);
+  const checkCustody = async (target, surface) => {
+    try { await requireFactoryCustody(target, surface, { env, exclusions: scope }); }
+    catch (error) {
+      if (error.code === 'FACTORY_CUSTODY_HELD') error.code = FACTORY_CUSTODY_HOLD;
+      throw error;
+    }
+  };
+  if (scope === null) await checkCustody(repo, 'remediation-oss-readiness-pr');
   let refspec = `HEAD:${pushTarget.ref}`;
   let lease = [];
   if (isPublicHygieneRepo(repo)) {
@@ -437,12 +446,16 @@ async function pushOssReadinessRemediationCommit({
     refspec = `${commitSha}:${pushTarget.ref}`;
     lease = [`--force-with-lease=${pushTarget.ref}:${previousHead}`, '--'];
   }
-  if (factoryCustodyEnabled()) {
-    await requireFactoryCustody(repo, 'remediation-oss-readiness-pr');
+  scope = factoryCustodyExclusions(env, scope);
+  if (factoryCustodyEnabled(scope)) {
+    await checkCustody(repo, 'remediation-oss-readiness-pr');
     const urls = (destination === pushTarget.remote ?
       (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', destination], options)).stdout.trim()
       : destination).split('\n');
-    for (const url of urls) await requireFactoryCustody(url, 'remediation-oss-readiness-push');
+    for (const url of urls) {
+      scope = factoryCustodyExclusions(env, scope);
+      await checkCustody(url, 'remediation-oss-readiness-push');
+    }
   }
   await networkGit(['push', ...lease, destination, refspec]);
   return {

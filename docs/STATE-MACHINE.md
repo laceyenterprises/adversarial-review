@@ -3311,9 +3311,13 @@ Key control points:
   except proven transient waits. Quota status read failures (via
   `harness-hold:<reason>` or an explicit `holdReason` regardless of outer reason) and
   `stacked-base-read-failed` refund the reservation; genuine quota exhaustion
-  still spends it. A refusal with reason `repair-in-place-owned` also refunds
-  and never pages: the pending repair epoch owns the PR, and the watcher
-  observes that epoch even when this watchdog owns the pass (REPAIROBSERVE-01).
+  still spends it. A pending repair epoch that owns the PR takes precedence
+  over watchdog Hammer recovery. The watchdog observes the repair on its
+  existing cadence and skips dispatch preflight. A repair that acquires
+  custody during preflight can still refuse at the final guard with
+  `repair-in-place-owned`, refunding the attempt without a watchdog page.
+  Recovery reconciles a repair against the head its live read observed and
+  waits for the next pass when the current head is unknown.
   Settled final rounds and exhausted review cycles route to
   HAM even when the reviewed head is older. The next ownerless observation
   pages with both outcomes' reasons in the message and payload. Unreadable ledger evidence

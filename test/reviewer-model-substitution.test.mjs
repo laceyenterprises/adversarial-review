@@ -2,12 +2,13 @@
 import './helpers/dispatch-files-preload.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { spawnReviewer } from '../src/reviewer-spawn-settle.mjs';
+import { resolveReviewerExecution } from '../src/reviewer-harness.mjs';
 import { chooseLiveCatalogModel } from '../src/reviewer-model-substitution.mjs';
 import { createCliDirectReviewerRuntimeAdapter } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
@@ -20,7 +21,7 @@ test('chooseLiveCatalogModel follows allowedModels order, not vendor order', () 
   assert.deepEqual(chooseLiveCatalogModel({
     allowedModels: ALLOWED, refusedModel: REFUSED,
     availableModels: ['Model C (High)', ' Model B (High) ', 'Other (High)'],
-  }), { model: 'Model B (High)', matchRule: 'exact' });
+  }), { model: 'Model B (High)', allowedModel: 'Model B (High)', matchRule: 'exact' });
 });
 
 test('chooseLiveCatalogModel never picks the refused model or an unlisted one', () => {
@@ -34,7 +35,7 @@ test('chooseLiveCatalogModel matches an unversioned alias of the allowlisted nam
   const allowedModels = ['Model 4 Neon (High)', 'Model 4 Carbon (High)'];
   assert.deepEqual(chooseLiveCatalogModel({
     allowedModels, refusedModel: 'Model 4 Neon (High)', availableModels: ['Model Carbon (High)', 'Model Neon (High)'],
-  }), { model: 'Model Neon (High)', matchRule: 'unversioned-alias' });
+  }), { model: 'Model Neon (High)', allowedModel: 'Model 4 Neon (High)', matchRule: 'unversioned-alias' });
   // Reverse: the allowlisted name has no number to drop.
   assert.equal(chooseLiveCatalogModel({
     allowedModels: ['Model Neon (High)'], refusedModel: 'gone', availableModels: ['Model 4 Neon (High)'],
@@ -107,7 +108,8 @@ test('a refusal offering an allowlisted model retries once on it and completes',
   assert.equal(begun.length, 2);
   assert.equal(begun[0].metadata.reviewerModelSubstitution, undefined);
   assert.deepEqual(begun[1].metadata.reviewerModelSubstitution, {
-    refusedModel: REFUSED, chosenModel: 'Model B (High)', source: 'live-catalog', matchRule: 'exact',
+    refusedModel: REFUSED, chosenModel: 'Model B (High)', allowedModel: 'Model B (High)',
+    source: 'live-catalog', matchRule: 'exact',
   });
 });
 
@@ -117,7 +119,8 @@ test('an unversioned vendor rename is recovered through the alias rule', async (
     results: [refusal(['Model Carbon (High)', 'Model Neon (High)'], 'Model 4 Neon (High)'), success],
   });
   assert.equal(result.ok, true);
-  assert.equal(calls[1].subjectContext.reviewerModelOverride, 'Model Neon (High)');
+  assert.equal(calls[1].subjectContext.reviewerModelOverride, 'Model 4 Neon (High)');
+  assert.equal(calls[1].subjectContext.reviewerOfferedModel, 'Model Neon (High)');
   assert.match(alerts[0].message, /\(unversioned-alias\)/);
   assert.equal(begun[1].metadata.reviewerModelSubstitution.matchRule, 'unversioned-alias');
 });
@@ -170,4 +173,31 @@ test('the cli-direct adapter hands the substitute to the reviewer child as its m
         reviewerAttribution: undefined, repo: 'example/synthetic', prNumber: 99 } }).catch(() => {});
     assert.equal(childEnv?.GEMINI_REVIEWER_MODEL, 'Model B (High)');
   } finally { await rm(rootDir, { recursive: true, force: true }); }
+});
+
+test('an offered alias crosses cli-direct and the child allowlist before vendor selection', async t => {
+  const allowed = ['Gemini 4 Neon (High)', 'Gemini 4 Carbon (High)'];
+  const offered = 'Gemini Neon (High)';
+  const { calls } = await run({ allowed, results: [refusal([offered], allowed[1]), success] });
+  const rootDir = await mkdtemp(join(tmpdir(), 'model-substitution-child-'));
+  t.after(() => rm(rootDir, { recursive: true, force: true }));
+  let childEnv;
+  const adapter = createCliDirectReviewerRuntimeAdapter({
+    rootDir, preflightImpl: null, resolveNodeBinImpl: () => 'node',
+    spawnCapturedImpl: async (_bin, _argv, options) => { childEnv = options.env; return { stdout: '', stderr: '' }; },
+  });
+  await adapter.spawnReviewer(calls[1]).catch(() => {});
+  assert.ok(childEnv);
+  const registry = { classes: { 'gemini-reviewer': { defaultModel: allowed[1], allowedModels: allowed } } };
+  await mkdir(join(rootDir, 'registry'));
+  await writeFile(join(rootDir, 'registry', 'worker-classes.json'), JSON.stringify(registry));
+  const env = { HQ_ROOT: rootDir, GEMINI_REVIEWER_MODEL: childEnv.GEMINI_REVIEWER_MODEL,
+    GEMINI_REVIEWER_OFFERED_MODEL: childEnv.GEMINI_REVIEWER_OFFERED_MODEL };
+  const options = { env, runtime: 'antigravity', log: {} };
+  assert.equal(resolveReviewerExecution('gemini', options).model, offered);
+  assert.equal(resolveReviewerExecution('gemini', { ...options, runtime: 'cli' }).model, allowed[0]);
+  assert.equal(resolveReviewerExecution('gemini', { ...options,
+    env: { ...env, GEMINI_REVIEWER_OFFERED_MODEL: 'Gemini Carbon (High)' } }).model, allowed[0]);
+  assert.throws(() => resolveReviewerExecution('gemini', { ...options,
+    env: { ...env, GEMINI_REVIEWER_MODEL: offered } }), { failureClass: 'reviewer-configuration-error' });
 });

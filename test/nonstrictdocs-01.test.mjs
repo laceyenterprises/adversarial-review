@@ -43,6 +43,12 @@ test('non-strict: a doc-surface advisory without codeRepair still defers (the pr
   assert.equal(editPlanExitCode(check(zeroBlocking, plan)), 20);
 });
 
+test('non-strict: a required canonical-docs repair cannot be deferred', () => {
+  const result = check(zeroBlocking, { ...plan, editKind: 'defer', codeRepair: 'canonical-docs', reason: 'Later.' });
+  assert.equal(result.action, 'correct');
+  assert.equal(result.reason, 'code-repair-invalid');
+});
+
 test('non-strict: a canonical-docs advisory plan on doc surfaces is accepted', () => {
   for (const path of ['docs/data-model/example.md', 'docs/data-model/catalog.d/example.json',
     'docs/architecture/STATE-MACHINES.md', 'modules/example/README.md',

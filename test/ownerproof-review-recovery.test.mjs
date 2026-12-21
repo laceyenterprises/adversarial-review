@@ -77,6 +77,24 @@ test('failed closer reconciliation logs a redacted error', async () => {
   assert.doesNotMatch(warnings[0], /secret123/);
 });
 
+for (const intent of ['dispatch', 'reconcile']) test(`overdue ${intent} reports a moved head without dispatching`, async () => {
+  const selected = { ...deadlineDecision, queue: { intent },
+    deadline: { ...deadlineDecision.deadline, class: 'recovery' } };
+  const result = await recoverOverdueOwnership({ rootDir: '/fixture', repo: 'example/repo', prNumber: 1,
+    enabled: true, now: '2026-10-27T10:30:00Z', env: {}, logger: {},
+    subject: { headSha: 'live', labels: [] },
+    reviewStateRow: { review_status: 'posted', reviewer_head_sha: 'live' },
+    readLaneImpl: () => ({ headSha: 'live', nextAction: selected }),
+    recoverImpl: async input => intent === 'reconcile'
+      ? { ...await input.reconcileCloser(), closerReconciled: true }
+      : { outcome: 'recovery-exhausted', amaClosureResult: await input.dispatchHammer({}) },
+    fetchCandidateImpl: async () => ({ headSha: 'moved', prState: 'open', labels: [] }),
+    dispatchImpl: () => assert.fail('an old head cannot dispatch'),
+  });
+  assert.equal(result.observedHeadSha, 'moved');
+  assert.ok(result.outcome, 'moved heads keep the recovery pass from falling through to stale discovery');
+});
+
 test('legacy snapshot observations recognize string and GitHub object hold labels equally', () => {
   const select = labels => nextAction(deriveNextActionSnapshot({ head: 'live',
     observedAt: '2026-10-27T10:30:00Z', anchors: { firstActionableAt: '2026-10-27T10:00:00Z' },

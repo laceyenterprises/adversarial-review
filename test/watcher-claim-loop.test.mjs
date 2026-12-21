@@ -5958,11 +5958,12 @@ test('OWNERDEADLINE-01: every open subject visits deadline recovery before revie
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-for (const pending of [true, false]) test(`REPAIROBSERVE-01: exhausted ownership recovery still observes a launchless repair epoch (${pending ? 'pending epoch' : 'no epoch'})`, () => {
+for (const [pending, observed] of [[true, 'same'], [false, 'same'], [true, 'moved'], [true, 'unknown']]) test(`REPAIROBSERVE-01: exhausted ownership recovery still observes a launchless repair epoch (${pending}, ${observed} head)`, () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-repair-observe-'));
   try {
     const repairUrl = fileUrl('src', 'repair-epochs.mjs');
     const head = 'b'.repeat(40);
+    const liveHead = observed === 'unknown' ? null : observed === 'moved' ? 'c'.repeat(40) : head;
     const rootDir = path.join(tmp, 'repair-root');
     const wrapper = `
       import * as actual from ${JSON.stringify(`${repairUrl}?actual`)};
@@ -5981,7 +5982,7 @@ for (const pending of [true, false]) test(`REPAIROBSERVE-01: exhausted ownership
     const loaderPath = path.join(tmp, 'loader.mjs'), registerPath = path.join(tmp, 'register.mjs'), runnerPath = path.join(tmp, 'runner.mjs');
     writeFileSync(loaderPath, buildLoaderSource({ subjectHeads: { 101: head }, deadlineRecoverySource: `
       export async function recoverOwnerlessReview() { return null; }
-      export async function recoverOverdueOwnership() { return { outcome: 'recovery-exhausted' }; }
+      export async function recoverOverdueOwnership() { return { outcome: 'recovery-exhausted', observedHeadSha: ${JSON.stringify(liveHead)} }; }
     ` }).replace('  return nextLoad(url, context);',
       `  if (url === ${JSON.stringify(repairUrl)}) {
         return { format: 'module', shortCircuit: true, source: ${JSON.stringify(wrapper)} };
@@ -6003,11 +6004,12 @@ for (const pending of [true, false]) test(`REPAIROBSERVE-01: exhausted ownership
         const { pendingRepairEpoch } = await import('${repairUrl}?actual');
         const epoch = pendingRepairEpoch(${JSON.stringify(rootDir)},
           { repo: 'laceyenterprises/adversarial-review', prNumber: 101 });
-        assert.deepEqual(globalThis.repairObservations, ['${head}']);
-        if (${pending}) {
+        assert.deepEqual(globalThis.repairObservations || [], ${JSON.stringify(liveHead ? [liveHead] : [])});
+        if (${pending && !!liveHead}) {
           assert.equal(epoch.ownerState, 'absent');
           assert.equal(Number.isFinite(Date.parse(epoch.ownerObservedAt)), true);
-        } else assert.equal(epoch, null);
+        } else if (${pending}) assert.equal(epoch.ownerObservedAt, undefined);
+        else assert.equal(epoch, null);
         // The recovery-owned return is unchanged: nothing is admitted or claimed.
         assert.ok(!claims.some(claim => claim.prNumber === 101));
         assert.ok(!(globalThis.__watcherClaimLoopReviewerSpawns || []).some(s => s.subjectContext?.prNumber === 101));

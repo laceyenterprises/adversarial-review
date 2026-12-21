@@ -1,10 +1,13 @@
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createGitHubPRCommentsAdapter } from './adapters/comms/github-pr-comments/index.mjs';
+import { createReviewerRuntimeAdapterByName } from './adapters/reviewer-runtime/index.mjs';
+import { codexReviewerAccountForGrounding, readCorporateCodexQuotaCooldown } from './codex-account-routing.mjs';
 import { fetchLatestLabelEvent } from './github-label-events.mjs';
 import { buildDeliveryKey } from './identity-shapes.mjs';
 import { parseSubjectExternalId } from './adapters/subject/github-pr/index.mjs';
 import { createRepoPermissionResolver, hasRepositoryWritePermission, resolveTrustedIdentityAllowlist } from './untrusted-pr-gate.mjs';
-import { EXTERNAL_CONTRIBUTION_LABEL, EXTERNAL_REVIEW_REQUEST_LABEL, externalAuthorBlockReason } from './watcher-title-guardrails.mjs';
+import { EXTERNAL_CONTRIBUTION_LABEL, EXTERNAL_REVIEW_REQUEST_LABEL, externalAuthorBlockReason, externalContributionsEnabled } from './watcher-title-guardrails.mjs';
 
 const WELCOME = 'Thanks for contributing! A maintainer reviews outside contributions. Automation will not close or merge this pull request.\n\n<!-- external-contribution-welcome -->';
 const ADVISORY_PROBE_INTERVAL_MS = 15 * 60_000;
@@ -131,4 +134,50 @@ export function createExternalContributionHandler({
     }
   }
   return { classifyAuthor, observe };
+}
+
+export function createExternalContributionDiscovery({
+  db, rootDir, config, primaryDomainId, execFileImpl, readWatcherDrainState, detachedReviewerDispatchTracker,
+}) {
+  let handler;
+  return function beginPoll(octokit, quotaPoll, poolConfig) {
+    let fleetIdentities;
+    const canReview = () => !readWatcherDrainState().active
+      && (detachedReviewerDispatchTracker.activeCounts().get('__total__') || 0) < poolConfig.maxConcurrent;
+    async function reviewAccount() {
+      const grounding = await quotaPoll.getGrounding();
+      const corporateExhausted = Boolean(readCorporateCodexQuotaCooldown(rootDir));
+      const account = codexReviewerAccountForGrounding(grounding, { corporateExhausted });
+      if (account.hold || account.pooled || (corporateExhausted && account.provider === 'codex-corp')) return null;
+      return account.provider;
+    }
+    return (repoPath, domainId) => {
+      if (!externalContributionsEnabled(config, repoPath)) return null;
+      fleetIdentities ??= resolveTrustedIdentityAllowlist();
+      if (!handler) {
+        const runtime = createReviewerRuntimeAdapterByName('cli-direct', {
+          rootDir, reviewerProcessPath: join(rootDir, 'src', 'external-advisory-reviewer.mjs'),
+        });
+        handler = createExternalContributionHandler({
+          db, rootDir, octokit, execFileImpl,
+          async spawnReviewer({ repo, prNumber, headSha, sessionUuid, eventId, codexBrokerProvider }) {
+            const pending = runtime.spawnReviewer({ model: 'codex', sessionUuid, subjectContext: {
+              repo, prNumber, reviewerModel: 'codex', reviewerHeadSha: headSha,
+              botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', externalAdvisoryEventId: eventId, codexBrokerProvider,
+            } });
+            detachedReviewerDispatchTracker.track({ candidate: { repoPath: repo, prNumber, reviewerModel: 'codex' }, promise: pending });
+            const result = await pending;
+            if (!result.ok) throw new Error(`reviewer exited with status ${result.exitCode}`);
+          },
+        });
+      }
+      return {
+        classifyAuthor: pr => handler.classifyAuthor(pr, fleetIdentities),
+        // Multiple domains may discover the same PR, but the primary owns intake.
+        observe: domainId === primaryDomainId
+          ? snapshot => handler.observe(snapshot, { fleetIdentities, canReview, reviewAccount })
+          : () => {},
+      };
+    };
+  };
 }

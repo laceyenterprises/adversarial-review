@@ -376,6 +376,8 @@ import { evaluateMergeEligibility } from ${href('src/ama/merge-eligibility.mjs')
 import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from ${href('src/checks-summary.mjs')};
 import { createHash } from 'node:crypto';
 import { tenureHeadNeedsReview } from ${href('src/pr-tenure.mjs')};
+import { externalContributionBlockReason as readExternalAuthorBlock } from ${href('src/watcher-title-guardrails.mjs')};
+const externalContributionBlockReason = (repo, prNumber) => readExternalAuthorBlock(repo, prNumber, { config: {} });
 import { resolveRequiredCheckContextsFromCfg } from ${href('src/ama/required-check-contexts.mjs')};
 import { finalizedUnknownDefersToCi, readUnknownValidationReceipt, unknownValidationCiGate } from ${href('src/ama/local-validation-unknown.mjs')};
 const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(liveHead)}, state: 'OPEN', mergeable: ${JSON.stringify(mergeable)},

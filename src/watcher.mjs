@@ -1,6 +1,4 @@
-import { codexReviewerAccountForGrounding, readCorporateCodexQuotaCooldown } from './codex-account-routing.mjs';
-import { createExternalContributionHandler } from './watcher-external-contributions.mjs';
-import { externalContributionsEnabled } from './watcher-title-guardrails.mjs';
+import { createExternalContributionDiscovery } from './watcher-external-contributions.mjs';
 import { watcherServiceTokenForRequest, checkReviewServiceIdentityAtBoot, observeReviewServiceToken } from './github-identity-boot.mjs';
 import { githubTokenForTarget } from './github-owner-token.mjs';
 import { createRepositoryRefresher, prewarmWatcherRepositoryTokens } from './watcher-repository-discovery.mjs';
@@ -116,7 +114,7 @@ import { reconcileDuplicateFamilyLabels, runDuplicateFamilyCensusForWatcher } fr
 import { runAgyReviewerStartupChecks, warnIfAntigravityReviewerAuthUnavailable } from './watcher-agy-startup-preflight.mjs';
 import { startArgusSecurityDrainForWatcherTick } from './argus-security-drain.mjs';
 import { createCompositeOperatorSurface } from './adapters/operator/index.mjs';
-import { createPrTrustGate, resolveTrustedIdentityAllowlist } from './untrusted-pr-gate.mjs';
+import { createPrTrustGate } from './untrusted-pr-gate.mjs';
 import {
   MERGE_AGENT_DISPATCHED_LABEL,
   OPERATOR_APPROVED_LABEL,
@@ -218,10 +216,7 @@ import {
 } from './reviewer-failure-classification.mjs';
 import { quotaHoldDecision } from './quota-exhaustion.mjs';
 import { isTransientGhError } from './gh-cli.mjs';
-import {
-  recoverReviewerRunRecords,
-  createReviewerRuntimeAdapterByName,
-} from './adapters/reviewer-runtime/index.mjs';
+import { recoverReviewerRunRecords } from './adapters/reviewer-runtime/index.mjs';
 import { loadDomainRegistry } from './domain-registry.mjs';
 import {
   classifyReviewerFailure,
@@ -1100,17 +1095,16 @@ function createWatcherOperatorSurface() {
     },
   });
 }
-
 // ── Org repo discovery ───────────────────────────────────────────────────────
 
 let activeRepos = config.repos ?? [];
-let externalContributionHandler = null;
+const beginExternalContributionDiscovery = createExternalContributionDiscovery({ db, rootDir: ROOT, config,
+  primaryDomainId: WATCHER_PRIMARY_DOMAIN_ID, execFileImpl: execFileAsync, readWatcherDrainState, detachedReviewerDispatchTracker });
 const withWatcherClosureStatus = run => withClosureLaunchStatusBatch(ROOT, () => listActiveAmaCloserDispatches(ROOT)
   .map(record => record.launchRequestId).filter(Boolean), run);
 const adversarialGateBranchProtectionChecker = createBranchProtectionChecker({
   execFileImpl: execFileAsync,
 });
-
 const refreshRepositories = createRepositoryRefresher({ config, db, rootDir: ROOT,
   additionalStateDir: ADVERSARIAL_REVIEW_STATE_DIR, recordApiCall, apiStatusFromResult,
   apiStatusFromError, deliverAlert: defaultDeliverAlert, clientForOrg: ownerScopedOrgClient,
@@ -1272,52 +1266,16 @@ async function pollOnceWithinBudget(
       domainRepoWork.push({ domainAdapterSet, repoPath });
     }
   }
-
   reviewerRefillContexts.clear();
-  let fleetIdentities;
-  const canReviewExternal = () => !readWatcherDrainState().active
-    && (detachedReviewerDispatchTracker.activeCounts().get('__total__') || 0) < reviewerPoolConfig.maxConcurrent;
-  async function externalReviewAccount() {
-    const grounding = await reviewerQuotaPoll.getGrounding();
-    const corporateExhausted = Boolean(readCorporateCodexQuotaCooldown(ROOT));
-    const account = codexReviewerAccountForGrounding(grounding, { corporateExhausted });
-    if (account.hold || account.pooled || (corporateExhausted && account.provider === 'codex-corp')) return null;
-    return account.provider;
-  }
+  const externalContributionsFor = beginExternalContributionDiscovery(octokit, reviewerQuotaPoll, reviewerPoolConfig);
   for (const { domainAdapterSet, repoPath } of domainRepoWork) {
     const domainId = domainAdapterSet.domainId;
     const domainReviewerRuntimeAdapter = domainAdapterSet.reviewerRuntimeAdapter;
     const [owner, repo] = repoPath.split('/');
-    const externalEnabled = externalContributionsEnabled(config, repoPath);
-    if (externalEnabled) fleetIdentities ??= resolveTrustedIdentityAllowlist();
-    if (externalEnabled && !externalContributionHandler) {
-      const runtime = createReviewerRuntimeAdapterByName('cli-direct', {
-        rootDir: ROOT, reviewerProcessPath: join(ROOT, 'src', 'external-advisory-reviewer.mjs'),
-      });
-      externalContributionHandler = createExternalContributionHandler({
-        db, rootDir: ROOT, octokit, execFileImpl: execFileAsync,
-        async spawnReviewer({ repo, prNumber, headSha, sessionUuid, eventId, codexBrokerProvider }) {
-          const pending = runtime.spawnReviewer({ model: 'codex', sessionUuid, subjectContext: {
-            repo, prNumber, reviewerModel: 'codex', reviewerHeadSha: headSha,
-            botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', externalAdvisoryEventId: eventId, codexBrokerProvider,
-          } });
-          detachedReviewerDispatchTracker.track({ candidate: { repoPath: repo, prNumber, reviewerModel: 'codex' }, promise: pending });
-          const result = await pending;
-          if (!result.ok) throw new Error(`reviewer exited with status ${result.exitCode}`);
-        },
-      });
-    }
     const subjectAdapter = createGitHubPRSubjectAdapter({
       octokit,
       repos: [repoPath],
-      externalContributions: externalEnabled ? {
-        classifyAuthor: pr => externalContributionHandler.classifyAuthor(pr, fleetIdentities),
-        // Multiple domains may discover the same PR, but the primary owns intake.
-        observe: domainId === WATCHER_PRIMARY_DOMAIN_ID
-          ? snapshot => externalContributionHandler.observe(snapshot, { fleetIdentities,
-            canReview: canReviewExternal, reviewAccount: externalReviewAccount })
-          : () => {},
-      } : null,
+      externalContributions: externalContributionsFor(repoPath, domainId),
       rootDir: ROOT,
       observeRepository: repository => observeRepositoryIdentity({ db, rootDir: ROOT,
         additionalStateDir: ADVERSARIAL_REVIEW_STATE_DIR, repository }),

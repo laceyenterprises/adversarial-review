@@ -21,3 +21,6 @@ maintainer permission, exact-head event binding, advisory request caps and
 shared merge eligibility refusal. The remediation fixtures also exercise
 unverified author recovery without intake effects, the fast-merge pending
 disposition, reviewer refill holds, advisory probe pacing and quota deferral.
+The CI repair keeps advisory discovery setup in the external-contributions module
+and updates the offline watcher, hammer and registry fixtures for the new entry
+points.

@@ -269,11 +269,14 @@ function runAmaCheck(tmp, {
   reviewCycleExhausted = null,
   tenureReview = false,
   rootDir = null,
+  configExtra = '',
+  preload = null,
   env = {},
 }) {
   const paths = writeFixtureFiles(tmp, { protectionBody, prPatch, reviews });
   if (timeline !== null) writeJson(paths.timeline, timeline);
   const configPath = writeConfig(tmp, { branchProtectionRequired, strictNonBlockingRemediation });
+  if (configExtra) writeFileSync(configPath, configExtra, { flag: 'a' });
   const extraArgs = [];
   if (tenureReview) extraArgs.push('--tenure-review');
   if (hamTerminalRemediation) {
@@ -327,6 +330,7 @@ function runAmaCheck(tmp, {
   return spawnSync(
     process.execPath,
     [
+      ...(preload ? ['--import', preload] : []),
       AMA_CHECK,
       '--pr', paths.pr,
       '--reviews', paths.reviews,
@@ -559,6 +563,83 @@ test('HAMLATEAUDIT-01: ama-check refuses an old-head terminal audit after a new 
     assert.equal(verdict.trace.hamTerminalRemediation.ok, false);
     assert.equal(verdict.trace.verdict.nonBlockingFindings.count, 1,
       'latest applicable exact-head review must also supply the standing findings');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('ama-check resolves public HAM recovery from durable cap, configured publisher and private opener', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'ama-check-public-resume-'));
+  try {
+    const db = openReviewStateDb(tmp);
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, revision_ref,
+      review_status, failure_message) VALUES (?, 1234, ?, 'codex', 'open', ?, 'failed', '[review-cycle-cap] fixture')`)
+      .run(REPO, '2026-06-13T12:00:00Z', HEAD_SHA);
+    db.close();
+    const denylist = join(tmp, 'denylist');
+    writeFileSync(denylist, 'fixture only\n');
+    const branch = 'work-public-fixture';
+    const publisher = 'fixture-publisher[bot]';
+    const dispatchClient = new URL('../src/dispatch-read-client.mjs', import.meta.url).href;
+    const preload = join(tmp, 'private-receipt.mjs');
+    writeFileSync(preload, `
+import assert from 'node:assert/strict';
+import { dispatchReadTransport } from ${JSON.stringify(dispatchClient)};
+dispatchReadTransport.lookup = async selector => {
+  const envelope = { schema_version: 1, status: 'found', complete: true };
+  if (selector.observation === 'provenance') {
+    assert.equal(selector.repo, ${JSON.stringify(REPO)});
+    assert.equal(selector.pr_number, 1234);
+    return { ...envelope, observation: 'provenance', mutation_authority: false,
+      scope_complete: false, next_offset: null, items: [{ launch_request_id: 'lrq_opener',
+        repo: selector.repo, pr_number: 1234, branch: ${JSON.stringify(branch)} }] };
+  }
+  assert.deepEqual(selector, { launch_request_ids: ['lrq_opener'] });
+  return { ...envelope, roots: ['lrq_opener'], retry_edges: [],
+    items: [{ launch_request_id: 'lrq_opener', target_repo: ${JSON.stringify(REPO)},
+      ticket_ref: 'PR-OPENER-FIXTURE', ticket_identity: { version: 1, state: 'present' } }] };
+};
+`);
+    const auditBody = [
+      `HAM-Terminal-Remediation-Head: ${HAM_SHA}`,
+      `HAM-Base-Head: ${HEAD_SHA}`,
+      `HAM-Validated-Head: ${HAM_SHA}`,
+      'Remediated-Findings: 0 addressed (0 blocking, 0 non-blocking)',
+      'Closed-By: hammer (adversarial-pipe-mode)',
+    ].join('\n');
+    const options = {
+      branchProtectionRequired: true,
+      protectionBody: '{ "required_status_checks": { "contexts": ["agent-os/adversarial-gate"] } }',
+      prPatch: { headRefOid: HAM_SHA, headRefName: branch, labels: [] },
+      hamTerminalRemediation: hamTerminalEvidence({ auditBody }),
+      publishedCommit: { ...hamCommitFixture({ author: publisher }), commit: { message: 'Repair branch' } },
+      preload,
+      configExtra: `
+worker_pool:
+  public_hygiene:
+    repos: ["${REPO}"]
+    denylist_path: ${JSON.stringify(denylist)}
+    identities:
+      hammer:
+        name: Fixture publisher
+        email: "123+${publisher}@users.noreply.github.com"
+`,
+    };
+    const recovered = runAmaCheck(tmp, options);
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.deepEqual(JSON.parse(recovered.stdout).reasons, [], recovered.stdout);
+    assert.doesNotMatch(recovered.stdout, /PR-OPENER-FIXTURE/);
+
+    const refused = runAmaCheck(tmp, { ...options, reviews: [{
+      state: 'COMMENTED', body: SETTLED_COMMENT_BODY, author: AUTHORITATIVE_REVIEWER,
+      submittedAt: '2026-06-13T12:00:00Z', commit: { oid: HEAD_SHA },
+    }, {
+      state: 'CHANGES_REQUESTED', body: BLOCKING_COMMENT_BODY, author: CLAUDE_REVIEWER,
+      submittedAt: '2026-06-13T12:01:00Z', commit: { oid: HAM_SHA },
+    }] });
+    assert.equal(refused.status, 0, refused.stderr);
+    assert.ok(JSON.parse(refused.stdout).reasons.includes('stale-review-head'), refused.stdout);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

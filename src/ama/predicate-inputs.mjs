@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
 import { CLOSURE_GATE_BUDGET_MS, classifyClosureGateFailure, closureGateClock, readClosureGateSync } from './closure-gate-read.mjs';
 
-export const PREDICATE_PR_FIELDS = 'number,headRefOid,state,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,author,baseRefName';
+export const PREDICATE_PR_FIELDS = 'number,headRefOid,state,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,author,baseRefName,headRefName';
 // HAMBG-02 wording: a free-plan private repository (403), and a repository
 // whose base has no classic protection (404). ama-check classifies both inputs.
 const PLAN_UNAVAILABLE = /branch protection.*(not available|upgrade|plan)|upgrade.*branch protection|protected branches.*(not available|upgrade|plan)|upgrade to github pro|make this repository public/i;

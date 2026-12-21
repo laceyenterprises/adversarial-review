@@ -540,6 +540,14 @@ full PR diff. The delta-review fixture checks that earlier advisories
 are supplied for revalidation at the new head. The backlog fixture enrolls
 only the latest delivered review's advisories.
 
+On a public-hygiene repository with a spent review budget, a legacy closer
+can finish an already-published head using an authenticated Hammer terminal
+audit that binds both the reviewed and live SHAs. The private PR-open launch
+verifies ticket attribution. The live merge predicate rechecks the same head
+binding, reviews and required CI before transport. The offline fixtures cover
+the captured stale-head refusal and the blocker, red CI, foreign author and
+wrong range refusals. Newly published closer heads still transfer to review.
+
 Merge-ready exact heads with durable identity absence retain page ownership
 under `daemon-identity-absent-parked` and record one stable park observation per
 pass. Unverified exact-head attestations retain the fail-closed hammer handoff.

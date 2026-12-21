@@ -450,9 +450,13 @@ const ciCost = checksConclusion === 'SUCCESS' ? await fetchCiCost({ repo, prNumb
 }) : null;
 let terminalReviewProof = null;
 let reviewValidatedAt = null;
+let terminalHeadAuthority = null;
 if (reviewProofRequired && checksConclusion === 'SUCCESS' && open && headMatches) {
   const verdict = JSON.parse(readFileSync(process.env.HAM_REVIEW_VERDICT_FILE, 'utf8'));
   reviewValidatedAt = verdict.trace?.hamTerminalRemediation?.auditComment?.createdAt ?? null;
+  if (verdict.eligible === true && verdict.trace?.hamTerminalRemediation?.ok === true) {
+    terminalHeadAuthority = verdict.trace?.headMatch?.terminalAuthority ?? null;
+  }
   terminalReviewProof = await closerReviewProof({
     snapshot: rollup, repo, prNumber, rootDir: '<<ROOT_DIR>>', headSha: expectedHead, validatedAt: reviewValidatedAt,
     operatorLogins: cfg?.operatorLogins, get: createHistoryReader({ hammerToken: true }),
@@ -463,10 +467,11 @@ if (reviewProofRequired && checksConclusion === 'SUCCESS' && open && headMatches
 const eligibility = evaluateMergeEligibility({
   externalContributionBlock: await externalContributionBlockReason(repo, prNumber),
   terminalReviewProof,
+  terminalHeadAuthority,
   ciCost,
   reviewedHead: '<<REVIEWED_SHA>>',
   strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
-  verdict: 'settled-success',
+  verdict: terminalHeadAuthority ? 'ham_terminal_remediation_validated' : 'settled-success',
   leaseHeld: true,
   requiredChecks: checks,
   requiredCheckContexts: requiredContexts,
@@ -671,7 +676,7 @@ ham_validate_ci_retry() {
   ham_renew_ci_retry_lease || { HAM_PHASE_OUTCOME=merge-lease-lost; return 1; }
   ham_publish_phase || return $?
   HAM_PHASE_OUTCOME=retry-predicate-not-eligible
-  ham_pr --json number,headRefOid,state,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,author,baseRefName > "<<RUN_DIR>>/pr-after.json" || return 1
+  ham_pr --json number,headRefOid,state,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,author,baseRefName,headRefName > "<<RUN_DIR>>/pr-after.json" || return 1
   ham_pr --json reviews > "<<RUN_DIR>>/reviews.json" || return 1
   ham_gh api "repos/<<REPO>>/issues/<<PR_NUMBER>>/timeline" --paginate > "<<RUN_DIR>>/timeline.json" || return 1
   ham_gh api "repos/<<REPO>>/commits/$POST_REMEDIATION_SHA" > "<<RUN_DIR>>/commit.json" || return 1

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ama-audit",
+      "path": "docs/data-model/ama-audit.md",
+      "publicTerminalHeadAuthority": "Optional attempts[].eligibilityTrace.trace.headMatch.terminalAuthority records the reviewedHead and headSha pair. The live writer uses its fresh in-lease predicate output, head, review and CI evidence.",
+      "publicTerminalDiagnostics": "Optional booleans publicTerminalAudit, unresolvedBlockingClaim, docCurrency.changedFilesMatch, docCurrency.auditListsChangedFiles and docCurrency.statusOk under attempts[].eligibilityTrace.trace.hamTerminalRemediation. The private ticket stays in publication attribution records."
+    }
+  ]
+}

@@ -135,6 +135,8 @@ export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
  * @property {('external-contribution'|'external-author-unverified'|'external-contribution-config-unavailable'|null)=} externalContributionBlock External route refusal.
  * @property {string=}  candidateHead   The live PR head SHA being considered.
  * @property {string=}  reviewedHead    SHA of the posted verdict for a code PR.
+ * @property {{reviewedHead: string, headSha: string}=} terminalHeadAuthority
+ *                                      Head binding from the in-lease HAM predicate.
  * @property {Object=}  ciCost          Exact-head CI-cost evidence.
  * @property {'blocking'|'advisory'=} ciCostMode Mode selected by the caller.
  * @property {string=}  validatedHead   The head SHA that was validated (reviewed /
@@ -274,7 +276,13 @@ export function evaluateMergeEligibility(state = {}) {
     && state.docsFastPath?.headSha === state.candidateHead
     && Boolean(state.docsFastPath?.baseSha) && state.docsFastPath.reviewRequested !== true
     && !docsReviewRequested(state);
-  if (!docsAuthority && Object.hasOwn(state, 'reviewedHead') && state.reviewedHead !== state.candidateHead) reasons.push('stale-review-head');
+  const terminalAuthority = state.verdict === 'ham_terminal_remediation_validated'
+    && state.terminalReviewProof?.ok === true && Boolean(state.reviewedHead) && Boolean(state.candidateHead)
+    && state.terminalHeadAuthority?.reviewedHead === state.reviewedHead
+    && state.terminalHeadAuthority.headSha === state.candidateHead
+    && state.terminalHeadAuthority.headSha === state.validatedHead;
+  if (!docsAuthority && !terminalAuthority && Object.hasOwn(state, 'reviewedHead')
+      && state.reviewedHead !== state.candidateHead) reasons.push('stale-review-head');
   if (!verdictEligible(state?.verdict) && !operatorOverride && !docsAuthority) reasons.push('verdict-not-eligible');
   if (!ciGreen) reasons.push('ci-not-green');
   // A closed/merged PR is a definite `pr-not-mergeable` even while GitHub still

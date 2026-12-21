@@ -43,6 +43,39 @@ process.stdout.write(${JSON.stringify(recordedFixture('github-token-refresh'))})
 }
 const rejected = () => Object.assign(new Error('gh: Bad credentials (HTTP 401)'), { stderr: 'Bad credentials', code: 1 });
 
+for (const mode of ['async', 'sync']) test(`${mode}: an unknown custody scope survives a credential retry`, async t => {
+  const f = fixture(t);
+  const config = join(f.dir, 'config.yaml');
+  const custodyEnv = { AGENT_OS_CONFIG_PATH: config, AGENT_OS_DEPLOY_CHECKOUT: f.dir };
+  const prior = Object.fromEntries(Object.keys(custodyEnv).map(key => [key, process.env[key]]));
+  Object.assign(process.env, custodyEnv);
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  writeFileSync(config, 'version: 1\nfactory_custody: [');
+  allowFixtureCustody(f.dir);
+  let calls = 0;
+  const execute = () => {
+    assert.equal(++calls, 1, 'policy must run again before a retry can send');
+    writeFileSync(config, 'version: 1\n');
+    writeFileSync(join(f.dir, 'modules/worker-pool/bin/hq'), '#!/bin/sh\nexit 75\n');
+    throw rejected();
+  };
+  const args = ['api', '--method', 'POST', 'repos/fixture/repo/issues/42/comments'];
+  await assert.rejects(async () => mode === 'async'
+    ? meteredExecFile(execute, 'gh', args, { env: f.env, hammerToken: true })
+    : meteredExecFileSync(execute, 'gh', args, { env: f.env, hammerToken: true }), {
+    code: 'FACTORY_CUSTODY_HELD',
+    factoryCustody: { surface: 'review-service-gh', repository: 'fixture/repo', generation: null,
+      reason: 'custody-config-unavailable' },
+  });
+  assert.equal(calls, 1);
+  assert.equal(f.count(), 2);
+});
+
 test('a metered hammer write can decline auth replay and still redact errors', async t => {
   const f = fixture(t);
   allowFixtureCustody(f.dir);

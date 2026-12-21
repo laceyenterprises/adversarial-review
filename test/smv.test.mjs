@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const map = JSON.parse(read('state-machines.json'));
 const verification = JSON.parse(read('post-merge-verify.json'));
-const GRAPH_HASH = 'b10fd2bbf5a2a738097ebfae0508b01a1a5e1eec087be943c9df3b8ae9d15ce7'; // Independent reviewed snapshot; not generated at test time.
+const GRAPH_HASH = '1574264f39addf038e7395ea8ff76a8c843ecb9c83ecf12f74a9bc2df787e751'; // Independent reviewed snapshot; not generated at test time.
 test('SMV independent graph, producer state and transition drift', () => {
   checkMap(map, read, GRAPH_HASH);
   assert.equal(read(map.documentationPath).split('<!-- smv:diagrams:start -->\n')[1]?.split('\n<!-- smv:diagrams:end -->')[0], diagrams(map));

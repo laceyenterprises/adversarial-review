@@ -219,10 +219,12 @@ function githubCommand(args) {
   return command;
 }
 
-export function ghCreateRepositoryScope(args) {
+export function ghCreateRepositoryScope(args, fallbackExclusions) {
   const command = githubCommand(args);
-  return args[command] === 'pr' && args[command + 1] === 'create' && !args.some(arg =>
-    /^(?:--repo(?:=|$)|-R)/.test(arg)) ? factoryCustodyExclusions() : [];
+  if (args[command] === 'pr' && args[command + 1] === 'create' && !args.some(arg =>
+    /^(?:--repo(?:=|$)|-R)/.test(arg))) {
+    return factoryCustodyExclusions(process.env, fallbackExclusions);
+  }
 }
 
 function ghWrite(args, { input, cwd, env = process.env, factoryCustodyRepo } = {}) {
@@ -290,8 +292,7 @@ function ghWrite(args, { input, cwd, env = process.env, factoryCustodyRepo } = {
   return { transport, target };
 }
 
-export async function checkGhFactoryWrite(args, options, fallbackExclusions) {
-  const scope = factoryCustodyExclusions(process.env, fallbackExclusions);
+export async function checkGhFactoryWrite(args, options, scope = factoryCustodyExclusions()) {
   if (!factoryCustodyEnabled(scope)) return args;
   const { transport, target } = ghWrite(args, options);
   if (target !== undefined) await requireFactoryCustody(target, 'review-service-gh',
@@ -299,8 +300,7 @@ export async function checkGhFactoryWrite(args, options, fallbackExclusions) {
   return transport;
 }
 
-export function checkGhFactoryWriteSync(args, options, fallbackExclusions) {
-  const scope = factoryCustodyExclusions(process.env, fallbackExclusions);
+export function checkGhFactoryWriteSync(args, options, scope = factoryCustodyExclusions()) {
   if (!factoryCustodyEnabled(scope)) return args;
   const { transport, target } = ghWrite(args, options);
   if (target !== undefined) requireFactoryCustodySync(target, 'review-service-gh', scope);

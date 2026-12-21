@@ -2,7 +2,7 @@
 
 `factory_custody.excluded_repositories` delegates review and merge effects for
 the listed GitHub repositories. A readable configuration with the key absent
-or the list empty skips custody subprocesses, retry delays and custody-only
+or the list empty skips policy subprocesses, retry delays and custody-only
 remote lookups.
 
 If the review service cannot read, parse or validate the configuration, or

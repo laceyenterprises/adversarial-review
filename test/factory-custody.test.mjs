@@ -231,9 +231,12 @@ test('a hammer retry held by custody preserves the earlier uncertain write resul
   assert.equal(send.mock.callCount(), 1);
   assert.equal(begin.mock.callCount(), 1);
 
-  writeFileSync(topPath, 'version: 1\n');
+  writeFileSync(topPath, 'version: 1\nfactory_custody: [');
+  writeFileSync(join(bin, 'hq'), `#!/bin/sh
+printf '%s\\n' '{"repository":"example/pilot","generation":"${'a'.repeat(64)}","allowed":true,"reason":"agent-os-custody"}'
+`);
   const readback = t.mock.fn(() => JSON.stringify({ commit: { sha: 'c'.repeat(40) } }));
-  const result = await publishHammerTree({ repo: 'example/pilot', branch: 'topic', expectedHead: 'a'.repeat(40),
+  const result = await publishHammerTree({ repo: 'example/pilot', branch: 'topic', expectedHead: 'a'.repeat(40), isPublic: () => false,
     localTree: 'b'.repeat(40), message: 'Fix feature',
     changes: [{ path: 'feature.txt', mode: '100644', contents: 'Zml4Cg==' }],
     api: async (path, input) => JSON.parse(await hammerNetworkCall('gh', [
@@ -241,7 +244,10 @@ test('a hammer retry held by custody preserves the earlier uncertain write resul
     ], input ? JSON.stringify(input) : undefined, {
       env: { ...process.env, AGENT_OS_DEPLOY_CHECKOUT: dir }, factoryCustodyRepo: 'example/pilot',
       execFileImpl: input ? send : readback,
-      sleep: async () => writeFileSync(topPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/pilot]\n'),
+      sleep: async () => {
+        writeFileSync(topPath, 'version: 1\n');
+        writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n');
+      },
     })),
   });
   assert.equal(result.phaseOutcome, 'head-changed');

@@ -8761,9 +8761,9 @@ for (const custodyHeld of [false, true]) test(`consumeNextFollowUpJob ${
     const config = path.join(rootDir, 'config.yaml');
     if (custodyHeld) {
       process.env.AGENT_OS_CONFIG_PATH = config;
-      process.env.AGENT_OS_DEPLOY_CHECKOUT = rootDir;
+      process.env.AGENT_OS_DEPLOY_CHECKOUT = path.join(rootDir, 'deployment');
       writeFileSync(config, 'version: 1\n');
-      const bin = path.join(rootDir, 'modules/worker-pool/bin');
+      const bin = path.join(process.env.AGENT_OS_DEPLOY_CHECKOUT, 'modules/worker-pool/bin');
       mkdirSync(bin, { recursive: true });
       writeFileSync(path.join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
     }

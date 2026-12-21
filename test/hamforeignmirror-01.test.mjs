@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -199,6 +200,91 @@ function validate(root, dir, runtime, env = {}) {
 
 const evidence = result => JSON.parse(readFileSync(
   /local validation evidence: (\S+)/.exec(result.stderr)[1], 'utf8'));
+
+const manifest = 'scripts/ci-mirror/checks.json';
+const mirror = 'scripts/ci-mirror/run-ci-mirror.py';
+const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+function rebaseFixture(t, { prManifest = false, changedRunner = false, rebase = true } = {}) {
+  const root = scratch(t);
+  const runtime = managedRuntime(root);
+  const dir = checkout(root, { binding: false });
+  const pin = join(dir, '.git-hooks/ci-mirror-binding.json');
+  mkdirSync(join(dir, '.git/info'), { recursive: true });
+  writeFileSync(join(dir, '.git/info/exclude'), '.git-hooks/\n');
+  writeFileSync(join(runtime, mirror), readFileSync(new URL('./fixtures/ci-mirror-baseline.py', import.meta.url)));
+  const original = { manifest: digest(join(dir, manifest)), runner: digest(join(runtime, mirror)) };
+  writeFileSync(pin, JSON.stringify(original));
+  writeFileSync(join(runtime, 'modules/worker-pool/lib/python/cwp_dispatch/ci_mirror_binding.py'), `
+import hashlib, json, subprocess, sys
+from pathlib import Path
+action, workspace, root = sys.argv[1:4]
+pin = Path(workspace, ".git-hooks/ci-mirror-binding.json")
+record = json.loads(pin.read_text())
+manifest = "${manifest}"
+current = Path(workspace, manifest).read_bytes()
+actual = dict(manifest=hashlib.sha256(current).hexdigest(),
+              runner=hashlib.sha256(Path(root, "${mirror}").read_bytes()).hexdigest())
+with Path(root, "binding-actions").open("a") as log:
+    print(action, file=log)
+if action == "refresh-declared-manifest":
+    assert current == subprocess.check_output(["git", "-C", workspace, "show", "HEAD:" + manifest])
+    record["manifest"] = actual["manifest"]
+else:
+    assert action == "resolve"
+if record != actual:
+    sys.exit("foreign CI mirror runner/manifest binding changed; reinstall reviewed release")
+if action == "refresh-declared-manifest":
+    pin.write_text(json.dumps(record))
+print(root)
+`);
+  git(dir, 'branch', 'candidate');
+  writeFileSync(join(dir, 'check.py'), '# both fixture checks pass\n');
+  if (!prManifest) writeFileSync(join(dir, manifest), '{"checks": {"from-base": {}}}\n');
+  const base = commit(dir, 'Advance the base');
+  git(dir, 'checkout', '-q', 'candidate');
+  if (!rebase) git(dir, 'merge', '--ff-only', base);
+  writeFileSync(join(dir, 'README.md'), 'PR change\n');
+  if (prManifest) writeFileSync(join(dir, manifest), '{"checks": {"from-pr": {}}}\n');
+  const source = commit(dir, 'PR change');
+  if (rebase) {
+    git(dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'rebase', base);
+    const head = git(dir, 'rev-parse', 'HEAD');
+    assert.notEqual(head, source);
+    writeFileSync(join(root, 'conflict-repair-publish.env'), `source=${source}\nhead=${head}\nbranch=candidate\nbase=${base}\n`);
+  }
+  if (changedRunner) writeFileSync(join(runtime, mirror), '# changed runner\n');
+  const result = validate(root, dir, runtime, {
+    HAM_CLOSE_VALIDATION_HEAD: git(dir, 'rev-parse', 'HEAD'),
+    HAM_LOCAL_VALIDATION_CI_DEDUP: '0',
+    FIXTURE_BASELINE_MODE: 'pass',
+  });
+  return { result, original, pinned: JSON.parse(readFileSync(pin, 'utf8')), current: digest(join(dir, manifest)),
+    actions: readFileSync(join(runtime, 'binding-actions'), 'utf8').trim().split('\n') };
+}
+
+test('hammer-validate refreshes a base-side manifest change after its rebase and validates the new head', t => {
+  const { result, original, pinned, current, actions } = rebaseFixture(t);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(actions, ['refresh-declared-manifest', 'resolve']);
+  assert.notEqual(current, original.manifest);
+  assert.deepEqual(pinned, { ...original, manifest: current });
+  assert.deepEqual(evidence(result).checks.map(check => check.result), ['pass', 'pass']);
+});
+
+for (const [name, options, action] of [
+  ['the PR changes the manifest', { prManifest: true }, 'resolve'],
+  ['the runner changed', { changedRunner: true }, 'refresh-declared-manifest'],
+  ['the closer did not rebase', { rebase: false }, 'resolve'],
+]) {
+  test(`hammer-validate keeps the old pins when ${name}`, t => {
+    const { result, original, pinned, actions } = rebaseFixture(t, options);
+    assert.deepEqual(actions, [action]);
+    assert.deepEqual(pinned, original);
+    assert.match(result.stderr, /foreign CI mirror runner\/manifest binding changed/);
+    assert.match(result.stderr, /canonical-validation-deferred: canonical-mirror-environment-unavailable/);
+  });
+}
 
 test('hammer-validate defers a managed mirror without a scoped selection seam', t => {
   const root = scratch(t);

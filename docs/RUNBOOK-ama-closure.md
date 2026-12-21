@@ -5972,6 +5972,11 @@ validation hands off to required CI when there is no supported diff-selected
 runner, including repositories that expose only whole-workflow pnpm scripts.
 A completed conflict repair selects changes against the captured rebase base,
 so unrelated upstream changes do not expand its local battery.
+For a repository using the managed CI mirror, the same repair receipt permits
+refreshing the manifest pin when the committed declaration at the repaired head
+matches the declaration at the captured PR base. The binding helper verifies the
+working declaration against HEAD and preserves the runner, origin, runtime root
+and workspace pins. Strict resolution then precedes validation of the repaired head.
 An inconclusive replay (deferred, no observed local failure) publishes like an
 inconclusive remediation head and goes to exact-head CI and review. CONFLICTCONVERGE-01:
 the clean-checkout fence is not a reason to drop it. The replay is committed in full

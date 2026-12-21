@@ -15,20 +15,36 @@ const BINDING_TIMEOUT_MS = 15_000;
 // The declaration exists but the managed runtime or binding cannot run it.
 export class ManagedMirrorUnavailableError extends Error {}
 
-function managedMirrorValidation(root, changedFiles, env) {
+function matchesRebaseBase(root, rebase) {
+  if (!/^[0-9a-f]{40}$/.test(rebase?.base || '') || !/^[0-9a-f]{40}$/.test(rebase?.head || '')) return false;
+  try {
+    const [head, candidate, base] = execFileSync('git', ['--no-replace-objects', 'rev-parse',
+      'HEAD', `HEAD:${DECLARED_MANIFEST}`, `${rebase.base}:${DECLARED_MANIFEST}`], {
+      cwd: root, encoding: 'utf8', timeout: BINDING_TIMEOUT_MS, killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim().split('\n');
+    return head === rebase.head && candidate === base;
+  } catch {
+    return false;
+  }
+}
+
+function managedMirrorValidation(root, changedFiles, env, rebase) {
   const unavailable = what => new ManagedMirrorUnavailableError(`managed CI mirror unavailable: ${what}`);
   const runtime = resolveDeployRoot(env);
   if (!runtime || !isAbsolute(runtime)) throw unavailable('the managed runtime root is not configured');
   if (!existsSync(join(runtime, BINDING_HELPER))) throw unavailable('the managed runtime has no CI-mirror binding helper');
   if (!existsSync(join(root, BINDING_FILE))) throw unavailable(`the checkout has no ${BINDING_FILE}`);
   const { python, env: pythonEnv } = resolveAgentOsPython({ env, root: runtime });
-  // Read-only counterpart of the hook's binding refresh: it names the runtime
-  // root the checkout is bound to, or refuses a changed runner or manifest.
+  const bindingAction = action => execFileSync(python, ['-P', '-m', 'cwp_dispatch.ci_mirror_binding',
+    action, realpathSync(root), runtime], {
+    env: pythonEnv, cwd: runtime, encoding: 'utf8', timeout: BINDING_TIMEOUT_MS, killSignal: 'SIGKILL',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
   let bound;
   try {
-    bound = execFileSync(python, ['-P', '-m', 'cwp_dispatch.ci_mirror_binding', 'resolve', realpathSync(root), runtime], {
-      env: pythonEnv, cwd: runtime, encoding: 'utf8', timeout: BINDING_TIMEOUT_MS, killSignal: 'SIGKILL',
-      stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    if (matchesRebaseBase(root, rebase)) bindingAction('refresh-declared-manifest');
+    bound = bindingAction('resolve');
   } catch (error) {
     if (error.code === 'ENOENT') throw unavailable('the managed Python runtime is not installed');
     const stderr = String(error.stderr || '').split('\n').map(line => line.trim()).filter(Boolean).join(' ');
@@ -50,7 +66,7 @@ function managedMirrorValidation(root, changedFiles, env) {
 }
 
 // Resolve repository-owned runners, never synthesize pytest or PYTHONPATH.
-export function canonicalHammerValidation(root, changedFiles, { node = process.execPath, env = process.env } = {}) {
+export function canonicalHammerValidation(root, changedFiles, { node = process.execPath, env = process.env, rebase } = {}) {
   if (!changedFiles.length) return null;
   if (changedFiles.some(file => typeof file !== 'string'
     || file.startsWith('-') || file.startsWith('/') || file.split('/').includes('..'))) {
@@ -63,7 +79,7 @@ export function canonicalHammerValidation(root, changedFiles, { node = process.e
   let pkg;
   try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { /* Unsupported runner. */ }
   if (pkg?.name !== 'adversarial-review') {
-    return existsSync(join(root, DECLARED_MANIFEST)) ? managedMirrorValidation(root, changedFiles, env) : null;
+    return existsSync(join(root, DECLARED_MANIFEST)) ? managedMirrorValidation(root, changedFiles, env, rebase) : null;
   }
   const tests = ['test', 'test/adapters'].flatMap(dir => existsSync(join(root, dir))
     ? readdirSync(join(root, dir)).filter(file => file.endsWith('.test.mjs')).map(file => `${dir}/${file}`) : []);

@@ -247,20 +247,26 @@ export function readDispatchLaunchesSync(selector, args = {}) {
   try { return checked(dispatchReadTransport.lookupSync(selector, args), selector); }
   catch (error) { return dispatchLookupFailure(error); }
 }
+const READ_SCOPE_REFUSALS = new Set([
+  '403', 'scope_denied', 'read_scope_denied', 'dispatch_read_scope_denied',
+  'dispatch_scope_denied', 'dag_read_scope_denied',
+]);
+
+function isReadScopeDenied(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
+  const envelopeCode = /^app-contract ([\w.-]+)/.exec(error?.message ?? '')?.[1];
+  return status === 403 || READ_SCOPE_REFUSALS.has(error?.code) || READ_SCOPE_REFUSALS.has(envelopeCode);
+}
+
 function dispatchLookupFailure(error) {
   const failure = unavailable(error);
   if (error?.code === 'DISPATCH_READ_DISABLED') return { ...failure, dispatchReadDisabled: true };
   const status = Number(error?.status ?? error?.statusCode ?? error?.response?.status);
-  const scopeDenied = !failure.transient && !failure.timedOut
-    && (status === 403
-      || ['scope_denied', 'read_scope_denied', 'dispatch_read_scope_denied', 'dispatch_scope_denied'].includes(error?.code)
-      || /^app-contract (?:403|scope_denied|read_scope_denied|dispatch_read_scope_denied|dispatch_scope_denied)\b/.test(error?.message ?? ''));
+  const scopeDenied = !failure.transient && !failure.timedOut && isReadScopeDenied(error);
   // Keep only a fixed refusal signal; producer messages may contain secrets.
-  const selectorRefused = !failure.transient && !failure.timedOut
-    && ([400, 403].includes(status)
-      || ['invalid_selector', 'unsupported_selector', 'scope_denied', 'read_scope_denied',
-        'dispatch_read_scope_denied', 'dispatch_scope_denied'].includes(error?.code)
-      || /^app-contract (?:400|403|invalid_selector|unsupported_selector|scope_denied|read_scope_denied|dispatch_read_scope_denied|dispatch_scope_denied)\b/.test(error?.message ?? ''));
+  const selectorRefused = scopeDenied || (!failure.transient && !failure.timedOut
+    && (status === 400 || ['invalid_selector', 'unsupported_selector'].includes(error?.code)
+      || /^app-contract (?:400|invalid_selector|unsupported_selector)\b/.test(error?.message ?? '')));
   return selectorRefused ? { ...failure, selectorRefused: true, ...(scopeDenied ? { scopeDenied } : {}) } : failure;
 }
 function checked(result, selector) {
@@ -472,9 +478,7 @@ export function readWorkerObservationSync(selector, args = {}) {
   } catch (error) { cachedSession = null; return observationFailure(error); }
 }
 function observationFailure(error) {
-  if (Number(error?.status ?? error?.statusCode ?? error?.response?.status) === 403
-    || ['scope_denied','read_scope_denied','dispatch_read_scope_denied','dag_read_scope_denied'].includes(error?.code)
-    || /^app-contract (?:403|scope_denied|read_scope_denied|dispatch_read_scope_denied|dag_read_scope_denied)\b/.test(error?.message ?? '')) {
+  if (isReadScopeDenied(error)) {
     return {ok:false,reason:'worker-observation-scope-denied'};
   }
   return unavailable(error);

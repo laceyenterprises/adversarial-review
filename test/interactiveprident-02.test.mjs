@@ -41,8 +41,8 @@ function tempRoot(t) {
 // the daemon clean-merge attempt returns; `closerCalls` counts hammer admissions.
 function harness(t, daemon) {
   const rootDir = tempRoot(t);
-  const state = { closerCalls: 0, waits: [], paged: new Set(), daemon };
-  const pass = () => maybeDispatchAmaClosureFor({
+  const state = { closerCalls: 0, waits: [], paged: new Set(), warnings: [], logs: [], daemon };
+  const pass = (prNumber = 300, repoPath = 'acme/repo') => maybeDispatchAmaClosureFor({
     rootDir,
     reviewStateRow: { review_status: 'posted', review_body: CLEAN_BODY, reviewer_head_sha: 'head-live', reviewer: 'codex' },
     dispatchJob: { blockingFindingCount: 0, blockingFindingState: 'known',
@@ -51,11 +51,11 @@ function harness(t, daemon) {
       isDraft: false, riskClass: 'low', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
       statusCheckRollup: [{ name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }],
       branchProtection: { requiredContexts: ['agent-os/adversarial-gate'] }, prAuthor: 'builder' },
-    labelNames: [], repoPath: 'acme/repo', prNumber: 300, currentRevisionRef: 'head-live',
+    labelNames: [], repoPath, prNumber, currentRevisionRef: 'head-live',
     loadConfigImpl: loadAmaEnabledConfig,
     fetchLatestHeadReviewBodiesImpl: async () => [CLEAN_BODY],
     liveReviewRetryDelaysMs: [0, 0],
-    logger: { warn() {}, log() {} },
+    logger: { warn: line => state.warnings.push(line), log: line => state.logs.push(line) },
     runDaemonCleanMergeAttemptImpl: async () => ({ ...state.daemon }),
     observeClosureWaitImpl: async args => {
       state.waits.push(args);
@@ -144,6 +144,22 @@ test('INTERACTIVEPRIDENTITY-02: a malformed or denied identity keeps its existin
     assert.equal(state.closerCalls, 1, reason);
     assert.notEqual(result.namedReason, DAEMON_IDENTITY_ABSENT_PARKED, reason);
   }
+});
+
+test('a refused provenance read names the grant once per repository and still hands off to the closer', async t => {
+  const reason = 'worker-observation-scope-denied';
+  const { state, pass } = harness(t, failure(reason));
+  const repo = 'acme/scope-refused';
+  for (const [pr, subject] of [[301, repo], [302, repo.toUpperCase()], [301, repo], [303, 'acme/other']]) {
+    const result = await pass(pr, subject);
+    assert.equal(result.dispatched, true);
+    assert.ok(state.logs.some(line => line.includes(`clean-merge failed-closed for ${subject}#${pr}`)
+      && line.includes(`reasons=[${reason}]`)));
+  }
+  assert.equal(state.closerCalls, 4);
+  assert.deepEqual(state.warnings.filter(line => line.includes('operator-action:grant-')), [repo, 'acme/other']
+    .map(subject => `[watcher] operator-action:grant-provenance-dispatch-read for ${subject}: `
+      + `add ${subject} to provenance_repositories in dispatch_reads`));
 });
 
 test('INTERACTIVEPRIDENTITY-02: the real resolver separates absence, transient failure and a forged attestation', async t => {

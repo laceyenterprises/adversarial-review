@@ -33,7 +33,10 @@ import {
   resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
 import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
-import { classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, NON_GATE_RETRY_LIMIT } from './ama/daemon-decline.mjs';
+import {
+  classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, noticeDaemonProvenanceGrant,
+  NON_GATE_RETRY_LIMIT,
+} from './ama/daemon-decline.mjs';
 import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, hasSafetyRefusalIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
 import { daemonHandoffReceipt, hasPendingSnapshotRefreshRearm, observeClosureWait, settleSnapshotRefreshRearm } from './ama/closure-wait.mjs';
@@ -2952,9 +2955,11 @@ async function dispatchAmaClosureFor({
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
     logger?.log?.(
       `[watcher] AMA daemon clean-merge ${daemonCleanMerge.disposition} for ${repoPath}#${prNumber}` +
-        `@${daemonHeadShort}: ${daemonCleanMerge.reason}` +
+        `@${daemonHeadShort}: ${daemonCleanMerge.reason}${formatAmaResultReasons(daemonCleanMerge)}` +
         (daemonCleanMerge.attempts ? ` (attempts=${daemonCleanMerge.attempts})` : ''),
     );
+
+    noticeDaemonProvenanceGrant(daemonCleanMerge, repoPath, logger);
 
     // The common decision owns handoff after live execution observations.
     // Safety refusals and unreadable evidence cannot be repair shortcuts.

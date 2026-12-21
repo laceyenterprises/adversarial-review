@@ -194,6 +194,8 @@ export async function resolveDaemonWorkerIdentityForPr({
   }
   let resolvedBy = 'current-head';
   if (resolved?.reason === 'identity-read-transient') return stamp(resolved);
+  const scopeDenied = () => stamp({ ok: false, reason: 'worker-observation-scope-denied', repo });
+  if (resolved?.reason === 'worker-observation-scope-denied') return scopeDenied();
   if (!resolved?.ok) {
     // Head-independent retry: resolve the single 'pr_opened' row by PR, ignoring
     // head_sha (the reader matches any head when headSha is null/empty). Recovers
@@ -212,6 +214,7 @@ export async function resolveDaemonWorkerIdentityForPr({
     // A failed PR-wide read cannot prove the opener is missing. Do not retain
     // the strict selector's empty result and turn an outage into a sticky park.
     if (byPr?.reason === 'identity-read-transient') return stamp(byPr);
+    if (byPr?.reason === 'worker-observation-scope-denied') return scopeDenied();
     if (byPr?.ok) {
       resolved = byPr;
       resolvedBy = 'pr-opened-head-moved';
@@ -225,6 +228,7 @@ export async function resolveDaemonWorkerIdentityForPr({
       currentBranch,
       env, rootDir, dispatchSession,
     });
+    if (launchProvenance.reason === 'worker-observation-scope-denied') return scopeDenied();
     return stamp({
       ok: false,
       reason: resolved?.reason || 'missing-build-completion-signal',

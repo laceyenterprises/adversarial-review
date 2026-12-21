@@ -1,3 +1,4 @@
+import { createExternalContributionDiscovery } from './watcher-external-contributions.mjs';
 import { watcherServiceTokenForRequest, checkReviewServiceIdentityAtBoot, observeReviewServiceToken } from './github-identity-boot.mjs';
 import { githubTokenForTarget } from './github-owner-token.mjs';
 import { createRepositoryRefresher, prewarmWatcherRepositoryTokens } from './watcher-repository-discovery.mjs';
@@ -215,9 +216,7 @@ import {
 } from './reviewer-failure-classification.mjs';
 import { quotaHoldDecision } from './quota-exhaustion.mjs';
 import { isTransientGhError } from './gh-cli.mjs';
-import {
-  recoverReviewerRunRecords,
-} from './adapters/reviewer-runtime/index.mjs';
+import { recoverReviewerRunRecords } from './adapters/reviewer-runtime/index.mjs';
 import { loadDomainRegistry } from './domain-registry.mjs';
 import {
   classifyReviewerFailure,
@@ -1096,16 +1095,16 @@ function createWatcherOperatorSurface() {
     },
   });
 }
-
 // ── Org repo discovery ───────────────────────────────────────────────────────
 
 let activeRepos = config.repos ?? [];
+const beginExternalContributionDiscovery = createExternalContributionDiscovery({ db, rootDir: ROOT, config,
+  primaryDomainId: WATCHER_PRIMARY_DOMAIN_ID, execFileImpl: execFileAsync, readWatcherDrainState, detachedReviewerDispatchTracker });
 const withWatcherClosureStatus = run => withClosureLaunchStatusBatch(ROOT, () => listActiveAmaCloserDispatches(ROOT)
   .map(record => record.launchRequestId).filter(Boolean), run);
 const adversarialGateBranchProtectionChecker = createBranchProtectionChecker({
   execFileImpl: execFileAsync,
 });
-
 const refreshRepositories = createRepositoryRefresher({ config, db, rootDir: ROOT,
   additionalStateDir: ADVERSARIAL_REVIEW_STATE_DIR, recordApiCall, apiStatusFromResult,
   apiStatusFromError, deliverAlert: defaultDeliverAlert, clientForOrg: ownerScopedOrgClient,
@@ -1267,8 +1266,8 @@ async function pollOnceWithinBudget(
       domainRepoWork.push({ domainAdapterSet, repoPath });
     }
   }
-
   reviewerRefillContexts.clear();
+  const externalContributionsFor = beginExternalContributionDiscovery(octokit, reviewerQuotaPoll, reviewerPoolConfig);
   for (const { domainAdapterSet, repoPath } of domainRepoWork) {
     const domainId = domainAdapterSet.domainId;
     const domainReviewerRuntimeAdapter = domainAdapterSet.reviewerRuntimeAdapter;
@@ -1276,6 +1275,7 @@ async function pollOnceWithinBudget(
     const subjectAdapter = createGitHubPRSubjectAdapter({
       octokit,
       repos: [repoPath],
+      externalContributions: externalContributionsFor(repoPath, domainId),
       rootDir: ROOT,
       observeRepository: repository => observeRepositoryIdentity({ db, rootDir: ROOT,
         additionalStateDir: ADVERSARIAL_REVIEW_STATE_DIR, repository }),

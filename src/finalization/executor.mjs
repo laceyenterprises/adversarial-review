@@ -1,3 +1,4 @@
+import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { loadAwareTimeoutMs, hostCpuBusyPercent } from '../load-aware-timeout.mjs';
 // Merge Authority v2 leased executor (ARC-17; docs/SPEC-merge-authority-v2.md §4).
 // The LAST piece of MA-v2: the single finalization worker per subject that turns
@@ -229,6 +230,13 @@ export function createFinalizationExecutor({
         action: decision.nextAction, reason: result.reason, observedAt });
     }
 
+    if (subjectKey.domainId === 'code-pr' && ['finalize-now', 'close'].includes(decision.kind)) {
+      const target = parseCodePrSubject(subjectKey.subjectExternalId);
+      const external = target && await externalContributionBlockReason(target.repo, target.prNumber);
+      if (external) return outcome(subjectKey, decision, {
+        status: 'deferred', action: decision.kind === 'close' ? 'close' : 'merge', observedAt, reason: external,
+      });
+    }
     switch (decision.kind) {
       case 'finalize-now': {
         if (killSwitchOn()) return recordKillSwitchEscalation(subject, decision, state, observedAt);

@@ -195,5 +195,15 @@ HAM_COMMIT_BODY=$(printf '%s' "$HAM_COMMIT_BODY_JSON" | jq -er '.text | strings'
   echo 'merge close: commit-body-decode-failed; refusing merge' >&2
   exit 64
 }
+"$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_REPO" "$MERGE_PR" <<'NODE'
+import { pathToFileURL } from 'node:url';
+const [, , root, repo, pr] = process.argv;
+const { externalContributionBlockReason } = await import(pathToFileURL(`${root}/src/watcher-title-guardrails.mjs`));
+const reason = await externalContributionBlockReason(repo, pr);
+if (reason) {
+  console.error(`merge close: ${reason}`);
+  process.exitCode = 75;
+}
+NODE
 gh pr merge "$MERGE_PR" --repo "$MERGE_REPO" --squash --auto --match-head-commit "$POST_REMEDIATION_SHA" \
   --subject "$HAM_COMMIT_SUBJECT" --body "$HAM_COMMIT_BODY"

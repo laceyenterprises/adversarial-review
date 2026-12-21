@@ -49,6 +49,7 @@ function normalizeTimelineLabelEvent(node, labelName) {
     nodeId: node.id || null,
     label: String(label),
     actor: actor ? String(actor) : null,
+    ...(node.actor?.__typename ? { actorType: node.actor.__typename } : {}),
     createdAt: node.createdAt || null,
   };
 }
@@ -92,6 +93,9 @@ function latestMatchingScopedTimelineLabelEvent(nodes, labelName, currentHeadSha
       continue;
     }
 
+    if (node?.__typename === 'UnlabeledEvent' && normalizeGithubLabelName(node.label?.name) === normalizeGithubLabelName(labelName)) {
+      latestScopedLabel = null;
+    }
     const labelEvent = normalizeTimelineLabelEvent(node, labelName);
     if (labelEvent && currentHeadAnchor) {
       latestScopedLabel = {
@@ -108,6 +112,7 @@ function latestMatchingScopedTimelineLabelEvent(nodes, labelName, currentHeadSha
 }
 
 async function fetchLatestLabelEvent(repo, prNumber, labelName, options = {}) {
+  if (options.requireLiveTimeline) return fetchLatestLabelEventUncached(repo, prNumber, labelName, options);
   return readPostedReviewResource(`label:${normalizeGithubLabelName(labelName)}`, repo, prNumber, options,
     () => fetchLatestLabelEventUncached(repo, prNumber, labelName, options));
 }
@@ -115,13 +120,14 @@ async function fetchLatestLabelEvent(repo, prNumber, labelName, options = {}) {
 async function fetchLatestLabelEventUncached(repo, prNumber, labelName, {
   execFileImpl,
   currentHeadSha = null,
+  requireLiveTimeline = false,
   env = process.env,
 } = {}) {
   if (typeof execFileImpl !== 'function') {
     throw new Error('fetchLatestLabelEvent requires execFileImpl');
   }
   try {
-    const adapterEvent = await readAdapterLatestLabelEvent(repo, prNumber, labelName, {
+    const adapterEvent = !requireLiveTimeline && await readAdapterLatestLabelEvent(repo, prNumber, labelName, {
       execFileImpl,
       currentHeadSha,
       env,
@@ -149,9 +155,10 @@ async function fetchLatestLabelEventUncached(repo, prNumber, labelName, {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
           headRefOid
+          ${requireLiveTimeline ? 'state' : ''}
           timelineItems(
             last: 100
-            itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT]
+            itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT${requireLiveTimeline ? ', UNLABELED_EVENT' : ''}]
           ) {
             nodes {
               __typename
@@ -170,11 +177,13 @@ async function fetchLatestLabelEventUncached(repo, prNumber, labelName, {
                   committedDate
                 }
               }
+              ${requireLiveTimeline ? '... on UnlabeledEvent { label { name } }' : ''}
               ... on LabeledEvent {
                 id
                 createdAt
                 actor {
                   login
+                  ${requireLiveTimeline ? '__typename' : ''}
                 }
                 label {
                   name
@@ -187,23 +196,27 @@ async function fetchLatestLabelEventUncached(repo, prNumber, labelName, {
     }
   `;
 
-  const pullRequest = await readPostedReviewResource('label-timeline', repo, prNumber,
-    { execFileImpl, env, currentHeadSha }, async () => {
-      const { stdout } = await meteredExecFile(execFileImpl, 'gh', [
-        'api',
-        'graphql',
-        '-f',
-        `query=${query}`,
-        '-F',
-        `owner=${owner}`,
-        '-F',
-        `name=${name}`,
-        '-F',
-        `number=${Number(prNumber)}`,
-      ], { maxBuffer: 5 * 1024 * 1024, env });
-      const parsed = JSON.parse(String(stdout || '{}'));
-      return parsed?.data?.repository?.pullRequest || null;
-    });
+  const readTimeline = async () => {
+    const { stdout } = await meteredExecFile(execFileImpl, 'gh', [
+      'api',
+      'graphql',
+      '-f',
+      `query=${query}`,
+      '-F',
+      `owner=${owner}`,
+      '-F',
+      `name=${name}`,
+      '-F',
+      `number=${Number(prNumber)}`,
+    ], { maxBuffer: 5 * 1024 * 1024, env, ...(requireLiveTimeline ? { timeout: 15_000 } : {}) });
+    const parsed = JSON.parse(String(stdout || '{}'));
+    if (requireLiveTimeline && parsed.errors?.length) throw new Error('Label timeline query failed');
+    return parsed?.data?.repository?.pullRequest || null;
+  };
+  const pullRequest = requireLiveTimeline ? await readTimeline() : await readPostedReviewResource(
+    'label-timeline', repo, prNumber, { execFileImpl, env, currentHeadSha }, readTimeline,
+  );
+  if (requireLiveTimeline && (pullRequest?.state !== 'OPEN' || pullRequest.headRefOid !== currentHeadSha)) return null;
   return latestMatchingScopedTimelineLabelEvent(
     pullRequest?.timelineItems?.nodes || [],
     labelName,

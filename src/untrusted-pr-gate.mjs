@@ -36,6 +36,7 @@ const execFileAsync = promisify(execFile);
 
 export const TRUSTED_AUTHOR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
+export const hasRepositoryWritePermission = permission => WRITE_PERMISSIONS.has(String(permission || '').toLowerCase());
 const DEFAULT_PERMISSION_TTL_MS = 10 * 60 * 1000;
 // Process-wide: the watcher builds a fresh subject adapter per repo per poll.
 const sharedPermissionCache = repositoryObservationCache(new Map());
@@ -96,7 +97,7 @@ export function isTrustedActor(login, {
   if (allowlist.has(actor) || isUnroutableBotAuthor(actor)) {
     return { trusted: true, reason: 'allowlisted-identity' };
   }
-  if (WRITE_PERMISSIONS.has(String(permission || '').toLowerCase())) {
+  if (hasRepositoryWritePermission(permission)) {
     return { trusted: true, reason: 'write-permission' };
   }
   return { trusted: false, reason: 'author-not-trusted' };
@@ -151,6 +152,7 @@ export function resolveTrustedIdentityAllowlist({
     }
   } catch (err) {
     log.warn?.(`[untrusted-pr-gate] identity registry unreadable; allowlist is empty: ${err?.message || err}`);
+    return new Set();
   }
   return logins;
 }
@@ -193,7 +195,7 @@ export function createRepoPermissionResolver({
       if (!isNotFound(err)) return null;
       permission = 'none';
     }
-    cache.set(key, { permission, at: nowMs() });
+    if (ttlMs > 0) cache.set(key, { permission, at: nowMs() });
     return permission;
   };
 }

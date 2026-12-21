@@ -22,7 +22,7 @@ import {
   resolveGitHubAdapterBin,
 } from '../../../github-adapter-client.mjs';
 import { awaitThrottleIfNeeded, extractRateLimitObservation, githubCredential, recordResponseRateLimit } from '../../../rate-limit-throttle.mjs';
-import { auditUntrustedSkip, createPrTrustGate, createRepoPermissionResolver } from '../../../untrusted-pr-gate.mjs';
+import { auditUntrustedSkip, createPrTrustGate, createRepoPermissionResolver, prTrustEvidence } from '../../../untrusted-pr-gate.mjs';
 import { builderClassFromTitle } from './title-tagging.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -76,9 +76,9 @@ function refFromPR(repoPath, pr) {
   };
 }
 
-function normalizePRSnapshot(repoPath, pr) {
+function normalizePRSnapshot(repoPath, pr, externalAuthorBlock = null) {
   const ref = refFromPR(repoPath, pr);
-  const builderClass = builderClassFromTitle(pr?.title);
+  const builderClass = externalAuthorBlock ? null : builderClassFromTitle(pr?.title);
   const reviewRequests = pr?.reviewRequests;
   return {
     ...ref,
@@ -109,6 +109,7 @@ function normalizePRSnapshot(repoPath, pr) {
     updatedAt: pr?.updated_at || pr?.updatedAt ? String(pr.updated_at || pr.updatedAt) : undefined,
     authorRef: pr?.user?.login || pr?.author?.login ? String(pr?.user?.login || pr?.author?.login) : undefined,
     builderClass,
+    ...(externalAuthorBlock && { externalAuthorBlock }),
   };
 }
 
@@ -212,6 +213,7 @@ function createGitHubPRSubjectAdapter({
   recordApiCall = null,
   env = process.env,
   prTrustGate = null,
+  externalContributions = null,
   observeRepository = null,
   log = console,
 } = {}) {
@@ -314,6 +316,7 @@ function createGitHubPRSubjectAdapter({
     const { repo, prNumber } = parseSubjectExternalId(ref.subjectExternalId);
     const cached = fresh ? null : getFreshCache(ref.subjectExternalId);
     if (cached) return cached;
+    const normalize = pr => normalizePRSnapshot(repo, pr, externalContributions?.classifyAuthor(pr));
     try {
       const adapterPr = await withAdapterTelemetry('pr_view', {
         repo,
@@ -321,7 +324,8 @@ function createGitHubPRSubjectAdapter({
       }, () => readAdapterPullRequest(repo, prNumber, { execFileImpl, rootDir, env }));
       if (adapterPr) {
         if (adapterPr.base?.repo?.id) observeRepository?.(adapterPr.base.repo);
-        const snapshot = normalizePRSnapshot(repo, adapterPr);
+        const snapshot = normalize(adapterPr);
+        if (externalContributions && !prTrustEvidence(repo, adapterPr).authorLogin) throw new Error('Missing PR author');
         // A terminal or moved PR already gives admission its answer. For an
         // open, matching head, older adapter reads may need REST for the count.
         if (!fresh) {
@@ -349,7 +353,7 @@ function createGitHubPRSubjectAdapter({
       pull_number: prNumber,
     }));
     if (data?.base?.repo?.id) observeRepository?.(data.base.repo);
-    const snapshot = normalizePRSnapshot(repo, data);
+    const snapshot = normalize(data);
     if (!fresh) setCache(snapshot);
     return snapshot;
   }
@@ -394,9 +398,20 @@ function createGitHubPRSubjectAdapter({
         const { owner, repo } = splitRepo(repoPath);
         let adapterPulls = null;
         const seenSubjectExternalIds = new Set();
-        const appendSnapshot = async (pr) => {
+        const externalSnapshots = new Map();
+        const observeExternal = async () => {
+          for (const snapshot of externalSnapshots.values()) await externalContributions.observe(snapshot);
+        };
+        const appendSnapshot = async (pr, { authoritativeAuthor = false } = {}) => {
           if (pr.base?.repo?.id) observeRepository?.(pr.base.repo);
-          const snapshot = normalizePRSnapshot(repoPath, pr);
+          if (externalContributions && !authoritativeAuthor && !prTrustEvidence(repoPath, pr).authorLogin) return;
+          const authorBlock = externalContributions?.classifyAuthor(pr);
+          const snapshot = normalizePRSnapshot(repoPath, pr, authorBlock);
+          if (authorBlock) {
+            setCache(snapshot);
+            if (authorBlock === 'external-contribution') externalSnapshots.set(snapshot.subjectExternalId, snapshot);
+            return;
+          }
           if (seenSubjectExternalIds.has(snapshot.subjectExternalId)) {
             const previous = snapshotBySubjectExternalId.get(snapshot.subjectExternalId);
             // The existing REST supplement supplies immutable base identity and
@@ -440,7 +455,10 @@ function createGitHubPRSubjectAdapter({
           for (const pr of adapterPulls) {
             await appendSnapshot(pr);
           }
-          if (!octokit?.rest?.pulls?.list) continue;
+          if (!octokit?.rest?.pulls?.list) {
+            await observeExternal();
+            continue;
+          }
         }
         if (!octokit?.rest?.pulls?.list) {
           throw new Error('No GitHub client available to discover GitHub PR subjects');
@@ -456,7 +474,7 @@ function createGitHubPRSubjectAdapter({
             direction: 'desc',
           }));
           for (const pr of data) {
-            await appendSnapshot(pr);
+            await appendSnapshot(pr, { authoritativeAuthor: true });
           }
         } catch (err) {
           if (['REPOSITORY_STATE_BUSY', 'REPOSITORY_IDENTITY_CONFLICT'].includes(err.code)) throw err;
@@ -470,7 +488,7 @@ function createGitHubPRSubjectAdapter({
               status: 200,
             }));
             for (const pr of data.data) {
-              await appendSnapshot(pr);
+              await appendSnapshot(pr, { authoritativeAuthor: true });
             }
           } catch (ghErr) {
             if (Array.isArray(adapterPulls) && adapterPulls.length > 0) {
@@ -484,13 +502,19 @@ function createGitHubPRSubjectAdapter({
             throw octokitListError;
           }
         }
+        await observeExternal();
       }
       return refs;
     },
 
     async fetchState(ref, options) {
       const snapshot = await fetchPRSnapshot(ref, options);
-      return stateFromSnapshot(snapshot, { observedAt: now().toISOString() });
+      const state = stateFromSnapshot(snapshot, { observedAt: now().toISOString() });
+      return externalContributions ? {
+        ...state,
+        externalContribution: snapshot.externalAuthorBlock === 'external-contribution',
+        externalAuthorBlock: snapshot.externalAuthorBlock ?? null,
+      } : state;
     },
 
     async fetchContent(ref) {

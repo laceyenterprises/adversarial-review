@@ -157,7 +157,7 @@ test('every production model-resolution importer has an async readiness owner', 
   const owners = [
     'src/adapters/reviewer-runtime/cli-direct/discovery.mjs',
     'src/afh-reviewer-fallback.mjs', 'src/ama/harness-fallback.mjs',
-    'src/follow-up-remediation.mjs', 'src/remediation-worker-class-fallback.mjs',
+    'src/external-advisory-reviewer.mjs', 'src/follow-up-remediation.mjs', 'src/remediation-worker-class-fallback.mjs',
     'src/review-worker-class-fallback.mjs', 'src/reviewer-harness.mjs',
     'src/reviewer-spawn-settle.mjs', 'src/reviewer-token-pool.mjs', 'src/reviewer.mjs',
   ];

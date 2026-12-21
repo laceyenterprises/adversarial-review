@@ -1779,6 +1779,12 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 
 ## MSM two-path merge authority (current)
 
+For repositories that opt into external contributions, GitHub author identity
+is required before automated closure. External PRs stay with maintainers even
+if they have older fleet review records or receive a clean advisory comment.
+Unverified author evidence or unavailable external contribution configuration
+keeps a fast-merge row pending and defers daemon merge. See [external contribution intake](configuration.md#external-contributions-in-the-review-watcher).
+
 An existing `waiting-on-main` terminal audit binds a reproduced local failure
 to the live PR head and tested target branch SHA. Closure probes parked heads
 at five-minute intervals and pages once per head after 25 hours from the first

@@ -2500,6 +2500,31 @@ refused receipts remain available for request deduplication. The ordinary
 same-head attempt ceiling still applies, and automated smoke commands are
 unchanged.
 
+### External contribution intake
+
+Opted-in discovery classifies the author before fleet review admission. An
+outside author's PR leaves discovery with an `external` route. A current-head
+`agent-review` application by a human with repository write access reserves an
+`advisory` receipt before launch. A second distinct application can reserve
+one additional advisory review for the same head. Restarts preserve event
+receipts and the PR-wide welcome receipt. Advisory output is a comment. It
+supplies no fleet review or merge evidence and cannot select governing docs.
+Launch failure retains the reservation and uses the same delivery key for a
+best-effort failure notice. The external label is attempted at first PR intake.
+Known head receipts skip repeat writes. Closure and durable reviewer
+refill independently refuse external subjects carried over from an earlier
+configuration. Confirmed external refill refusals hold the unchanged row in
+memory. Unverified author evidence defers without that hold or a routing receipt.
+A fast-merge row stays pending when author evidence is unverified or closure
+cannot determine opt-in from configuration. External
+routing does not enter the fleet review-row graph.
+
+Offline fixtures exercise author routing and recovery, welcome deduplication,
+maintainer permission, advisory probe pacing and reservation limits, the shared
+live author and merge eligibility predicates, and fast-merge deferral on
+unverified evidence. Fixtures also cover repeat-write avoidance, label removal,
+invalid configuration, advisory governing-doc exclusion and failure notices.
+
 <!-- smv:diagrams:start -->
 
 ### explicit-review-intent

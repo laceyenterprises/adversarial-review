@@ -245,6 +245,7 @@ function buildReviewerProcessArgs(subjectContext = {}) {
     ...(subjectContext.primaryReversalReview ? { primaryReversalReview: subjectContext.primaryReversalReview } : {}),
     reviewerSessionUuid: subjectContext.reviewerSessionUuid || subjectContext.sessionUuid,
     reviewerSpawnToken: subjectContext.reviewerSpawnToken || null,
+    ...(subjectContext.externalAdvisoryEventId ? { externalAdvisoryEventId: subjectContext.externalAdvisoryEventId } : {}),
     crossModelReviewWaived: subjectContext.crossModelReviewWaived,
     crossModelReviewWaiverReason: subjectContext.crossModelReviewWaiverReason,
   };

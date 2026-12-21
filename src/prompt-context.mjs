@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { hamAuditCommentAuthorMatches } from './ama/ham-provenance.mjs';
 import { HAMMER_WITHDRAWN_RESOLUTION } from './ama/hammer-adjudication.mjs';
 import { isTrustedCommentAuthor, resolveTrustedIdentityAllowlist } from './untrusted-pr-gate.mjs';
+import { EXTERNAL_ADVISORY_HEADER } from './watcher-title-guardrails.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -92,7 +93,8 @@ export async function fetchLinkedSpecContents(repo, prNumber, {
   // a comment from an untrusted author must never choose them.
   const comments = pr.comments || [];
   const allowlist = comments.length ? (trustedIdentityAllowlist || resolveTrustedIdentityAllowlist()) : null;
-  const trustedComments = comments.filter((comment) => isTrustedCommentAuthor(comment, { allowlist }));
+  const trustedComments = comments.filter(comment => !String(comment.body ?? '').trimStart().startsWith(EXTERNAL_ADVISORY_HEADER)
+    && isTrustedCommentAuthor(comment, { allowlist }));
   const combinedText = [pr.body || '', ...trustedComments.map((c) => c.body || '')].join('\n\n');
   const linked = extractLinkedRepoDocs(combinedText, repo).slice(0, 12);
   if (!linked.length) return '';

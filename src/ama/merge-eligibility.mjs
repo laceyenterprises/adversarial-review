@@ -49,6 +49,9 @@ export const ELIGIBLE_MERGE_VERDICTS = Object.freeze([
  * do a stable `reasons[0]` "primary blocker" read.
  */
 export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
+  'external-contribution',
+  'external-author-unverified',
+  'external-contribution-config-unavailable',
   'operator-review-changes-requested',
   'review-changed-since-validation',
   'terminal-review-evidence-unavailable',
@@ -129,6 +132,7 @@ export const MERGE_ELIGIBILITY_REASONS = Object.freeze([
  *                                      GitHub branch protection for the target
  *                                      branch. Missing/empty fails closed when the
  *                                      policy requires branch protection.
+ * @property {('external-contribution'|'external-author-unverified'|'external-contribution-config-unavailable'|null)=} externalContributionBlock External route refusal.
  * @property {string=}  candidateHead   The live PR head SHA being considered.
  * @property {string=}  reviewedHead    SHA of the posted verdict for a code PR.
  * @property {Object=}  ciCost          Exact-head CI-cost evidence.
@@ -253,6 +257,7 @@ function headMatches(state) {
  */
 export function evaluateMergeEligibility(state = {}) {
   const reasons = [];
+  if (state.externalContributionBlock) reasons.push(state.externalContributionBlock);
   if (state.terminalReviewProof?.ok === false) reasons.push(state.terminalReviewProof.reason);
   const operatorOverride = hasOperatorApprovedOverride({
     operatorApprovedEvidence: state.operatorApprovedEvidence,

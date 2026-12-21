@@ -374,6 +374,8 @@ test('rendered final GitHub gate fetches reviews and rejects the race after an e
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { tenureHeadNeedsReview } from ${JSON.stringify(new URL('src/pr-tenure.mjs', root).href)};
+import { externalContributionBlockReason as readExternalAuthorBlock } from ${JSON.stringify(new URL('src/watcher-title-guardrails.mjs', root).href)};
+const externalContributionBlockReason = (repo, prNumber) => readExternalAuthorBlock(repo, prNumber, { config: {} });
 import { closerReviewProof } from ${JSON.stringify(new URL('src/ama/closer-review-proof.mjs', root).href)};
 import { evaluateMergeEligibility } from ${JSON.stringify(new URL('src/ama/merge-eligibility.mjs', root).href)};
 import { classifyCheckRollup, latestCheckRollupItems } from ${JSON.stringify(new URL('src/checks-summary.mjs', root).href)};

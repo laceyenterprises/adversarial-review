@@ -2,8 +2,10 @@ import { FACTORY_CUSTODY_HOLD, factoryCustodyEnabled, factoryCustodyExclusions, 
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity, publicIdentityRefused } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { runWorkspaceGitWithTransientRetry } from './remediation-git-pr-io.mjs';
-import { withGhGitCredentialEnv } from './remediation-workflow-push-capability.mjs';
+import { isWorkflowPath, withGhGitCredentialEnv } from './remediation-workflow-push-capability.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
+import { OWNER_AUTH_HOLD, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
+import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 // OSS-readiness remediation subsystem.
 //
 // Owns the OSS-readiness apply, commit, publication and rollback operations.
@@ -11,7 +13,7 @@ import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 // job lifecycle. Git transport and credential handling use shared helpers.
 
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -465,11 +467,56 @@ async function pushOssReadinessRemediationCommit({
   };
 }
 
+async function prepareOssReadinessPublication({
+  rootDir, job, workspaceDir, workspaceResumed, retainedApply, workerClass, workerTrailerClass,
+  env, execFileImpl, now, publish, ownerPushRoute, artifactDir,
+}) {
+  const tip = retainedApply && workspaceResumed
+    ? (await execFileImpl('git', ['-C', workspaceDir, 'rev-parse', '--verify', 'HEAD^{commit}'])).stdout.trim()
+    : null;
+  let apply = retainedApply && tip === retainedApply.commitSha
+    ? { attempted: true, ok: true, ...retainedApply }
+    : await applyOssReadinessRemediation({ rootDir, job, workspaceDir, workerClass, workerTrailerClass, env, execFileImpl, now });
+  const writeEvidence = () => {
+    if (apply.attempted) writeFileSync(join(artifactDir, 'oss-readiness-apply.json'), `${JSON.stringify(apply, null, 2)}\n`, 'utf8');
+  };
+  writeEvidence();
+  if (!publish || !apply.commitSha) return apply;
+
+  try {
+    const ownerRoute = ownerPushRoute && apply.changedFiles.some(isWorkflowPath)
+      ? await selectRemediationPushRoute({ repo: job.repo, workerClass, requiresWorkflowPush: true, env, execFileImpl })
+      : ownerPushRoute;
+    apply.push = await pushOssReadinessRemediationCommit({
+      workspaceDir, commitSha: apply.commitSha, repo: job.repo, branch: job.branch, env, execFileImpl, ownerRoute,
+    });
+    writeEvidence();
+    return apply;
+  } catch (error) {
+    if (error.code === FACTORY_CUSTODY_HOLD) {
+      apply.push = { ok: false, reason: error.code, factoryCustody: error.factoryCustody };
+      writeEvidence();
+      return apply;
+    }
+    if (error.code === OWNER_AUTH_HOLD) {
+      error.unpublishedWork = { jobId: job.jobId, commitSha: apply.commitSha, workspaceDir,
+        liveHeadSha: job.revisionRef, publicationReason: OWNER_AUTH_HOLD };
+      throw error;
+    }
+    const rollback = await rollbackOssReadinessLocalCommit({ workspaceDir, commitSha: apply.commitSha, execFileImpl });
+    apply = { ...apply, ok: false, needsOperatorApproval: false, pushRollback: rollback,
+      push: { ok: false, error: redactGithubAuthRecoveryDetail(error?.message || String(error)) } };
+    writeEvidence();
+    throw Object.assign(error, { code: 'oss-readiness-push-failed', isOssReadinessApplyError: true, ossReadinessApply: apply });
+  }
+}
+
 export {
   OSS_READINESS_APPLY_SCRIPT_ENV,
   OSS_READINESS_AUDIT_CHECK_NAME,
   applyOssReadinessRemediation,
   jobHasOssReadinessAuditFailure,
+  prepareOssReadinessPublication,
   pushOssReadinessRemediationCommit,
   resolveOssReadinessApplyScript,
   rollbackOssReadinessLocalCommit,

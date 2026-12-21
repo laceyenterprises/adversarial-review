@@ -40,7 +40,7 @@ test('every registered stop reason has a pinned origin; new reasons require an e
     assert.equal(hammerStopOrigin(reason), origin);
     if (!reason.includes(':')) assert.equal(hammerStopOrigin(`${reason}:synthetic-detail`), origin);
     assert.equal(hammerPhaseAttempt({ outcome: 'failed-without-merge', reason }).outcome,
-      origin === 'world' ? 'failed-without-merge' : 'deferred', reason);
+      origin === 'world' && reason !== 'factory-custody-held' ? 'failed-without-merge' : 'deferred', reason);
   }
   // MRQ-02: an unregistered well-formed code is infrastructure; only a
   // malformed reason (including prototype keys) throws.

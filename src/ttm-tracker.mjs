@@ -17,9 +17,7 @@ import { isOperatorHeld, readHeldOpenPrCount } from './operator-hold-labels.mjs'
  *            (`ttm-budget-model.mjs`); it belongs on a trend, not an alarm.
  *   STUCK -- `rereview_unanswered`, `reviewer_lease_expired`,
  *            `terminal_but_unmerged`, `ownerless`. None of these consult the TTM budget:
- *            a PR that is not progressing is stuck at any elapsed time, and a
- *            PR that is progressing is not stuck no matter how slow the host
- *            is. This is what is worth paging on.
+ *            each uses its own progress evidence and grace period.
  *
  * @module ttm-tracker
  */
@@ -47,6 +45,7 @@ import {
 const DEFAULT_TTM_BASE_BUDGET_MINUTES = 15;
 const DEFAULT_TTM_PER_ROUND_BUDGET_MINUTES = 10;
 const DEFAULT_TTM_TERMINAL_UNMERGED_MINUTES = 10;
+const TTM_OWNED_TERMINAL_UNMERGED_MINUTES = 60;
 const DEFAULT_TTM_ROLLUP_WINDOW_HOURS = 12;
 const DEFAULT_TTM_REREVIEW_LANE_SHARE_WINDOW_MINUTES = 60;
 const DEFAULT_TTM_REREVIEW_LANE_SHARE_THRESHOLD = 0.4;
@@ -521,13 +520,17 @@ function evaluateTtmTimelines(rows, { observedAt, config, budgetBlind = false })
     }
 
     // ── STUCK: not progressing. None of these read the budget. ────────────
+    const terminalUnmergedThresholdMinutes = row.ownership?.owner
+      ? TTM_OWNED_TERMINAL_UNMERGED_MINUTES : config.terminalUnmergedMinutes;
     if (
       row.terminalClean
       && row.terminalUnmergedMinutes !== null
-      && row.terminalUnmergedMinutes > config.terminalUnmergedMinutes
+      && row.terminalUnmergedMinutes > terminalUnmergedThresholdMinutes
     ) {
       flags.push(buildTtmFlag(row, 'terminal_but_unmerged', observedAt, config, {
         stallReason: 'merge-eligible terminal verdict is settled but the PR will not merge',
+        ownership: { owner: row.ownership?.owner ?? null, reason: row.ownership?.reason ?? null },
+        terminalUnmergedThresholdMinutes,
       }));
     }
     if (

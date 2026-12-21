@@ -467,7 +467,7 @@ test('rollup separates terminal-clean rows blocked by an unanswered rereview que
       attemptNumber: 2,
       passKind: 'rereview',
       startedAt: iso(75),
-      endedAt: iso(60),
+      endedAt: iso(61),
       verdict: 'approved',
     });
 
@@ -496,7 +496,7 @@ test('rollup separates terminal-clean rows blocked by an unanswered rereview que
       attemptNumber: 2,
       passKind: 'rereview',
       startedAt: iso(75),
-      endedAt: iso(60),
+      endedAt: iso(61),
       verdict: 'approved',
     });
 

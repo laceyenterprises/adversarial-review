@@ -167,6 +167,35 @@ test('TTM timeline aggregation does not bulk-select historical review bodies', (
   }
 });
 
+test('terminal stall gives live ownership a bounded grace period and reports the evidence', () => {
+  const db = openDb(tempRoot());
+  const evaluate = (now, readOwnerEvidence) => evaluateTtmFromDb(db, {
+    now, readOwnerEvidence,
+  }).flags.find(flag => flag.flagKind === 'terminal_but_unmerged');
+  const liveCloser = () => ({ closers: [{ live: true }] });
+  try {
+    insertReviewRow(db, { prNumber: 34, reviewedAt: '2026-08-09T17:00:00Z' });
+    insertPass(db, { prNumber: 34, startedAt: '2026-08-09T17:01:00Z', endedAt: '2026-08-09T17:05:00Z' });
+    const after11 = '2026-08-09T17:16:00Z';
+    const unowned = evaluate(after11, () => ({}));
+    assert.equal(unowned.details.ownership.owner, null);
+    assert.equal(unowned.details.terminalUnmergedThresholdMinutes, 10);
+    assert.equal(evaluate(after11, liveCloser), undefined);
+    assert.equal(evaluate('2026-08-09T18:05:00Z', liveCloser), undefined);
+    const owned = evaluate('2026-08-09T18:06:00Z', liveCloser);
+    assert.equal(owned.terminalUnmergedMinutes, 61);
+    assert.equal(owned.details.terminalUnmergedThresholdMinutes, 60);
+    assert.deepEqual(owned.details.ownership, {
+      owner: 'live-closer', reason: 'non-terminal closer or remediator',
+    });
+    const unreadable = evaluate(after11, () => { throw new Error('fixture unreadable'); });
+    assert.deepEqual(unreadable.details.ownership, {
+      owner: null, reason: 'ownership evidence unreadable: Error',
+    });
+    assert.equal(unreadable.details.terminalUnmergedThresholdMinutes, 10);
+  } finally { db.close(); }
+});
+
 test('terminal stall and its rollup use the completed verdict and eligibility time of the current head', () => {
   const db = openDb(tempRoot());
   const evaluate = (at = NOW) => evaluateTtmFromDb(db, {

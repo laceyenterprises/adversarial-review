@@ -110,7 +110,13 @@ Directory: `data/alert-delivery/`
   suppresses repeats. Legacy payloads without a series ID also use normal IDs.
 - HOLDOWNER-01 `adversarial_review.pr_progress_stalled` is a page for every TTM
   STUCK kind, including `ownerless`. It uses
-  `pr-progress-<sha256(JSON.stringify([repo, prNumber, headSha]))>` and reuses
+  `pr-progress-<repo-slug>_r<repo-hash-prefix>-<prNumber>-<head-identity-hash>`.
+  The readable repo slug is sanitized and bounded, and the repo hash prefix
+  distinguishes names with identical slugs. PR numbers of seven or more digits
+  carry a trailing underscore so Sentinel preserves the number. Sentinel
+  normalizes the final hash, leaving the repository and PR in its key. The
+  final hash is SHA-256 of `JSON.stringify([repo, prNumber, headSha])`.
+  The outbox honors the prior `pr-progress-<head-identity-hash>` ID and reuses
   pending, inflight, delivered and dead-letter documents after a lost tracker
   receipt. All active reasons for that PR share the same per-head page. A new
   head gets a new identity; SLOW flags never enter this path. The tracker owns

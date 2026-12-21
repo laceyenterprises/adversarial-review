@@ -967,6 +967,16 @@ function fixedAlertId(prefix, hash) {
   return `${sanitizeAlertIdPrefix(prefix)}-${hash}`;
 }
 
+function prProgressAlertId(repo, prNumber, headIdentityHash) {
+  const repoName = String(repo ?? '');
+  const slug = repoName.replace(/[^A-Za-z0-9]+/gu, '_').slice(0, 80).replace(/_$/u, '');
+  // Keep a stable discriminator for repo names that sanitize to the same slug.
+  // Word characters shield the repo and long PR numbers from revision normalization.
+  const repoHash = crypto.createHash('sha256').update(repoName).digest('hex').slice(0, 16);
+  const number = String(prNumber).replace(/^(\d{7,})$/u, '$1_');
+  return fixedAlertId(`pr-progress-${slug}_r${repoHash}-${number}`, headIdentityHash);
+}
+
 function queueAlertDoc(rootDir, doc, { logger = console } = {}) {
   if (typeof doc.id !== 'string' || !ALERT_ID_PATTERN.test(doc.id)) {
     doc.id = fixedAlertId(doc.event, crypto.createHash('sha256').update(String(doc.id)).digest('hex'));
@@ -1792,11 +1802,15 @@ async function deliverAlert(text, {
       : budgetDeficit ? [payload.budget, payload.since]
         : stopCodeUnregistered ? [payload.code, payload.day]
           : [payload?.refusedModel, new Date(now).toISOString().slice(0, 10)];
-    doc.id = fixedAlertId(family, crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex'));
+    const hash = crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+    const priorId = fixedAlertId(family, hash);
+    doc.id = progressStalled ? prProgressAlertId(payload?.repo, payload?.prNumber, hash) : priorId;
     for (const state of ['pending', 'inflight', 'delivered', 'dead-letter']) {
-      const existingPath = alertDocPath(rootDir, state, doc.id);
-      if ((receiptFsImpl?.existsSync || existsSync)(existingPath)) {
-        return reuseAlert(state, existingPath);
+      for (const id of progressStalled ? [doc.id, priorId] : [doc.id]) {
+        const existingPath = alertDocPath(rootDir, state, id);
+        if ((receiptFsImpl?.existsSync || existsSync)(existingPath)) {
+          return reuseAlert(state, existingPath, id);
+        }
       }
     }
   }

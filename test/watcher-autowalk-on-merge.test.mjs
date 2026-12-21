@@ -324,18 +324,18 @@ test('pollOnce keeps dag autowalk-on-merge retry as a single poll-level pass', (
     'syncPRLifecycle must enqueue owed work without running the global retry worker per merged PR'
   );
 
-  const mergedMark = lifecycleSource.indexOf('stmtMarkMerged.run(');
+  const mergedMark = lifecycleSource.indexOf('stmtFinalizeMergedLifecycle.run(');
   const mergedSync = lifecycleSource.indexOf("'finalized'");
-  const closedMark = lifecycleSource.indexOf('stmtMarkClosed.run(');
+  const closedMark = lifecycleSource.indexOf('stmtFinalizeClosedLifecycle.run(');
   const closedSync = lifecycleSource.indexOf("'halted'");
   // Guard against a false pass if any marker string is absent: indexOf returns
   // -1, and `mark > -1` would be trivially true, so assert each exists first.
-  assert.notEqual(mergedMark, -1, 'syncPRLifecycle must call stmtMarkMerged.run(');
-  assert.notEqual(mergedSync, -1, "syncPRLifecycle must sync the 'finalized' triage state");
-  assert.notEqual(closedMark, -1, 'syncPRLifecycle must call stmtMarkClosed.run(');
-  assert.notEqual(closedSync, -1, "syncPRLifecycle must sync the 'halted' triage state");
-  assert.ok(mergedSync < mergedMark, 'merged lifecycle state must commit after triage sync');
-  assert.ok(closedSync < closedMark, 'closed lifecycle state must commit after triage sync');
+  assert.notEqual(mergedMark, -1, 'syncPRLifecycle must call stmtFinalizeMergedLifecycle.run(');
+  assert.notEqual(mergedSync, -1, "syncPRLifecycle must queue the 'finalized' triage state");
+  assert.notEqual(closedMark, -1, 'syncPRLifecycle must call stmtFinalizeClosedLifecycle.run(');
+  assert.notEqual(closedSync, -1, "syncPRLifecycle must queue the 'halted' triage state");
+  assert.ok(mergedSync < mergedMark, 'merged lifecycle state must commit after queuing triage sync');
+  assert.ok(closedSync < closedMark, 'closed lifecycle state must commit after queuing triage sync');
 
   const pollStart = watcherSrc.indexOf('async function pollOnce(');
   assert.notEqual(pollStart, -1);

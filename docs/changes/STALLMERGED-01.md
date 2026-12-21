@@ -28,6 +28,8 @@ Offline fixtures in `test/ttm-owner.test.mjs`, `test/reviewer-timeout.test.mjs`,
 and `test/ama-daemon-merge.test.mjs` exercise the page boundary and merge write.
 `test/github-api.test.mjs` covers concurrent terminal writes and verified
 reopen. `test/ttm-owner.test.mjs` covers closed-to-merged and repeat writes.
+The daemon waiter fixture uses the pending lifecycle query. The watcher
+autowalk fixture checks that triage work is queued before lifecycle finalization.
 
 `npm run lint` completed with zero errors. `npm run typecheck:contracts`
 passed with the reviewed source projection.

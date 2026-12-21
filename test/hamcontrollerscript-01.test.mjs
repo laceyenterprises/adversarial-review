@@ -574,7 +574,11 @@ ${receiptLine}`,
   writeFileSync(helper, '');
   const python = join(f.bin, 'fixture-python');
   const helperFlag = inspect ? '--inspect' : `--expect-head ${f.shas.head}`;
+  // Only stub the gitlink helper. The same Python pin runs the admission shim.
   writeFileSync(python, `#!/bin/sh
+if [ "$1" = -I ] && [ "$2" = ${shellQuote(join(root, 'bin', 'hammer-validation-slot.py'))} ]; then
+  exec python3 "$@"
+fi
 [ "$#" -eq ${inspect ? 4 : 5} ] && [ "$1" = -IB ] && [ "$2" = ${shellQuote(helper)} ] &&
   [ "$3" = ${base} ] || exit 91
 fixture_base="$3"

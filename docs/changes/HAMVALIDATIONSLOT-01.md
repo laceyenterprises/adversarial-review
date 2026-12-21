@@ -9,5 +9,7 @@ Local validation receipts include `validationSlot` with the admission result
 and wait in seconds when present. Slot admission alone does not create a receipt.
 The runner and its CI-mirror checks inherit the lock on descriptor 9.
 Admission setup failures are logged and fall back to running without a slot.
+The closer's offline gitlink fixture delegates admission to the Python shim
+and stubs only the gitlink helper, covering the shared interpreter pin.
 See the incident timeline and causal trace in the
 [SEV2 report](../postmortems/SEV2-closer-validation-host-saturation-2026-12-21.md).

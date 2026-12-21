@@ -118,6 +118,7 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
       subjectExternalId: row.subject_external_id || `${row.repo}#${row.pr_number}`,
       revisionRef,
     });
+    if (subject.externalContribution) return { refusal: 'external-contribution' };
     // A moved head follows the still-pending request under the row CAS.
     const movedHead = !subject.terminal && subject.headSha && subject.headSha !== revisionRef
       && subject.labelsKnown !== false && !isOperatorHeld(subject.labels);

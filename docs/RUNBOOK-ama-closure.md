@@ -743,6 +743,13 @@ forced launch, ledger mutation or new smoke step is authorized by this change.
 
 # RUNBOOK — AMA closure pipeline
 
+## External pull requests
+
+In an opted-in repository, closure checks the GitHub PR author and refuses
+external contributions and unavailable author evidence. An advisory review
+comment never enters the merge gate. The repository's maintainers close or
+merge these pull requests. [Watcher configuration](configuration.md#external-contributions-in-the-review-watcher)
+
 ## Merge off for one repository
 
 `roles.adversarial.merge_authority.disabled_repositories` is a config-only list

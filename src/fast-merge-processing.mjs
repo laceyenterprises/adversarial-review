@@ -1,3 +1,4 @@
+import { externalContributionBlockReason } from './watcher-title-guardrails.mjs';
 import { isMergeDisabledForRepository, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { loadConfigCached } from './config-loader.mjs';
 import { readHostIdentitySync } from './dispatch-files-client.mjs';
@@ -1006,6 +1007,13 @@ async function processFastMergePR({
       entry: buildFastMergeCloseAuditEntry({ action: 'blocked', repo, prNumber, authorizedHeadSha,
         failureReason: MERGE_DISABLED_FOR_REPOSITORY, refusalReason: MERGE_DISABLED_FOR_REPOSITORY }) });
     return { status: 'blocked', reason: MERGE_DISABLED_FOR_REPOSITORY };
+  }
+  const external = await externalContributionBlockReason(repo, prNumber, { execFileImpl: execFileFromGhClient(ghClient), env });
+  if (external) {
+    if (external === 'external-contribution') {
+      updateFastMergeTerminalState(db, { state: FAST_MERGE_BLOCKED_STATE, repo, prNumber, failureMessage: external });
+    }
+    return { status: 'blocked', reason: external };
   }
   let exactHeadSha = authorizedHeadSha;
   const firstView = await fetchFastMergePrView({ ghClient, repo, prNumber });

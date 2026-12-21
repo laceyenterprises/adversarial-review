@@ -1,0 +1,21 @@
+# External contributions in the review watcher
+
+## Summary
+
+Opted-in repositories identify outside pull requests by author before fleet
+review admission. The watcher labels and welcomes those contributions.
+Maintainers can request a comment-only review by applying `agent-review`.
+Closure paths refuse external PRs even when earlier fleet records exist.
+
+## Interface changes
+
+`config.json` accepts an optional `externalContributions` map. See the
+[configuration guide](../configuration.md#external-contributions-in-the-review-watcher)
+for the labels and opt-in. External and advisory decisions are stored as
+[routing receipts](../data-model/external-contribution-routes.md).
+
+## Verification
+
+Offline fixtures exercise discovery, title edits, restart deduplication,
+maintainer permission, exact-head event binding, advisory request caps and
+merge refusal.

@@ -374,6 +374,7 @@ import { fetchCiCost } from '<<ROOT_DIR>>/src/ama/ci-cost.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '<<ROOT_DIR>>/src/ama/effective-policy.mjs';
 import { execGhWithRetry } from '<<ROOT_DIR>>/src/gh-cli.mjs';
 import { evaluateMergeEligibility } from '<<ROOT_DIR>>/src/ama/merge-eligibility.mjs';
+import { externalContributionBlockReason } from '<<ROOT_DIR>>/src/watcher-title-guardrails.mjs';
 import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from '<<ROOT_DIR>>/src/checks-summary.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -460,6 +461,7 @@ if (reviewProofRequired && checksConclusion === 'SUCCESS' && open && headMatches
 // Pending/red checks cannot merge. Defer cost evaluation until
 // green, when real exact-head evidence is fetched; never synthesize approval.
 const eligibility = evaluateMergeEligibility({
+  externalContributionBlock: await externalContributionBlockReason(repo, prNumber),
   terminalReviewProof,
   ciCost,
   reviewedHead: '<<REVIEWED_SHA>>',

@@ -361,6 +361,8 @@ test('exported vocabulary is stable and frozen', () => {
   // A frozen Set is still mutable via .add(); a frozen array truly is not (blocking finding #509).
   assert.throws(() => ELIGIBLE_MERGE_VERDICTS.push('request-changes'));
   assert.deepEqual(MERGE_ELIGIBILITY_REASONS, [
+    'external-contribution',
+    'external-author-unverified',
     'operator-review-changes-requested',
     'review-changed-since-validation',
     'terminal-review-evidence-unavailable',

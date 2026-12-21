@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "external-contribution-routes",
+      "title": "External contribution routing receipts",
+      "path": "docs/data-model/external-contribution-routes.md",
+      "store": "data/reviews.db#external_contribution_routes",
+      "schemaSurface": "src/watcher-external-contributions.mjs",
+      "owner": "Review watcher",
+      "compatibility": "The watcher creates the receipt table when external contribution intake is configured. Fleet review rows retain their existing schema."
+    }
+  ]
+}

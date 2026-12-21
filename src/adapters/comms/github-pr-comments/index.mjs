@@ -349,6 +349,7 @@ function createGitHubPRCommentsAdapter({
   env = process.env,
   workerClass = null,
   resolveGhToken = null,
+  findExistingOperatorNotice = null,
   // ARC-12: per-role comms delivery identity, keyed by role id. When set, a
   // review whose verdict carries `reviewerRoleId` posts under the bot identity
   // this map binds to that role (see `delivery-identity.mjs`). The kernel and
@@ -518,7 +519,9 @@ function createGitHubPRCommentsAdapter({
           };
         }
 
-        const posted = await postRawComment({ key, body, event, roleId });
+        const recovered = key.kind === 'operator-notice'
+          ? await findExistingOperatorNotice?.({ key, body }) : null;
+        const posted = recovered || await postRawComment({ key, body, event, roleId });
         const deliveredAt = isoString(now());
         db = openDeliveryDb(rootDir);
         if (db) {

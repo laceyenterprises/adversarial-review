@@ -82,3 +82,32 @@ host Google token service owns `validate_profile` and checks required identity
 fields before authorization or credential I/O. Node consumers must retain that
 boundary rather than treat schema acceptance as token eligibility. Omitted task
 grant scopes materialize `[]`, an empty grant with no ambient permission.
+
+## External contributions in the review watcher
+
+The watcher's `config.json` accepts an `externalContributions` map keyed by
+GitHub repository name. Omit an entry or set it to `false` to use ordinary
+watcher intake. Match repository names case-insensitively. Configure the map
+and restart the watcher to apply it. For example, the following entry opts in
+one repository.
+
+```json
+{
+  "externalContributions": {
+    "example-org/example-project": true
+  }
+}
+```
+
+The watcher checks the PR author against configured fleet identities before
+reading the title for routing.
+Outside contributions from forks and same-repository branches get the
+`external-contribution` label and one welcome comment. Maintainers own closure
+and merge for these PRs. The watcher can create `external-contribution` when
+needed. To offer advisory reviews, create the `agent-review` label in GitHub.
+
+A human with repository write access can apply `agent-review` to an open,
+ready external PR. Each label application is tied to the head where it was
+applied. Removing and applying it again can request a second review for that
+head. Label applications above the two-request head limit are ignored. Advisory
+reviews appear as comments and cannot satisfy the fleet review or merge gate.

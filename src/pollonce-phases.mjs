@@ -754,6 +754,7 @@ export async function discoverReviewSubjects(subjectAdapter, repoPath, watcherHe
 
 export async function processReviewSubject(entry, ctx) {
   const { subject, prNumber } = entry;
+  if (subject.externalContribution) return;
   const { repoPath, operatorSurface } = ctx;
   let wait = ['discovery-interrupted', 'watcher'];
   try {

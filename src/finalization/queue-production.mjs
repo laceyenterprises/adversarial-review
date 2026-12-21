@@ -1,3 +1,4 @@
+import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { publicCoauthorIdentities } from '../public-git-identity.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -84,6 +85,10 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       if (budget() <= 0) return { ok: false, reason: 'adapter-unavailable' };
       const publicCoauthors = publicCoauthorIdentities(target.repo);
       if (publicCoauthors) {
+        const external = await externalContributionBlockReason(target.repo, target.prNumber, {
+          env: { ...env, ...github.childEnv(token), GH_TOKEN: token }, timeoutMs: budget(), repoCredentialResolved: true,
+        });
+        if (external) return { ok: false, reason: external };
         return github.squashWithExplicitBody({ ...target, revisionRef: intent.revisionRef, token, timeoutMs: budget(), publicCoauthors });
       }
       return createGithubAdapterMergeSurface({ rootDir, recordReceipt: false, disabledRepositories: cfg.disabledRepositories,

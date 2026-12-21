@@ -1,3 +1,4 @@
+import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { TRANSIENT_GATE_READ_REASONS } from './daemon-decline.mjs';
 import { setTimeout as sleepTimer } from 'node:timers/promises';
 import { isMergeDisabledForRepository, MERGE_DISABLED_FOR_REPOSITORY } from '../merge-disabled-repositories.mjs';
@@ -485,6 +486,9 @@ async function attemptDaemonCleanMergeInner({
     } catch (error) { logger?.warn?.(`[daemon-merge] repository merge disabled audit failed: ${error.message}`); }
     return notTaken(MERGE_DISABLED_FOR_REPOSITORY, { permanent: true, auditWritten });
   }
+
+  const external = await externalContributionBlockReason(repo, prNumber, { env: mergeEnv, signal });
+  if (external) return notTaken(external, { permanent: external === 'external-contribution', skipMergeAgent: true });
 
   const protectiveDeclaration = resolveProtectivePredecessorDeclaration({
     prBody,

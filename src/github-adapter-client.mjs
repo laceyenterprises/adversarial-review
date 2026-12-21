@@ -1,3 +1,4 @@
+import { externalContributionBlockReason } from './watcher-title-guardrails.mjs';
 import { githubEnvForTarget, githubTokenRole, githubOwnerTokens, GithubOwnerTokenUnavailableError, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
 import { loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from './load-aware-timeout.mjs';
 import { readAdapterReceipt } from './producer-contracts/publication-receipt.mjs';
@@ -814,6 +815,10 @@ async function writeAdapterPullRequestMerge(repo, prNumber, {
     logger?.warn?.(`[github-adapter] explicit merge message unsupported for ${repo}#${prNumber}; declining adapter, caller must use gh with explicit subject/body`);
     return { ran: false };
   }
+  const external = await externalContributionBlockReason(repo, prNumber, {
+    env, execFileImpl: options?.execFileImpl, timeoutMs: options?.timeoutMs, signal: options?.signal,
+  });
+  if (external) return { ran: true, payload: { merged: false, reason: external } };
   const args = { hqRoot: options?.hqRoot ?? env.HQ_ROOT, repo, prNumber, headSha: matchHeadCommit,
     producerClass: options?.producerClass || 'ama-daemon', action: 'gh pr merge', executedAt: new Date().toISOString() };
   let result;

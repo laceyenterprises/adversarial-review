@@ -1,3 +1,4 @@
+import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { priorValidationFailureContext } from './validation-failure.mjs';
 import { hammerCandidateSaved } from './hammer-candidate-handoff.mjs';
@@ -4867,6 +4868,11 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
       || dispatchContext?.headSha || dispatchContext?.reviewedSha || args.headSha;
     if (args.cfg?.enabled && (!Number.isInteger(Number(targetPrNumber)) || Number(targetPrNumber) <= 0)) {
       return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'invalid-pr-number' });
+    }
+    if (args.cfg?.enabled && !terminalPr) {
+      const external = await externalContributionBlockReason(targetRepo, targetPrNumber,
+        { execFileImpl: args.execFileImpl, env: args.env, signal: args.signal });
+      if (external) return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: external });
     }
     if (args.cfg?.enabled && dispatchContext?.rootDir && targetRepo && targetPrNumber) {
       let currentLease = null;

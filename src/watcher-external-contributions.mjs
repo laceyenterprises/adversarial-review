@@ -1,0 +1,117 @@
+import { randomUUID } from 'node:crypto';
+import { createGitHubPRCommentsAdapter } from './adapters/comms/github-pr-comments/index.mjs';
+import { fetchLatestLabelEvent } from './github-label-events.mjs';
+import { buildDeliveryKey } from './identity-shapes.mjs';
+import { parseSubjectExternalId } from './adapters/subject/github-pr/index.mjs';
+import { createRepoPermissionResolver, hasRepositoryWritePermission, resolveTrustedIdentityAllowlist } from './untrusted-pr-gate.mjs';
+import { EXTERNAL_CONTRIBUTION_LABEL, EXTERNAL_REVIEW_REQUEST_LABEL, isExternalContribution } from './watcher-title-guardrails.mjs';
+
+const WELCOME = 'Thanks for contributing! A maintainer reviews outside contributions. Automation will not close or merge this pull request.\n\n<!-- external-contribution-welcome -->';
+const hasLabel = (labels, name) => labels.some(label => (label?.name ?? label)?.toLowerCase() === name);
+
+export function createExternalContributionHandler({
+  db, rootDir, octokit, execFileImpl, spawnReviewer, canReview,
+  fetchLabelEvent = fetchLatestLabelEvent, fleetIdentities = resolveTrustedIdentityAllowlist(),
+  logger = console,
+}) {
+  const comments = createGitHubPRCommentsAdapter({ octokit, rootDir,
+    async findExistingOperatorNotice({ key, body }) {
+      // Reconcile a remote success even if the watcher died before persisting
+      // delivery. A contributor's own copy of the welcome is not a receipt.
+      const { repo, prNumber } = parseSubjectExternalId(key.subjectExternalId);
+      const [owner, repoName] = repo.split('/');
+      const per_page = 100;
+      for (let page = 1; ; page++) {
+        const { data } = await octokit.rest.issues.listComments({ owner, repo: repoName, issue_number: prNumber, per_page, page });
+        const existing = data.find(comment => comment.body === body && !isExternalContribution(comment, fleetIdentities));
+        if (existing?.id) return { deliveryExternalId: String(existing.id) };
+        if (data.length < per_page) return null;
+      }
+    },
+  });
+  // Never authorize from an association, identity allowlist or cached permission.
+  const permissionOf = createRepoPermissionResolver({ ttlMs: 0, cache: new Map(),
+    fetchPermissionImpl: async (repository, username) => {
+      const [owner, repo] = repository.split('/');
+      const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({ owner, repo, username });
+      return data?.permission;
+    },
+  });
+  db.exec(`CREATE TABLE IF NOT EXISTS external_contribution_routes (
+    repo TEXT NOT NULL COLLATE NOCASE,
+    pr_number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    routing TEXT NOT NULL CHECK (routing IN ('external', 'advisory')),
+    merge_eligible INTEGER NOT NULL DEFAULT 0 CHECK (merge_eligible = 0),
+    PRIMARY KEY (repo, pr_number, head_sha, event_id)
+  )`);
+  const record = db.prepare(`INSERT OR IGNORE INTO external_contribution_routes
+    (repo, pr_number, head_sha, event_id, routing) VALUES (?, ?, ?, '', 'external')`);
+  const count = db.prepare(`SELECT COUNT(*) AS used FROM external_contribution_routes
+    WHERE repo = ? AND pr_number = ? AND head_sha = ? AND routing = 'advisory'`);
+  const reserve = db.prepare(`INSERT OR IGNORE INTO external_contribution_routes
+    (repo, pr_number, head_sha, event_id, routing)
+    SELECT @repo, @prNumber, @headSha, @eventId, 'advisory'
+    WHERE (SELECT COUNT(*) FROM external_contribution_routes
+      WHERE repo = @repo AND pr_number = @prNumber AND head_sha = @headSha AND routing = 'advisory') < 2`);
+  const seenEvent = db.prepare(`SELECT 1 FROM external_contribution_routes
+    WHERE repo = ? AND pr_number = ? AND head_sha = ? AND event_id = ?`);
+  let reviewerInFlight = false;
+  const isExternal = pr => isExternalContribution(pr, fleetIdentities);
+
+  async function observe({ repo, prNumber, headSha, labels, isDraft }) {
+    if (!Number.isSafeInteger(prNumber) || prNumber < 1) return;
+    const [owner, repoName] = repo.split('/');
+    const issue = { owner, repo: repoName, issue_number: prNumber };
+    try {
+      record.run(repo, prNumber, headSha || '');
+      if (!hasLabel(labels, EXTERNAL_CONTRIBUTION_LABEL)) {
+        const issues = octokit.rest.issues;
+        try {
+          await issues.getLabel({ owner, repo: repoName, name: EXTERNAL_CONTRIBUTION_LABEL });
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          try {
+            await issues.createLabel({ owner, repo: repoName, name: EXTERNAL_CONTRIBUTION_LABEL, color: 'bfdadc' });
+          } catch (creationError) {
+            if (creationError.status !== 422) throw creationError;
+            await issues.getLabel({ owner, repo: repoName, name: EXTERNAL_CONTRIBUTION_LABEL });
+          }
+        }
+        await issues.addLabels({ ...issue, labels: [EXTERNAL_CONTRIBUTION_LABEL] });
+      }
+      const key = buildDeliveryKey({ repo, prNumber, revisionRef: 'external-contribution', round: 0,
+        kind: 'operator-notice', noticeRef: 'external-welcome' });
+      await comments.postOperatorNotice(null, WELCOME, key);
+    } catch (error) {
+      logger.warn?.(`[watcher] External contribution intake deferred for ${repo}#${prNumber}: ${error.message}`);
+      return;
+    }
+
+    if (!headSha || isDraft || reviewerInFlight || !canReview() || !hasLabel(labels, EXTERNAL_REVIEW_REQUEST_LABEL)
+      || count.get(repo, prNumber, headSha).used >= 2) return;
+    try {
+      const { data: live } = await octokit.rest.pulls.get({ owner, repo: repoName, pull_number: prNumber });
+      if (live?.state !== 'open' || live.draft || live.head?.sha !== headSha || !isExternal(live)
+        || !hasLabel(live.labels ?? [], EXTERNAL_REVIEW_REQUEST_LABEL)) return;
+      const event = await fetchLabelEvent(repo, prNumber, EXTERNAL_REVIEW_REQUEST_LABEL, { execFileImpl, currentHeadSha: headSha, requireLiveTimeline: true });
+      const eventId = event?.nodeId || event?.id;
+      if (!eventId || !event.actor || event.actorType !== 'User' || event.headSha !== headSha
+        || seenEvent.get(repo, prNumber, headSha, eventId)) return;
+      const permission = await permissionOf(repo, event.actor);
+      if (!hasRepositoryWritePermission(permission)) return;
+      if (reviewerInFlight || !canReview() || !reserve.run({ repo, prNumber, headSha, eventId }).changes) return;
+      reviewerInFlight = true;
+      // Reserve before launching. A crash with an uncertain launch must never
+      // replay the same label event or exceed the head's two-request budget.
+      const review = { repo, prNumber, headSha, sessionUuid: randomUUID(), eventId };
+      void Promise.resolve().then(() => spawnReviewer(review)).catch(error => {
+        logger.warn?.(`[watcher] External advisory review failed for ${repo}#${prNumber}: ${error.message}`);
+      }).finally(() => { reviewerInFlight = false; });
+    } catch (error) {
+      logger.warn?.(`[watcher] External review request deferred for ${repo}#${prNumber}: ${error.message}`);
+    }
+  }
+  return { isExternal, observe };
+}

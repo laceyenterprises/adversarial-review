@@ -2524,6 +2524,21 @@ stateDiagram-v2
     s3 --> [*]
 ```
 
+### External contribution intake
+
+Opted-in discovery classifies the author before fleet review admission. An
+outside author's PR leaves discovery with an `external` route. A current-head
+`agent-review` application by a human with repository write access reserves an
+`advisory` receipt before launch. A second distinct application can reserve
+one additional advisory review for the same head. Restarts preserve event
+receipts and the PR-wide welcome receipt. Advisory output is a comment. It
+supplies no fleet review or merge evidence. Closure and durable reviewer
+refill independently refuse external subjects carried over from an earlier
+configuration. External routing does not enter the fleet review-row graph.
+
+Offline fixtures verify the author decision, one welcome across a restart and
+title edit, maintainer permissions, the advisory cap and merge refusal.
+
 ### review-row
 
 ```mermaid

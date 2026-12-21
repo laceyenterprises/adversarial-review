@@ -1,3 +1,5 @@
+import { createExternalContributionHandler } from './watcher-external-contributions.mjs';
+import { externalContributionsEnabled } from './watcher-title-guardrails.mjs';
 import { watcherServiceTokenForRequest, checkReviewServiceIdentityAtBoot, observeReviewServiceToken } from './github-identity-boot.mjs';
 import { githubTokenForTarget } from './github-owner-token.mjs';
 import { createRepositoryRefresher, prewarmWatcherRepositoryTokens } from './watcher-repository-discovery.mjs';
@@ -217,6 +219,7 @@ import { quotaHoldDecision } from './quota-exhaustion.mjs';
 import { isTransientGhError } from './gh-cli.mjs';
 import {
   recoverReviewerRunRecords,
+  createReviewerRuntimeAdapterByName,
 } from './adapters/reviewer-runtime/index.mjs';
 import { loadDomainRegistry } from './domain-registry.mjs';
 import {
@@ -1100,6 +1103,7 @@ function createWatcherOperatorSurface() {
 // ── Org repo discovery ───────────────────────────────────────────────────────
 
 let activeRepos = config.repos ?? [];
+let externalContributionHandler = null;
 const withWatcherClosureStatus = run => withClosureLaunchStatusBatch(ROOT, () => listActiveAmaCloserDispatches(ROOT)
   .map(record => record.launchRequestId).filter(Boolean), run);
 const adversarialGateBranchProtectionChecker = createBranchProtectionChecker({
@@ -1273,9 +1277,31 @@ async function pollOnceWithinBudget(
     const domainId = domainAdapterSet.domainId;
     const domainReviewerRuntimeAdapter = domainAdapterSet.reviewerRuntimeAdapter;
     const [owner, repo] = repoPath.split('/');
+    const externalEnabled = externalContributionsEnabled(config, repoPath);
+    if (externalEnabled && !externalContributionHandler) {
+      const runtime = createReviewerRuntimeAdapterByName('cli-direct', {
+        rootDir: ROOT, reviewerProcessPath: join(ROOT, 'src', 'external-advisory-reviewer.mjs'),
+      });
+      externalContributionHandler = createExternalContributionHandler({
+        db, rootDir: ROOT, octokit, execFileImpl: execFileAsync,
+        canReview: () => !readWatcherDrainState().active,
+        async spawnReviewer({ repo, prNumber, headSha, sessionUuid, eventId }) {
+          const result = await runtime.spawnReviewer({ model: 'codex', sessionUuid, subjectContext: {
+            repo, prNumber, reviewerModel: 'codex', reviewerHeadSha: headSha,
+            botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', externalAdvisoryEventId: eventId,
+          } });
+          if (!result.ok) throw new Error(`reviewer exited with status ${result.exitCode}`);
+        },
+      });
+    }
     const subjectAdapter = createGitHubPRSubjectAdapter({
       octokit,
       repos: [repoPath],
+      externalContributions: externalEnabled ? {
+        isExternal: externalContributionHandler.isExternal,
+        // Multiple domains may discover the same PR, but the primary owns intake.
+        observe: domainId === WATCHER_PRIMARY_DOMAIN_ID ? externalContributionHandler.observe : () => {},
+      } : null,
       rootDir: ROOT,
       observeRepository: repository => observeRepositoryIdentity({ db, rootDir: ROOT,
         additionalStateDir: ADVERSARIAL_REVIEW_STATE_DIR, repository }),

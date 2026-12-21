@@ -2,8 +2,9 @@
 
 Mark a finding blocking only when it cites `path:line` (or a line range) that
 resolves on the PR head and states concrete failing behaviour. Use the existing
-File and Lines fields; in Problem write `Input or state: <concrete trigger>;
-Wrong outcome: <observed or directly demonstrated failure>`. For JSON findings,
+File and Lines fields. In Problem write `Input or state: <concrete trigger>.
+Wrong outcome: <observed or directly demonstrated failure>`. Punctuation and
+line breaks between the two labels do not matter. For JSON findings,
 put the citation in path and the same behaviour statement in detail.
 Quote the relevant code or give a short reproduction when needed to demonstrate
 the claim. A possible concern, preference, or unsupported assertion is insufficient.

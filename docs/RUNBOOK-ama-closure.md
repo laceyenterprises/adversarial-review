@@ -190,6 +190,11 @@ emits a once-per-process ignored warning. A domain enables non-blocking
 remediation only with `strictNonBlockingRemediation: true`. The security domain
 sets it explicitly.
 
+The closer fixes or disproves findings marked `demoted from blocking` in the
+final review's Head grounding field. A disproof needs evidence at the current
+head. These findings are ineligible for findings-batch deferral even under
+non-strict policy. An inconsistent verdict still fails merge eligibility.
+
 New work uses ordinary remediation and bounded closer recovery. Existing final
 fix-all jobs retain their recorded custody through settlement.
 

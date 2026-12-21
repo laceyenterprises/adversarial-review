@@ -331,7 +331,14 @@ function parseReviewFindings(body) {
 // decidable without asking another model to interpret the review.
 function hasFailingBehaviour(problem) {
   const text = String(problem || '');
-  return /\bInput or state:\s*\S[\s\S]*?;\s*Wrong outcome:\s*\S/i.test(text)
+  // Consume list markers with the labels so an empty value stays empty.
+  const [, firstLabel, input, secondLabel, outcome] = text.split(
+    /(?:^[ \t]*(?:[-+*]|\d+[.)])[ \t]+)?\b(Input or state|Wrong outcome):/im, 5
+  );
+  const hasValue = value => /[^\s\p{P}]/u.test(value ?? '');
+  return firstLabel?.toLowerCase() === 'input or state'
+    && secondLabel?.toLowerCase() === 'wrong outcome'
+    && hasValue(input) && hasValue(outcome)
     && !/<(?:concrete trigger|observed or directly demonstrated failure)>/i.test(text);
 }
 

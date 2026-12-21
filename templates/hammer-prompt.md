@@ -320,9 +320,13 @@ rebase, stage only the current conflict resolution. A replayed commit may fix
 an advisory when resolving the conflict itself fixes it. Apply this policy to
 remaining advisories after the replay is published and independently reviewed.
 Diagnose required check failures and conflicts before planning advisory edits.
-When no such change is needed, cite each advisory from the final review with
-`editKind: "defer"` and a one-line reason for the findings batch. A non-strict
-finding that cannot be repaired safely may also be deferred this way.
+Fix or disprove every finding marked `demoted from blocking` in the final
+review's Head grounding field, even under non-strict policy. Use evidence at
+the current head to disprove it. Never defer one to the findings batch.
+When no such change is needed, cite each remaining advisory from the final
+review with `editKind: "defer"` and a one-line reason for the findings batch.
+Under non-strict policy, remaining advisories that cannot be repaired safely
+may also be deferred this way.
 Audit deferred findings as deferred and exclude them from remediated counts.
 Use `addressed: false` for deferred findings in `terminal-remediation.json`.
 With nothing to commit, run the close controller at the reviewed head.

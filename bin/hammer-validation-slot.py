@@ -26,11 +26,16 @@ def admission_environment(stack, env):
         count = default
     fd, admission, seconds = stack.enter_context(_validation_slot(state, count))
     admitted_env = env.copy()
-    admitted_env["HAM_VALIDATION_SLOT"] = json.dumps({
-        "admission": admission, "waitSeconds": round(seconds, 3),
-    })
+    admitted_env["HAM_VALIDATION_SLOT"] = json.dumps(
+        {
+            "admission": admission,
+            "waitSeconds": round(seconds, 3),
+        }
+    )
     if fd is not None:
+        lock = os.fstat(fd)
         admitted_env["HAM_VALIDATION_SLOT_FD"] = "9"
+        admitted_env["HAM_VALIDATION_SLOT_ID"] = f"{lock.st_dev}:{lock.st_ino}"
         # FD 4 belongs to the controller. Keep the flock's open file
         # description across exec and pass it to the suite subprocesses.
         if fd != 9:
@@ -44,13 +49,20 @@ if __name__ == "__main__":
     paths, *command = sys.argv[1:]
     env = os.environ.copy()
     env.pop("HAM_VALIDATION_SLOT_FD", None)
+    env.pop("HAM_VALIDATION_SLOT_ID", None)
     sys.path[:0] = paths.split(os.pathsep)
     with ExitStack() as stack:
         try:
             admitted_env = admission_environment(stack, env)
         except Exception as exc:
-            print(f"hammer validation slot unavailable: {exc}", file=sys.stderr, flush=True)
+            print(
+                f"hammer validation slot unavailable: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
         else:
             os.execvpe(command[0], command, admitted_env)
-    env["HAM_VALIDATION_SLOT"] = json.dumps({"admission": "runtime-unavailable", "waitSeconds": 0})
+    env["HAM_VALIDATION_SLOT"] = json.dumps(
+        {"admission": "runtime-unavailable", "waitSeconds": 0}
+    )
     os.execvpe(command[0], command, env)

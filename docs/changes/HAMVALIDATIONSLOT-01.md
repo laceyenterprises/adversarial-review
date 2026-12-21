@@ -7,7 +7,9 @@ ceiling still allows validation to proceed without a slot.
 
 Local validation receipts include `validationSlot` with the admission result
 and wait in seconds when present. Slot admission alone does not create a receipt.
-The runner and its CI-mirror checks inherit the lock on descriptor 9.
+The runner and its CI-mirror checks inherit the lock on descriptor 9 after
+verifying its device and inode. A missing or mismatched descriptor is logged,
+and its slot markers are removed from the child environment.
 Admission setup failures are logged and fall back to running without a slot.
 The closer's offline gitlink fixture delegates admission to the Python shim
 and stubs only the gitlink helper, covering the shared interpreter pin.

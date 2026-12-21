@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, fstatSync, readFileSync, rmSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -61,7 +61,20 @@ try {
   const slot = JSON.parse(process.env.HAM_VALIDATION_SLOT || 'null');
   if (slot?.admission) receipt.validationSlot = slot;
 } catch { /* A standalone validator can run without the managed runtime. */ }
-const validationSlotFd = Number(process.env.HAM_VALIDATION_SLOT_FD);
+function inheritedValidationSlot() {
+  if (process.env.HAM_VALIDATION_SLOT_FD === '9' && receipt.validationSlot?.admission === 'acquired') {
+    try {
+      const lock = fstatSync(9, { bigint: true });
+      if (`${lock.dev}:${lock.ino}` === process.env.HAM_VALIDATION_SLOT_ID) return 9;
+    } catch { /* The parent may have omitted the descriptor. */ }
+  }
+  if (process.env.HAM_VALIDATION_SLOT_FD) {
+    console.error('hammer-validate: validation slot descriptor 9 unavailable or does not match the admitted lock');
+  }
+  delete process.env.HAM_VALIDATION_SLOT_FD;
+  delete process.env.HAM_VALIDATION_SLOT_ID;
+}
+const validationSlotFd = inheritedValidationSlot();
 let validationUnknown = false;
 let ownsDeferral = false;
 let ownsReceipt = false;

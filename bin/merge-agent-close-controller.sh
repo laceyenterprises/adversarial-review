@@ -115,7 +115,7 @@ EOF_MERGE_VALIDATIONS
 if [ "${HAM_VALIDATION_SLOT_FD:-}" = 9 ]; then
   exec 9>&-
 fi
-unset HAM_VALIDATION_SLOT HAM_VALIDATION_SLOT_FD
+unset HAM_VALIDATION_SLOT HAM_VALIDATION_SLOT_FD HAM_VALIDATION_SLOT_ID
 git fetch --prune origin "$MERGE_BASE"
 CURRENT_BASE=$(git rev-parse --verify "origin/$MERGE_BASE^{commit}")
 POST_REMEDIATION_SHA=$(git rev-parse HEAD)

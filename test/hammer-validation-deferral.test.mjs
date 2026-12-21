@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseCloseCommands } from '../bin/close-commands.mjs';
@@ -22,21 +22,35 @@ test('worker-authored close commands never create local scope evidence', t => {
   const head = git('rev-parse', 'HEAD');
   const commandsPath = join(root, 'close-commands.json');
   const evidencePath = join(root, `remediation-scope-validation-${head}.json`);
-  const run = exit => {
+  const run = (exit, { slotEnv, stdio } = {}) => {
     writeFileSync(commandsPath, JSON.stringify({ validations: [{ args: [process.execPath, '-e',
+      'if (process.env.FIXTURE_EXPECT_NO_SLOT && (process.env.HAM_VALIDATION_SLOT_FD || process.env.HAM_VALIDATION_SLOT_ID)) process.exit(42);' +
       `console.error("Failure at test/fixtures/example.txt:3:2"); process.exitCode = ${exit};`,
       'tests/anything.test.mjs'] }] }));
     const [args] = parseCloseCommands(readFileSync(commandsPath, 'utf8'));
     return spawnSync(process.execPath, [validator, ...args], {
-    cwd: checkout, encoding: 'utf8', timeout: 15_000,
+    cwd: checkout, encoding: 'utf8', timeout: 15_000, stdio,
     env: { ...process.env, HAM_RUN_DIR: root, HAM_HQ_ROOT: root, HAM_REPO: 'fixture/repo',
       HAM_CLOSE_VALIDATION_HEAD: '', HAM_CLOSE_VALIDATION_RECEIPT: '', HAM_CONTROLLER_RECORD: '',
-      HAM_VALIDATION_SLOT: '{"admission":"runtime-unavailable","waitSeconds":0}', HAM_VALIDATION_SLOT_FD: '',
-      HQ_WORKER_RUN_ID: '', HQ_LAUNCH_REQUEST_ID: '', AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '', TMPDIR: root },
+      HAM_VALIDATION_SLOT: '{"admission":"runtime-unavailable","waitSeconds":0}', HAM_VALIDATION_SLOT_FD: '', HAM_VALIDATION_SLOT_ID: '',
+      HQ_WORKER_RUN_ID: '', HQ_LAUNCH_REQUEST_ID: '', AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '', TMPDIR: root,
+      ...slotEnv },
     });
   };
   const passed = run(0);
   assert.equal(passed.status, 0, passed.stderr);
+  const unrelated = openSync(join(checkout, '.nvmrc'), 'r');
+  t.after(() => closeSync(unrelated));
+  const lock = fstatSync(unrelated, { bigint: true });
+  const slotEnv = {
+    HAM_VALIDATION_SLOT: '{"admission":"acquired","waitSeconds":0}',
+    HAM_VALIDATION_SLOT_FD: '9',
+    HAM_VALIDATION_SLOT_ID: `${lock.dev}:${lock.ino + 1n}`,
+    FIXTURE_EXPECT_NO_SLOT: '1',
+  };
+  const stale = run(0, { slotEnv, stdio: ['ignore', 'pipe', 'pipe', ...Array(6).fill('ignore'), unrelated] });
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.match(stale.stderr, /validation slot descriptor 9 unavailable or does not match/);
   assert.equal(existsSync(evidencePath), false);
   const dirtyPath = join(checkout, 'dirty.txt');
   writeFileSync(dirtyPath, 'uncommitted fixture');
@@ -124,7 +138,7 @@ for (const group of ['normal', 'zombie', 'live']) {
     const result = spawnSync(process.execPath, ['--import', loader, validator, '--canonical', '--', 'src/example.py'], {
       cwd: checkout, encoding: 'utf8', timeout: 15_000,
       env: { ...process.env, HAM_RUN_DIR: root, HAM_CLOSE_VALIDATION_RECEIPT: receipt,
-        HAM_VALIDATION_SLOT: '{"admission":"wait_ceiling","waitSeconds":300}',
+        HAM_VALIDATION_SLOT: '{"admission":"wait_ceiling","waitSeconds":300}', HAM_VALIDATION_SLOT_FD: '',
         HAM_LOCAL_VALIDATION_CI_DEDUP: '0', HAM_HQ_ROOT: root, HAM_REPO: 'fixture/agent-os',
         HAM_CONTROLLER_RECORD: '', HQ_WORKER_RUN_ID: '', HQ_LAUNCH_REQUEST_ID: '',
         AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '', TMPDIR: root },

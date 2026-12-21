@@ -142,18 +142,38 @@ const mirrorCheck = `
 import os, runpy, shlex, sys
 run_attached = runpy.run_path(sys.argv[1])['run_attached']
 command = shlex.join([sys.executable, '-c', sys.argv[2]])
-sys.exit(run_attached(command, cwd=os.getcwd(), env=os.environ, timeout=2,
+mode = sys.argv[3] if len(sys.argv) > 3 else 'inherit'
+env = None if mode == 'inherit' else dict(os.environ)
+if mode == 'env-only':
+    os.environ.pop('HAM_VALIDATION_SLOT_FD')
+    os.environ.pop('HAM_VALIDATION_SLOT_ID')
+elif mode == 'omitted':
+    env.pop('HAM_VALIDATION_SLOT_FD')
+    env.pop('HAM_VALIDATION_SLOT_ID')
+sys.exit(run_attached(command, cwd=os.getcwd(), env=env, timeout=2,
                       capture=lambda chunk: None).returncode)
 `;
 
 test('CI mirror check receives the admitted lock through the wrapper', t => {
   const f = fixture(t);
-  const result = f.run(`
-    import { runBounded } from ${JSON.stringify(bounded)};
-    process.exitCode = await runBounded('python3', ${JSON.stringify(['-c', mirrorCheck, mirror, checkLock])},
-      { timeoutMs: 3000, idleMs: 3000, validationSlotFd: 9 });
-  `);
-  assert.equal(result.status, 0, result.stderr);
+  const noSlot = `
+import os
+assert 'HAM_VALIDATION_SLOT_FD' not in os.environ
+try:
+    os.fstat(9)
+except OSError:
+    pass
+else:
+    raise AssertionError('fd 9 was forwarded despite the explicit environment')
+`;
+  for (const [mode, check] of [['inherit', checkLock], ['env-only', checkLock], ['omitted', noSlot]]) {
+    const result = f.run(`
+      import { runBounded } from ${JSON.stringify(bounded)};
+      process.exitCode = await runBounded('python3', ${JSON.stringify(['-c', mirrorCheck, mirror, check, mode])},
+        { timeoutMs: 3000, idleMs: 3000, validationSlotFd: 9 });
+    `);
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`);
+  }
 });
 
 test('CI mirror ignores a closed advertised slot descriptor', () => {

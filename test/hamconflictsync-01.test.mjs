@@ -47,6 +47,10 @@ function shellCalls(text) {
       const before = line.slice(0, m.index);
       if (/\b(?:for|read(?:\s+-\w+|\s+'')*)\s+(?:[\w-]+\s+)*$/.test(before)) continue;
       if (/:\s*"$/.test(before) || /declare -F "?$/.test(before)) continue; // data literal / guard
+      // The merge phase compares this verdict reason as data.
+      const quote = before.at(-1);
+      if (m[1] === 'ham_terminal_remediation_validated' && (quote === '"' || quote === "'")
+        && line[m.index + m[1].length] === quote) continue;
       calls.add(m[1]);
     }
   }
@@ -141,6 +145,7 @@ test('the contract catches the conflict block that called a verify-head-only hel
   const guarded = 'if declare -F ham_release_merge_lease >/dev/null; then ham_release_merge_lease; fi';
   assert.deepEqual(undefinedHelpers(guarded, functions), []);
   assert.deepEqual(undefinedHelpers('ham_release_merge_lease --yield x', functions), ['ham_release_merge_lease']);
+  assert.deepEqual(undefinedHelpers('ham_terminal_remediation_validated', functions), ['ham_terminal_remediation_validated']);
 });
 
 const controllerPhases = [...new Set([...controller.matchAll(/ham_close_phase(?:_or_stop)? (hammer-[a-z-]+)/g)].map(m => m[1]))];

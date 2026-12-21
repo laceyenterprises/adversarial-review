@@ -24,7 +24,8 @@ import {
   resolveAmaHammerDispatchMode,
 } from '../src/ama-hammer-background-dispatch.mjs';
 import { maybeDispatchAmaClosureFor, resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
-import { buildHamTerminalRemediationEvidenceFromGroundTruth, maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { buildHamTerminalRemediationEvidenceFromGroundTruth } from '../src/ama/dispatch-closer.mjs';
 import { recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { recoverStrandedCloserHead } from '../src/ama/closer-head-recovery.mjs';
 import { hammerWakeAuditPath, readHammerWakeAudit, requestEligibleHammerWake } from '../src/hammer-wake.mjs';

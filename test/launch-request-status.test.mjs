@@ -7,7 +7,8 @@ import { launchRequestInFlight, launchRequestOwned, launchRequestMeaning, withLi
 import { launchHoldsCloserCapacity } from '../src/ama/closure-capacity.mjs';
 import { acquireAmaCloserLease, updateAmaCloserLease, readAmaCloserLease, rekeyAmaCloserLease, isHeldAmaCloserLease,
   isReclaimableTerminalAmaCloserLease } from '../src/ama/closer-lease.mjs';
-import { reconcileAmaCloserLeaseAsync, maybeDispatchAmaCloser, updateAmaCloserDispatchRecord,
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { reconcileAmaCloserLeaseAsync, updateAmaCloserDispatchRecord,
   findActiveAmaCloserLaunches, amaCloserDispatchFilePath, isAmaCloserLaunchInProgress } from '../src/ama/dispatch-closer.mjs';
 import { readLaunchRequestObservationFromLedgerAsync } from '../src/session-ledger-read-adapter.mjs';
 import { decideClosureOwner } from './helpers/closure-owner-fixture.mjs';

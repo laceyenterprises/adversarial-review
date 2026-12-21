@@ -15,6 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   _resetHammerRetryCapAlertDebounceForTests,
   AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS,
@@ -26,7 +27,6 @@ import {
   isActiveAmaCloserDispatchRecord,
   isReclaimableDispatchedAmaCloserLease,
   listActiveAmaCloserDispatches,
-  maybeDispatchAmaCloser,
   readAmaCloserDispatchRecord,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';

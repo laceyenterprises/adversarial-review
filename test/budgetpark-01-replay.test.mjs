@@ -15,7 +15,7 @@ import path from 'node:path';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { evaluateHammerRetryCap, markHammerRetryCapExhausted, readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 
 const REPO = 'laceyenterprises/agent-os';

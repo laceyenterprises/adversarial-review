@@ -16,7 +16,8 @@ import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/h
 import { appendAmaAuditAttempt, readAmaAuditEntry, amaAuditFilePath } from '../src/ama/audit.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { AMA_CLOSER_RETRYABLE_DEFERRAL_REASONS, retryableAmaCloserDeferralOutcome, readAmaCloserLease } from '../src/ama/closer-lease.mjs';
-import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord,
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { readAmaCloserDispatchRecord,
   updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
 import { runLegacyLaneWrite, LEGACY_PROOF_NOMINAL_MS } from '../src/finalization/legacy-lane-write.mjs';

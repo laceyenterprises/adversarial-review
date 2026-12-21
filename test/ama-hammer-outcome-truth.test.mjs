@@ -15,10 +15,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   _resetHammerRetryCapAlertDebounceForTests,
   HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
-  maybeDispatchAmaCloser,
   readAmaCloserDispatchRecord,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';

@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { hammerScratchEnvironment } from '../src/ama/dispatch-closer.mjs';
 import { HAMMER_PHASES, renderHammerBootstrap } from '../src/hammer-procedure.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
@@ -14,7 +14,7 @@ const head = 'a'.repeat(40);
 const context = { head };
 
 async function closerTemp(t, f) {
-  const { TMPDIR: tempDir } = await hammerScratchEnvironment(f.run, {});
+  const { TMPDIR: tempDir } = await hammerScratchEnvironment(f.run, {}, f.dir);
   t.after(() => rmSync(tempDir, { recursive: true, force: true }));
   writeFileSync(f.script, renderHammerBootstrap({ ...f.values, CLOSER_TMPDIR: tempDir }));
   return tempDir;
@@ -132,7 +132,7 @@ test('initialized bootstrap distinguishes its pinned snapshot from a fresh conte
   assert.equal(readFileSync(join(f.run, 'base-head'), 'utf8').trim(), head);
 });
 
-test('rendered bootstrap pins the allocated short TMPDIR in a fresh shell', async t => {
+test('rendered bootstrap restores the fixture TMPDIR in a fresh shell', async t => {
   const f = fixture(t);
   const tempDir = await closerTemp(t, f);
   const result = f.runBootstrap({ TMPDIR: f.run });
@@ -141,7 +141,7 @@ test('rendered bootstrap pins the allocated short TMPDIR in a fresh shell', asyn
     { env: f.env, encoding: 'utf8', timeout: 5000 });
   assert.equal(sourced.status, 0, sourced.stderr);
   assert.equal(sourced.stdout, tempDir);
-  assert.ok(104 - Buffer.byteLength(sourced.stdout) >= 40);
+  assert.equal(dirname(sourced.stdout), realpathSync(f.dir));
 });
 
 test('bootstrap restores the validation runtime for child helpers after a shell restart', t => {

@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { _resetPrelaunchRefusalPageDebounceForTests } from '../src/ama/prelaunch-refusal-retry.mjs';
 test.beforeEach(() => _resetPrelaunchRefusalPageDebounceForTests());
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
-  maybeDispatchAmaCloser,
   readAmaCloserDispatchRecord,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';

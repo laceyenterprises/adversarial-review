@@ -975,7 +975,7 @@ test('HAMTMP-03: a live orphan process retaining TMPDIR survives the sweep', asy
 test('the sweep protects an orphan temp root while it is in use and removes it when idle', async t => {
   const f = fixture(t);
   const scratchDir = f.scratch();
-  const { TMPDIR: tempDir } = await hammerScratchEnvironment(scratchDir, {});
+  const { TMPDIR: tempDir } = await hammerScratchEnvironment(scratchDir, {}, f.root);
   t.after(() => rmSync(tempDir, { recursive: true, force: true }));
   lutimesSync(join(scratchDir, HAMMER_TEMPDIR_LINK), old, old);
   utimesSync(scratchDir, old, old);

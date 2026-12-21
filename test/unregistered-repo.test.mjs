@@ -6,10 +6,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codexAccountFixture } from './helpers/codex-account-fixture.mjs';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   amaCloserDispatchFilePath,
   isTerminalHammerScratchRecord,
-  maybeDispatchAmaCloser,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';
 

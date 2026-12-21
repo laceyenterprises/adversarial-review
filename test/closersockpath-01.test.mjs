@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync,
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync,
   symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
@@ -14,7 +15,7 @@ const socketFault = 'harness-fault:socket-path';
 const diagnostics = JSON.parse(readFileSync(new URL('./fixtures/hammer-socket-diagnostics.json', import.meta.url)));
 
 function fixture(t) {
-  const root = mkdtempSync('/tmp/ar-sock-test-');
+  const root = mkdtempSync(join(tmpdir(), 'ar-sock-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -128,23 +129,62 @@ test('orphan reaping preserves live, recent, and symlink candidates', async t =>
   writeFileSync(join(path('00000002'), '.validator-pid'), String(process.pid));
   symlinkSync(path('00000001'), path('00000006'));
   const now = Date.now() + 2 * 24 * 60 * 60 * 1000;
-  await reapValidationScratch(root, { snapshot: () => { assert.fail('recent scratch should not request a census'); } });
-  await reapValidationScratch(root, { now, snapshot: async () => ({ ps: 'unavailable', lsof: '', cwdTimedOut: true }) });
-  assert.ok(existsSync(path('00000001')));
-  await reapValidationScratch(root, { now: now + 60_000,
-    snapshot: () => { assert.fail('timed-out census must still enforce the cooldown'); } });
-  assert.ok(existsSync(path('00000001')));
-  let censuses = 0;
-  const later = { now: now + 2 * 60 * 60 * 1000, snapshot: async () => {
-    censuses++;
+  let recentCensuses = 0;
+  await reapValidationScratch(root, { snapshot: async () => { recentCensuses++; } });
+  assert.equal(recentCensuses, 0);
+  const timeouts = [];
+  const later = { now, snapshot: async timeout => {
+    timeouts.push(timeout);
+    if (timeouts.length === 1) {
+      return { ps: 'partial', lsof: '', cwdTimedOut: true };
+    }
+    assert.ok(existsSync(path('00000001')), 'an incomplete census cannot authorize removal');
     return { ps: `child TMPDIR=${path('00000003')}`, lsof: `n${path('00000004')}/child` };
   } };
-  await Promise.all([reapValidationScratch(root, later), reapValidationScratch(root, later)]);
-  assert.equal(censuses, 1);
+  const expired = { ...later, now: now + 60 * 60 * 1000 };
+  await Promise.all([reapValidationScratch(root, expired), reapValidationScratch(root, expired)]);
+  assert.deepEqual(timeouts, [3000, 15_000]);
   assert.equal(existsSync(path('00000001')), false);
   assert.equal(existsSync(path('00000005')), false);
   for (const id of ['00000002', '00000003', '00000004']) assert.ok(existsSync(path(id)));
   assert.ok(lstatSync(path('00000006')).isSymbolicLink());
+});
+
+test('orphan reap batches move past kept roots and retain a batch after an unreadable census', async t => {
+  const root = realpathSync(fixture(t));
+  const paths = Array.from({ length: 513 }, (_, index) =>
+    join(root, `ar-hv-${index.toString(16).padStart(8, '0')}`));
+  for (const path of paths) mkdirSync(path, { mode: 0o700 });
+  const orphan = paths.at(-1);
+  symlinkSync(join(root, 'gone'), join(orphan, '.closer-scratch'));
+  const hour = 60 * 60 * 1000;
+  const now = Date.now() + 25 * hour;
+  const kept = { ps: paths.slice(0, -1).join('\n'), lsof: 'p1\nn/fixture' };
+
+  await reapValidationScratch(root, { now, snapshot: async () => kept });
+  assert.equal(readdirSync(root).filter(name => name.startsWith('ar-hv-')).length, paths.length);
+  let attempts = 0;
+  await reapValidationScratch(root, { now: now + hour + 10, snapshot: async () => {
+    attempts++;
+    throw new Error('synthetic census failure');
+  } });
+  assert.equal(attempts, 2);
+  assert.ok(existsSync(orphan));
+  await reapValidationScratch(root, { now: now + 2 * (hour + 10), snapshot: async () => kept });
+  assert.equal(existsSync(orphan), false);
+  assert.ok(paths.slice(0, -1).every(existsSync));
+});
+
+test('orphan reaping preserves a root replaced during the process census', async t => {
+  const root = realpathSync(fixture(t));
+  const path = join(root, 'ar-hv-00000001');
+  mkdirSync(path, { mode: 0o700 });
+  await reapValidationScratch(root, { now: Date.now() + 25 * 60 * 60 * 1000, snapshot: async () => {
+    renameSync(path, join(root, 'original'));
+    mkdirSync(path, { mode: 0o700 });
+    return { ps: '1 synthetic-process', lsof: 'p1\nn/fixture' };
+  } });
+  assert.ok(existsSync(path));
 });
 
 for (const { name, output, stdout = '', socketPathFault } of diagnostics) {

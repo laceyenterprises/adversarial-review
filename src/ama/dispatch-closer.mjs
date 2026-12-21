@@ -1064,14 +1064,14 @@ export function readHammerTempDir(scratchDir) {
   }
 }
 
-export async function hammerScratchEnvironment(scratchDir, env = process.env) {
+export async function hammerScratchEnvironment(scratchDir, env = process.env, scratchBase) {
   // The prompt directory lives inside the service checkout, so a cwd-relative
   // git started in scratch would otherwise walk up and act on that checkout.
   // Fence discovery at the prompt directory and its parent (covers a git
   // started in the prompt directory itself); inherited ceilings still apply.
   const promptDir = dirname(resolve(scratchDir));
   const ceilings = [promptDir, dirname(promptDir), env.GIT_CEILING_DIRECTORIES].filter(Boolean).join(':');
-  const tempDir = await createValidationScratch(undefined, { closer: true });
+  const tempDir = await createValidationScratch(scratchBase, { closer: true });
   try {
     symlinkSync(realpathSync(scratchDir), join(tempDir, HAMMER_SCRATCH_LINK));
     symlinkSync(tempDir, join(scratchDir, HAMMER_TEMPDIR_LINK));
@@ -5059,6 +5059,7 @@ async function maybeDispatchAmaCloserAttempt({
   fetchCiCostImpl = fetchCiCost,
   readCloserReviewProofImpl = readCloserReviewProof,
   hammerScratchEnvironmentImpl = hammerScratchEnvironment,
+  scratchBase,
   resolveHamTerminalRemediationEvidenceImpl = null,
   deliverAlertImpl = deliverAlert,
   evaluateHammerStopHoldImpl = evaluateHammerStopHold,
@@ -8817,7 +8818,7 @@ async function maybeDispatchAmaCloserAttempt({
   throwIfAborted(signal);
   try {
     dispatchEnv = await hammerScratchEnvironmentImpl(scratchDir,
-      withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs));
+      withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs), scratchBase);
     writeFileSync(join(scratchDir, 'hammer-bootstrap.sh'),
       renderHammerBootstrap({ ...procedureValues, CLOSER_TMPDIR: dispatchEnv.TMPDIR }),
       { encoding: 'utf8', mode: 0o600, flag: 'wx' });

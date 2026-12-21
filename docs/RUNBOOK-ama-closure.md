@@ -3556,6 +3556,13 @@ also protects the run. Orphans, unreadable `ps`, other census errors, unreadable
 worker/launch evidence and incomplete retry chains never use this escape.
 A timeout-based removal logs `cwdProbe: timed-out-aged-terminal`.
 
+The validation command separately reaps detached `ar-hv-*` roots after 24 hours.
+Its hourly checkpoint serializes passes and resumes after each completed batch
+of up to 512 names. An incomplete three-second census gets one 15-second retry
+in the same pass. If both attempts fail, the next eligible pass retries the same
+batch. Each removal still requires a complete census and matching ownership,
+reciprocal-link, age and inode evidence.
+
 Every removal emits `ama_closer.scratch_swept` with name, allocated bytes counted
 and terminal/orphan reason. Every pass emits `ama_closer.scratch_sweep_summary`
 with `removed`, `remainingCandidates`, `deferredCandidates`, `completed` and

@@ -2931,8 +2931,10 @@ their replaceable pytest base. The generated `inputs.sh` restores the short
 `TMPDIR` in each shell. Failed temp setup settles the unlaunched intent without
 charging an attempt and records a bounded wait. Cleanup and the existing sweep
 retire the temp root with the run's evidence. If the reciprocal link breaks,
-the validation scratch reaper can reclaim an eligible root after its orphan
-grace and process census.
+the validation scratch reaper can reclaim an eligible root after 24 hours.
+It resumes the hourly scan in batches of at most 512 scratch names and retries
+an incomplete three-second process census once with a 15-second limit. An
+unreadable retry retains the batch and authorizes no deletion.
 
 HAMBOOTNOCUSTODY-01 prepares new HAM launches through the rendered foreground
 bootstrap command. It validates the pin before publication and publishes

@@ -13,8 +13,9 @@ import { reapStaleCloserLeases } from '../src/recovery-reaper.mjs';
 import { reconcileRecoveryLaunches } from '../src/ama/recovery-launch-reconciliation.mjs';
 import { closerLaunchMatches, reconcilePreReceiptIntent, tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease, amaCloserLeaseFilePath, isReclaimableTerminalAmaCloserLease, deleteAmaCloserLeaseIfCurrent } from '../src/ama/closer-lease.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { amaCloserDispatchFilePath, readAmaCloserDispatchRecord, updateAmaCloserDispatchRecord,
-  findActiveAmaCloserLaunches, reconcileAmaCloserDispatches, isActiveAmaCloserDispatchRecord, maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+  findActiveAmaCloserLaunches, reconcileAmaCloserDispatches, isActiveAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { readHammerRetryCapLedger, recordHammerRetryDispatch, hammerRetryCapFilePath, rearmClosureOnCloserRevision } from '../src/ama/hammer-retry-cap.mjs';
 import { main as settleLegacyIntent } from '../bin/settle-legacy-closer-intent.mjs';
 import { readLaunchRequestByIdempotencyKeyAsync, readLaunchRequestsForTicketSinceAsync } from '../src/session-ledger-read-adapter.mjs';
@@ -1101,7 +1102,7 @@ for (const keyReadable of [true, false]) test(`CLOSERINTENT-01: keyed misattribu
 
 for (const patch of [{ ticket_ref: null, worker_class: null }, { head_sha: 'b'.repeat(40) },
   { ticket_ref: 'FOREIGN', identity_ambiguous: true }]) {
-  test(`LAC-2096: empty supplemental ticket evidence cannot settle terminal ambiguity ${JSON.stringify(patch)}`, async t => {
+  test(`empty supplemental ticket evidence cannot settle terminal ambiguity ${JSON.stringify(patch)}`, async t => {
     const f = fixture(t);
     const lease = readAmaCloserLease(f.rootDir, identity);
     await assert.rejects(settleLegacyIntent(operatorArgs(f), { ...f.options, print() {},

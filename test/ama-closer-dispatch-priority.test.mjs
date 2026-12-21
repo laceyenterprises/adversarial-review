@@ -10,15 +10,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readdirSync, statSync, readFileSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { hostname, tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   __testables__,
   amaClosureNeedsTerminalRemediation,
-  maybeDispatchAmaCloser,
   amaCloserDispatchFilePath,
   readAmaCloserDispatchRecord,
   reconcileAmaCloserLease,
@@ -1957,6 +1957,14 @@ test('AMASCALE: pending demand admits ten closer dispatches with floor three and
   })));
   assert.equal(results.filter((result) => result.dispatched).length, 10, JSON.stringify(results));
   assert.equal(deps.calls.length, 10);
+  const scratchRoots = deps.calls.map(call => call.options.env.TMPDIR);
+  assert.equal(new Set(scratchRoots).size, 10);
+  for (const scratch of scratchRoots) {
+    assert.equal(dirname(scratch), realpathSync(rootDir));
+    assert.ok(existsSync(scratch));
+  }
+  rmSync(rootDir, { recursive: true, force: true });
+  assert.ok(scratchRoots.every(scratch => !existsSync(scratch)));
 });
 
 test('withdrawal-only non-exhausted review follows the clean dispatch route', async t => {

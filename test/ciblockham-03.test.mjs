@@ -7,7 +7,8 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
 import { requestEligibleHammerWake } from "../src/hammer-wake.mjs";
-import { amaCloserDispatchFilePath, maybeDispatchAmaCloser, readAmaCloserDispatchRecord,
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { amaCloserDispatchFilePath, readAmaCloserDispatchRecord,
   settleRefusedHammerWake, updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';

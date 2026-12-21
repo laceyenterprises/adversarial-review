@@ -505,7 +505,10 @@ for (const routingConfigured of [false, true]) {
       dispatchContext: { ...args.dispatchContext, dispatchedAt: '2026-07-20T13:00:00Z',
         dispatchReason: 'exhausted-final-hammer', orphanRecovery: { closerHead: true } },
       readLaunchRequestStatusImpl: async () => ({ ok: false, reason: 'synthetic-outage' }),
-      deliverAlertImpl: routingConfigured ? async () => { pages++; } : deliverAlert,
+      deliverAlertImpl: routingConfigured ? async () => { pages++; }
+        : (text, options) => deliverAlert(text, { ...options, requestText: async () => {
+          assert.fail('an alert without routing must stay pending');
+        } }),
     });
     assert.equal(result.dispatched, true, result.reason);
     assert.equal(deps.calls.filter(call => call.args[0] === 'dispatch' && call.args[1] !== 'status').length, 1);

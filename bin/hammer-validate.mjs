@@ -491,8 +491,6 @@ async function validate() {
       }
       return;
     }
-    try { await reapValidationScratch(dirname(scratch)); }
-    catch { /* Missing process evidence retains orphan candidates. */ }
     reportRemediationCommit();
     let scratchEnv;
     try { scratchEnv = validationScratchEnv(validationNodeEnvironment(process.env, nodePin.node, scratch), scratch); }
@@ -852,6 +850,8 @@ async function validate() {
         try { await rm(scratch, { recursive: true, force: true }); }
         catch (error) { console.error(`hammer-validate: scratch cleanup deferred (${error.code})`); }
       }
+      try { await reapValidationScratch(dirname(scratch)); }
+      catch { /* Missing process evidence retains orphan candidates. */ }
     }
   }
 }

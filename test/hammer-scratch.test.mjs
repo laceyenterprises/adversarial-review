@@ -13,9 +13,11 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { hammerScratchEnvironment, maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
-  amaCloserDispatchFilePath, composeCloserPrompt, createHammerScratchDir, cleanupHammerScratchDir, hammerScratchEnvironment,
-  maybeDispatchAmaCloser, reconcileAmaCloserDispatches, reconcileAmaCloserLease, substituteTemplate, updateAmaCloserDispatchRecord,
+  amaCloserDispatchFilePath, composeCloserPrompt, createHammerScratchDir, cleanupHammerScratchDir,
+  hammerScratchEnvironment as productionHammerScratchEnvironment,
+  reconcileAmaCloserDispatches, reconcileAmaCloserLease, substituteTemplate, updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';
 import { acquireAmaCloserLease, amaCloserLeaseFilePath, deleteAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
@@ -535,7 +537,7 @@ test('HAMTMP-02: copied renderer refuses outside the real dispatch root; deploye
   assert.match(accepted.stdout, /ham_verify_head/);
 });
 
-test('hammer spawn inherits a short private TMPDIR that is removed with run evidence', async t => {
+test('hammer spawn inherits a private fixture TMPDIR that is removed with run evidence', async t => {
   const root = fixture(t);
   let scratchDir;
   let tempDir;
@@ -550,7 +552,7 @@ test('hammer spawn inherits a short private TMPDIR that is removed with run evid
       assert.equal(statSync(tempDir).mode & 0o777, 0o700);
       assert.equal(statSync(tempDir).uid, process.getuid());
       assert.equal(existsSync(join(tempDir, '.validator-pid')), false);
-      assert.ok(104 - Buffer.byteLength(tempDir) >= 40);
+      assert.equal(dirname(tempDir), realpathSync(root));
       const improvised = spawnSync('sh', ['-c', 'mktemp -d "${TMPDIR:-/tmp}/synthetic.XXXXXX"'],
         { env: options.env, encoding: 'utf8', timeout: 5000 });
       assert.equal(improvised.status, 0, improvised.stderr);
@@ -1122,7 +1124,7 @@ test('CLOSERSCRATCHCEILING-01: git started in closer scratch cannot discover the
   assert.equal(realpathSync(control.stdout.trim()), realpathSync(root));
 
   const env = await hammerScratchEnvironment(scratchDir,
-    { ...base, GIT_CEILING_DIRECTORIES: '/synthetic/ceiling' });
+    { ...base, GIT_CEILING_DIRECTORIES: '/synthetic/ceiling' }, root);
   for (const cwd of [scratchDir, join(scratchDir, 'nested'), promptDir]) {
     mkdirSync(cwd, { recursive: true });
     const fenced = toplevel(cwd, env);
@@ -1146,7 +1148,7 @@ test('SCRATCHLEAK-01: dispatch environment contains one private pytest base temp
   const root = fixture(t);
   const promptDir = join(root, 'synthetic directory with spaces');
   const scratchDir = createHammerScratchDir(promptDir);
-  const env = await hammerScratchEnvironment(scratchDir, { PYTEST_ADDOPTS: '-q -o tmp_path_retention_count=3', SYNTHETIC: 'retained' });
+  const env = await hammerScratchEnvironment(scratchDir, { PYTEST_ADDOPTS: '-q -o tmp_path_retention_count=3', SYNTHETIC: 'retained' }, root);
   t.after(() => rmSync(env.TMPDIR, { recursive: true, force: true }));
   assert.equal(env.SYNTHETIC, 'retained');
   assert.equal(env.PYTEST_ADDOPTS, `-q -o tmp_path_retention_count=3 --basetemp=${JSON.stringify(join(env.TMPDIR, 'tmp-tests'))} -o tmp_path_retention_count=1`);
@@ -1160,6 +1162,19 @@ test('SCRATCHLEAK-01: dispatch environment contains one private pytest base temp
   assert.equal(dispatchEnv.GIT_CEILING_DIRECTORIES.split(':')[0], resolve(record.scratchDir, '..'));
   assert.ok(dispatchEnv.PYTEST_ADDOPTS.includes(`--basetemp=${JSON.stringify(join(dispatchEnv.TMPDIR, 'tmp-tests'))}`));
   assert.ok(dispatchEnv.PYTEST_ADDOPTS.endsWith('-o tmp_path_retention_count=1'));
+});
+
+test('closer fixture permits disabled dispatch without a scratch base', async t => {
+  assert.equal((await maybeDispatchAmaCloser()).reason, 'ama-disabled');
+  assert.equal((await maybeDispatchAmaCloser({ rootDir: fixture(t) })).reason, 'ama-disabled');
+});
+
+test('production closer allocation enforces the socket budget for an explicit parent', async t => {
+  const root = fixture(t);
+  const longBase = join(root, 'synthetic-oversized-socket-parent');
+  mkdirSync(longBase);
+  await assert.rejects(productionHammerScratchEnvironment(root, {}, longBase), /harness-fault:socket-path/);
+  assert.deepEqual(readdirSync(longBase), []);
 });
 
 test('SCRATCHLEAK-01: unreadable lease defers disk cleanup without failing terminal status persistence', t => {

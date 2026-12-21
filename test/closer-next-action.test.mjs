@@ -26,7 +26,8 @@ import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 import { createFollowUpJob, getFollowUpJobDir, markFollowUpJobStopped, FOLLOW_UP_JOB_SCHEMA_VERSION } from '../src/follow-up-jobs.mjs';
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 import { evaluateHammerStopHold } from '../src/ama/hammer-stop-hold.mjs';
-import { maybeDispatchAmaCloser, terminalHammerReviewCycleExhausted } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { terminalHammerReviewCycleExhausted } from '../src/ama/dispatch-closer.mjs';
 import { recordNoProgressLaneRun, readNoProgressLane, evaluateNoProgressLane } from '../src/watcher-no-progress-lane.mjs';
 
 import { repairEpochObservation } from '../src/repair-epochs.mjs';

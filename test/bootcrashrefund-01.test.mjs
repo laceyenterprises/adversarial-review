@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { refundLateNoWorkVerdicts } from '../src/ama/dead-hammer-rearm.mjs';
 import { applyCloserOperatorRedrive, readCloserNoDeliveryLedger, recordCloserNoDeliveryAttempt } from '../src/ama/closer-no-delivery.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';

@@ -51,7 +51,8 @@ test('HAMLANE-01 a real operator hold replaces hammer urgency and keeps its cade
 // The durable closer fixture stands in for its normal lease and launch dedup.
 import * as background from '../src/ama-hammer-background-dispatch.mjs';
 import { readNoProgressLane, recordNoProgressLaneRun } from '../src/watcher-no-progress-lane.mjs';
-import { maybeDispatchAmaCloser, updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 
 test('pending dispatch recovery accepts numeric and string PR identities while preserving head binding', async () => {

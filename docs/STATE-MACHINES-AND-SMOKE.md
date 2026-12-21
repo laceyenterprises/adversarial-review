@@ -1980,12 +1980,17 @@ evidence remains protective. SCRATCHLEAK-02 persists an oldest-first candidate
 cursor across passes and restarts; ledger timeouts retain and advance past
 inconclusive candidates without spending the scan budget. Each closer's
 short, owner-only `TMPDIR` contains its replaceable `tmp-tests` base. The smoke
-sources rendered bootstrap inputs in a fresh shell, checks the restored temp
-path budget, and verifies cleanup alongside the evidence directory. The
+sources rendered bootstrap inputs in a fresh shell, checks that the restored
+temp root belongs to the fixture, and verifies cleanup alongside the evidence directory. The
 sandbox regression runs the smoke from a mirror path containing a space and a
 percent sign to verify that bootstrap receives the decoded filesystem path.
 The offline scratch suites cover preflight deferrals, failed setup refunds, process protection,
-and orphan reclamation when a reciprocal link breaks. The daemon handoff suite
+and orphan reclamation when a reciprocal link breaks. The validator's detached
+root reaper runs after validation. Offline fixtures verify elapsed-budget
+continuation, traversal beyond 512 names, and cursor retention with cooldown
+after a failed listing. An incomplete three-second process census gets one
+15-second retry. An unreadable retry retains the cursor for the next eligible
+invocation. The daemon handoff suite
 covers receipt store faults, launch-less waits for pending checks or unknown
 mergeability on a clean exact-head review, and ordinary repair diagnostics.
 Successful launch or head progress restarts the final-round closure stall deadline. A retained

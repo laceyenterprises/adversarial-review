@@ -9,7 +9,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord,
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { readAmaCloserDispatchRecord,
   updateAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';

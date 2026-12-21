@@ -13,7 +13,7 @@ import {
   maybeDispatchAmaClosureFor,
   resolveMergeAgentCoexistenceForWatcher,
 } from '../src/ama-closure-orchestration.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { findCommentOnlyFinalRoundPushJob } from '../src/comment-only-final-round.mjs';
 import { mutateRepairEpochs } from '../src/ama/hammer-retry-cap.mjs';

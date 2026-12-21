@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { guardStackedBase, inspectStackedBase } from '../src/ama/stacked-base.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { fetchMergeAgentCandidate } from '../src/merge-agent-candidate.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { consumeNextFollowUpJob } from '../src/follow-up-remediation.mjs';

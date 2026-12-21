@@ -17,9 +17,9 @@ import {
   recordCloserNoDeliveryAttempt,
   recordCloserRepeatSkipped,
 } from '../src/ama/closer-no-delivery.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
-  maybeDispatchAmaCloser,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';
 import { AMA_CLOSER_LEASE_STATUS, acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';

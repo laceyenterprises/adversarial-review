@@ -26,9 +26,9 @@ import { join } from 'node:path';
 
 import Database from 'better-sqlite3';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   _resetHammerRetryCapAlertDebounceForTests,
-  maybeDispatchAmaCloser,
   readAmaCloserDispatchRecord,
   updateAmaCloserDispatchRecord,
 } from '../src/ama/dispatch-closer.mjs';

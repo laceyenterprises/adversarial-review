@@ -12,7 +12,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
-import { maybeDispatchAmaCloser, readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { readAmaCloserDispatchRecord } from '../src/ama/dispatch-closer.mjs';
 import { observeDaemonResult, resolveClosureNextAction, reviseClosureNextAction } from '../src/ama/closure-next-action.mjs';
 import { DAEMON_MERGE_DISPOSITION } from '../src/ama/daemon-merge.mjs';
 import { DAEMON_FAILED_CLOSED_HAMMER_REFUSED } from '../src/ama-closure-orchestration.mjs';

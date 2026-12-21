@@ -12,6 +12,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   amaCloserDispatchFilePath,
   parseHqDispatchDrainRefusal,
@@ -20,7 +21,6 @@ import {
   isGithubRateLimitOrBrokerThrottle,
   isTransientHqDispatchError,
   HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
-  maybeDispatchAmaCloser,
   resolveHamTerminalRemediationEvidence,
 } from '../src/ama/dispatch-closer.mjs';
 

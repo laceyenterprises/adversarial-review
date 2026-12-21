@@ -22,7 +22,8 @@ import Database from 'better-sqlite3';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
 
 import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
-import { _resetHammerRetryCapAlertDebounceForTests, HAM_TERMINAL_REMEDIATION_AUDIT_MARKER, maybeDispatchAmaCloser } from "../src/ama/dispatch-closer.mjs";
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
+import { _resetHammerRetryCapAlertDebounceForTests, HAM_TERMINAL_REMEDIATION_AUDIT_MARKER } from "../src/ama/dispatch-closer.mjs";
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
 import {

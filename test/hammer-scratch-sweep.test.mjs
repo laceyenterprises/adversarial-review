@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lutimesSync, mkdirSync, statSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { amaCloserDispatchFilePath, createHammerScratchDir, hammerScratchEnvironment } from '../src/ama/dispatch-closer.mjs';
+import { amaCloserDispatchFilePath, createHammerScratchDir } from '../src/ama/dispatch-closer.mjs';
+import { hammerScratchEnvironment } from './helpers/closer-dispatch-fixture.mjs';
 import { HAMMER_SCRATCH_LINK, HAMMER_TEMPDIR_LINK, reapValidationScratch } from '../src/ama/hammer-validation-scratch.mjs';
 import { createHammerScratchSweepTicker, HAMMER_SCRATCH_MAX_AGE_MS,
   HAMMER_SCRATCH_SWEEP_INTERVAL_MS, HAMMER_SCRATCH_PROBE_GRACE_MS, readHammerScratchProcessSnapshot, sweepHammerScratchDirs } from '../src/ama/hammer-scratch-sweep.mjs';
@@ -975,7 +976,7 @@ test('HAMTMP-03: a live orphan process retaining TMPDIR survives the sweep', asy
 test('the sweep protects an orphan temp root while it is in use and removes it when idle', async t => {
   const f = fixture(t);
   const scratchDir = f.scratch();
-  const { TMPDIR: tempDir } = await hammerScratchEnvironment(scratchDir, {});
+  const { TMPDIR: tempDir } = await hammerScratchEnvironment(scratchDir, {}, f.root);
   t.after(() => rmSync(tempDir, { recursive: true, force: true }));
   lutimesSync(join(scratchDir, HAMMER_TEMPDIR_LINK), old, old);
   utimesSync(scratchDir, old, old);
@@ -1016,6 +1017,40 @@ test('validation orphan reaping leaves recorded closer temp roots to the closer 
   assert.ok(existsSync(closerTemp), 'positive process evidence protects the detached root');
   await reapValidationScratch(base, { now: later + 60 * 60 * 1000, snapshot: f.options.readProcessSnapshotImpl });
   assert.equal(existsSync(closerTemp), false);
+});
+
+test('validation reaping scans beyond 512 names when the elapsed budget permits', async t => {
+  const { root, options } = fixture(t);
+  const name = 'ar-hv-ffffffff';
+  const path = join(root, name);
+  mkdirSync(path, { mode: 0o700 });
+  const names = Array.from({ length: 512 }, (_, index) => `ar-hv-${index.toString(16).padStart(8, '0')}`);
+  await reapValidationScratch(root, { now: Date.now() + 25 * 60 * 60 * 1000,
+    clock: () => 0, listNames: async () => [...names, name], snapshot: options.readProcessSnapshotImpl });
+  assert.equal(existsSync(path), false);
+});
+
+test('validation reaping retains its elapsed-budget cursor and cools down after a listing error', async t => {
+  const { root, options } = fixture(t);
+  const first = 'ar-hv-00000001';
+  const second = 'ar-hv-00000002';
+  const path = join(root, second);
+  mkdirSync(path, { mode: 0o700 });
+  const start = Date.now() + 25 * 60 * 60 * 1000;
+  const hour = 60 * 60 * 1000;
+  const marker = join(root, `.ar-hv-reap-${process.getuid()}`);
+  let elapsed = 0;
+  const sweep = { listNames: async () => [first, second], snapshot: options.readProcessSnapshotImpl };
+  await reapValidationScratch(root, { ...sweep, now: start, clock: () => (elapsed += 5000) });
+  assert.equal(readFileSync(marker, 'utf8'), first);
+  assert.ok(existsSync(path));
+  await assert.rejects(reapValidationScratch(root, { ...sweep, now: start + hour,
+    listNames: async () => { throw new Error('fixture listing error'); } }), /fixture listing error/);
+  assert.equal(readFileSync(marker, 'utf8'), first);
+  await reapValidationScratch(root, { ...sweep, now: start + hour + 1000,
+    listNames: async () => assert.fail('cooldown should skip listing') });
+  await reapValidationScratch(root, { ...sweep, now: start + 2 * hour });
+  assert.equal(existsSync(path), false);
 });
 
 test('HAMTMP-03: a failed worker read is not treated as a missing worker', async t => {

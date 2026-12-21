@@ -10,7 +10,7 @@ import { resolveQueueOwnerAdapter } from '../src/finalization/queue-owner.mjs';
 import { createQueueHandoffService } from '../src/finalization/queue-handoff-store.mjs';
 import { createCleanReviewService } from '../src/finalization/queue-clean-review.mjs';
 import { prepareQueueCloserDispatch, createQueueCloserComposition } from '../src/finalization/queue-closer.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { queueHandoffFixture, handoffTime } from './helpers/queue-handoff-fixture.mjs';
 import { queueCleanFixture } from './helpers/queue-clean-fixture.mjs';

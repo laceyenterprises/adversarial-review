@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { cachedStackedBaseDefaultBranch, guardStackedBase, holdStackedBase, inspectStackedBase } from '../src/ama/stacked-base.mjs';
 import { fetchMergeAgentCandidate } from '../src/merge-agent-candidate.mjs';
 import { fetchPRBranchMetadata, ensureJobBranchMetadata } from '../src/remediation-git-pr-io.mjs';
-import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 
 const repo = 'example/widget';
 const prNumber = 41;

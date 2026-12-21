@@ -32,7 +32,7 @@ import {
   resolveMergeAgentCoexistenceForWatcher,
 } from '../src/ama-closure-orchestration.mjs';
 import { createAmaHammerBackgroundQueue } from '../src/ama-hammer-background-dispatch.mjs';
-import { maybeDispatchAmaCloser } from "../src/ama/dispatch-closer.mjs";
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { isEligibleForAmaClosure } from '../src/ama/eligibility.mjs';
 import { recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { proveCommentOnlyFinalRoundHead } from '../src/comment-only-final-round.mjs';

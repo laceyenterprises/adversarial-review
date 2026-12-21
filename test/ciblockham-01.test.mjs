@@ -17,10 +17,10 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 
+import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import {
   _resetHammerRetryCapAlertDebounceForTests,
   HAM_TERMINAL_REMEDIATION_AUDIT_MARKER,
-  maybeDispatchAmaCloser,
 } from '../src/ama/dispatch-closer.mjs';
 import { readHammerRetryCapLedger } from '../src/ama/hammer-retry-cap.mjs';
 import {

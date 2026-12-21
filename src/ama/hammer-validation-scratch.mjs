@@ -13,11 +13,12 @@ export const HAMMER_SCRATCH_LINK = '.closer-scratch';
 const MAX_SOCKET_BYTES = 92;
 // The longest observed fixture uses 52 suffix bytes. Reserve 64 for nested
 // temp fixtures, leaving at least 12 bytes below Darwin's 104-byte sun_path.
-// The canonical Darwin root /private/tmp/ar-hv-xxxxxxxx is 27 bytes.
+// A scratch root under the canonical Darwin shared temp parent is 27 bytes.
 // With the suffix it uses 91 of the 92 budgeted bytes, one byte of margin.
 const SOCKET_SUFFIX_BYTES = 64;
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 const REAP_INTERVAL_MS = 60 * 60 * 1000;
+const REAP_PHASE_MS = 5000;
 
 export function assertValidationSocketBudget(root) {
   const bytes = Buffer.byteLength(root) + SOCKET_SUFFIX_BYTES;
@@ -76,12 +77,12 @@ async function orphanCandidate(path, now) {
   } catch { return null; }
 }
 
-async function readProcessSnapshot() {
+async function readProcessSnapshot(timeout) {
   const { readHammerScratchProcessSnapshot } = await import('./hammer-scratch-sweep.mjs');
-  return readHammerScratchProcessSnapshot({ timeout: 3000, logger: {} });
+  return readHammerScratchProcessSnapshot({ timeout, logger: {} });
 }
 
-async function claimReapInterval(base, now) {
+async function withReapInterval(base, now, sweep) {
   const uid = process.getuid();
   const { default: fsExt } = await import('fs-ext');
   const marker = await open(join(base, `.ar-hv-reap-${uid}`),
@@ -94,42 +95,77 @@ async function claimReapInterval(base, now) {
       if (['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return false;
       throw error;
     }
-    // A fresh marker is empty. Checkpoint before scanning so a failed census
-    // or an interrupted validator still gives other launches a cooldown.
+    // Retain the lock through the sweep. The marker's mtime controls cadence
+    // and its contents schedule the next batch after the last completed one.
     const last = await marker.stat();
     if (last.size && now - last.mtimeMs < REAP_INTERVAL_MS) return false;
-    await marker.write('1', 0);
-    await marker.utimes(now / 1000, now / 1000);
-    return true;
+    try {
+      if (!last.size) await marker.write('1', 0);
+      const buffer = Buffer.alloc(14);
+      const { bytesRead } = await marker.read(buffer, 0, buffer.length, 0);
+      const cursor = buffer.toString('utf8', 0, bytesRead);
+      const next = await sweep(NAME.test(cursor) ? cursor : '');
+      await marker.write(next || '1', 0);
+      await marker.truncate(next ? next.length : 1);
+    } finally {
+      await marker.utimes(now / 1000, now / 1000);
+    }
   } finally { await marker.close(); }
 }
 
-export async function reapValidationScratch(base, { now = Date.now(), snapshot = readProcessSnapshot } = {}) {
-  if (!await claimReapInterval(base, now)) return;
-  const candidates = new Map();
-  for (const entry of await readdir(base, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !NAME.test(entry.name)) continue;
-    const path = join(base, entry.name);
-    const stat = await orphanCandidate(path, now);
-    if (stat) candidates.set(path, stat);
+async function completeProcessSnapshot(snapshot) {
+  for (const timeout of [3000, 15_000]) {
+    try {
+      const result = await snapshot(timeout);
+      if (!result.cwdTimedOut && result.ps?.trim() && result.lsof?.trim()) return result;
+    } catch { /* A failed census cannot authorize removal. */ }
   }
-  if (!candidates.size) return;
-  const { ps, lsof, cwdTimedOut } = await snapshot();
-  if (cwdTimedOut || !ps?.trim() || !lsof?.trim()) return;
-  for (const [path, before] of candidates) {
-    if (ps.includes(path) || lsof.includes(path)) continue;
-    const after = await orphanCandidate(path, now);
-    if (after?.ino === before.ino && after.dev === before.dev) {
-      await rm(path, { recursive: true, force: true });
-    }
-  }
+  return null;
 }
 
-async function createScratchIn(base, closer) {
-  // On Darwin /tmp resolves to /private/tmp. Pass the real spelling to tools
-  // that canonicalize paths before binding sockets or resolving imports.
+export async function reapValidationScratch(base, {
+  now = Date.now(), snapshot = readProcessSnapshot,
+  clock = () => performance.now(), listNames = readdir,
+} = {}) {
+  base = await realpath(base);
+  await withReapInterval(base, now, async cursor => {
+    const names = (await listNames(base)).filter(name => NAME.test(name) && name > cursor).sort();
+    const scanDeadline = clock() + REAP_PHASE_MS;
+    const candidates = new Map();
+    let scanned = 0;
+    for (const name of names) {
+      const path = join(base, name);
+      const stat = await orphanCandidate(path, now);
+      if (stat) candidates.set(name, stat);
+      scanned++;
+      if (clock() >= scanDeadline) break;
+    }
+    if (candidates.size) {
+      const census = await completeProcessSnapshot(snapshot);
+      if (!census) return cursor;
+      const removalDeadline = clock() + REAP_PHASE_MS;
+      let completed = cursor;
+      for (const [name, before] of candidates) {
+        if (completed !== cursor && clock() >= removalDeadline) return completed;
+        completed = name;
+        const path = join(base, name);
+        if (census.ps.includes(path) || census.lsof.includes(path)) continue;
+        const after = await orphanCandidate(path, now);
+        if (after?.ino === before.ino && after.dev === before.dev) {
+          try { await rm(path, { recursive: true, force: true }); }
+          catch { /* An unremovable tree can wait for the next lap. */ }
+        }
+      }
+    }
+    return scanned < names.length ? names[scanned - 1] : '';
+  });
+}
+
+async function createScratchIn(base, closer, checkSocketBudget = true) {
+  // Pass canonical paths to tools that resolve paths before binding sockets
+  // or resolving imports.
   const parent = await realpath(base);
-  assertValidationSocketBudget(join(parent, `${PREFIX}00000000`));
+  if (checkSocketBudget) assertValidationSocketBudget(join(parent, `${PREFIX}00000000`));
   for (;;) {
     const path = join(parent, PREFIX + randomBytes(4).toString('hex'));
     try { await mkdir(path, { mode: 0o700 }); }
@@ -147,7 +183,9 @@ async function createScratchIn(base, closer) {
   }
 }
 
-export async function createValidationScratch(base = '/tmp', { closer = false } = {}) {
+export async function createValidationScratch(base, { closer = false } = {}) {
+  if (closer && base != null) return createScratchIn(base, closer);
+  base ??= '/tmp';
   try { return await createScratchIn(base, closer); }
   catch (error) {
     const fallback = tmpdir();
@@ -156,4 +194,9 @@ export async function createValidationScratch(base = '/tmp', { closer = false } 
     }
     return createScratchIn(fallback, closer);
   }
+}
+
+// Fixture roots live inside the test's own disposable directory.
+export function createCloserScratchForTests(base) {
+  return createScratchIn(base, true, false);
 }

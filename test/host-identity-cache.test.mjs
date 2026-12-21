@@ -33,7 +33,8 @@ function useProductionObservation(t, sdk) {
   t.mock.method(productionReadTransport, 'sdk', () => sdk);
 }
 const { readHostIdentity, readHostIdentitySync } = await import('../src/dispatch-files-client.mjs');
-const { assertAmaAuditOwner, maybeDispatchAmaCloser } = await import('../src/ama/dispatch-closer.mjs');
+const { maybeDispatchAmaCloser } = await import('./helpers/closer-dispatch-fixture.mjs');
+const { assertAmaAuditOwner } = await import('../src/ama/dispatch-closer.mjs');
 const { acquireAmaCloserLease, updateAmaCloserLease, amaCloserLeaseFilePath } = await import('../src/ama/closer-lease.mjs');
 const { readClosureNextAction, closureOwnerFromDecision } = await import('../src/ama/closure-next-action.mjs');
 

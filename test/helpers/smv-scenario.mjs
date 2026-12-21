@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { hammerBootstrapInputs } from './hammer-bootstrap-inputs.mjs';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import net from 'node:net';
@@ -22,7 +22,8 @@ const { watcherTick, cleanBody } = await import('./smv-watcher.mjs');
 const { buildFollowUpJob, createFollowUpJob, claimNextFollowUpJob, readFollowUpJob, requeueFollowUpJobForNextRound, writeFollowUpJob } = await import('../../src/follow-up-jobs.mjs');
 const { consumeFollowUpJobsUntilCapacity, consumeNextFollowUpJob } = await import('../../src/follow-up-remediation.mjs');
 const { AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS, acquireAmaCloserLease, updateAmaCloserLease, readAmaCloserLease, isHeldAmaCloserLease, isReclaimablePendingAmaCloserLease } = await import('../../src/ama/closer-lease.mjs');
-const { maybeDispatchAmaCloser, readAmaCloserDispatchRecord, reconcileAmaCloserLeaseAsync, findActiveAmaCloserLaunches, settleRefusedHammerWake,
+const { hammerScratchEnvironment, maybeDispatchAmaCloser } = await import('./closer-dispatch-fixture.mjs');
+const { readAmaCloserDispatchRecord, reconcileAmaCloserLeaseAsync, findActiveAmaCloserLaunches, settleRefusedHammerWake,
   updateAmaCloserDispatchRecord, __testables__ } = await import('../../src/ama/dispatch-closer.mjs');
 const { reconcilePreReceiptIntent } = await import('../../src/ama/pre-receipt-intent.mjs');
 const { requestEligibleHammerWake } = await import('../../src/hammer-wake.mjs');
@@ -1090,13 +1091,13 @@ if (scenario === 'clean') {
     readLaunchRequestStatusImpl: () => ({ ok: false, reason: 'query-failed' }), log: quiet,
   });
   assert.equal(unreadableActive.find(row => row.launchRequestId === 'synthetic-unreadable').holdsCapacity, true);
-  const { createHammerScratchDir, cleanupHammerScratchDir, hammerScratchEnvironment,
+  const { createHammerScratchDir, cleanupHammerScratchDir,
     amaCloserDispatchFilePath } = await import('../../src/ama/dispatch-closer.mjs');
   const { sweepHammerScratchDirs, HAMMER_SCRATCH_MAX_AGE_MS,
     HAMMER_SCRATCH_PROBE_GRACE_MS } = await import('../../src/ama/hammer-scratch-sweep.mjs');
   const promptDir = join(rootDir, 'data', 'follow-up-jobs', 'ama-closer-prompts');
   const scratchDir = createHammerScratchDir(promptDir);
-  const tempEnv = await hammerScratchEnvironment(scratchDir, {});
+  const tempEnv = await hammerScratchEnvironment(scratchDir, {}, rootDir);
   const deployedRoot = fileURLToPath(new URL('../../', import.meta.url));
   const inputs = join(scratchDir, 'inputs.sh');
   writeFileSync(join(scratchDir, 'base-head'), `${headSha}\n`);
@@ -1105,7 +1106,7 @@ if (scenario === 'clean') {
   const restoredTmpdir = execFileSync('/bin/bash', ['-euc', 'source "$1"; printf "%s" "$TMPDIR"', 'bash', inputs],
     { encoding: 'utf8', env: { ...process.env, HAM_NODE_BIN: process.execPath, TMPDIR: scratchDir } });
   assert.equal(restoredTmpdir, tempEnv.TMPDIR);
-  assert.ok(104 - Buffer.byteLength(restoredTmpdir) >= 40);
+  assert.equal(dirname(restoredTmpdir), realpathSync(rootDir));
   assert.equal(tempEnv.PYTEST_ADDOPTS,
     `--basetemp=${JSON.stringify(join(tempEnv.TMPDIR, 'tmp-tests'))} -o tmp_path_retention_count=1`);
   mkdirSync(join(tempEnv.TMPDIR, 'tmp-tests'));

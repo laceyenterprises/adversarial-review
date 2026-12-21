@@ -24,8 +24,9 @@ the deployment host to inspect its current decision. Restoring readable policy
 lets held work retry through the normal queue. Deferred remediation appears as
 `factory-custody-held` in `remediationPlan.retryHistory` with its next eligible
 time in `remediationPlan.retryAfter`. DIRTY repair retries start at one minute
-and double to a 30-minute cap. A write whose request may have been sent still
-uses the existing readback path.
+and double to a 30-minute cap. OSS-readiness checks custody again before each
+push retry and retains its local commit on a hold. A hammer write whose request
+may have been sent still uses the existing readback path.
 
 ## Lease liveness and terminal closeout
 

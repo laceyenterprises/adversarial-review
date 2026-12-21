@@ -146,6 +146,35 @@ test('OSS readiness reports a custody hold before pushing its retained commit', 
   assert.equal(git(['rev-parse', 'HEAD']).trim(), candidate);
 });
 
+test('OSS readiness checks custody again before retrying a push', async t => {
+  const { cwd, git, commit } = workspace(t);
+  const candidate = commit('local readiness change', bot);
+  const bin = join(cwd, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  const config = join(cwd, 'config.yaml');
+  writeFileSync(config, 'version: 1\n');
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  let pushes = 0;
+  const exec = async (_command, args) => {
+    if (args[2] === 'push') {
+      if (++pushes === 1) {
+        writeFileSync(config, 'version: 1\nfactory_custody: [');
+        throw Object.assign(new Error('remote end hung up unexpectedly'), { code: 128 });
+      }
+    }
+    return { stdout: args.includes('symbolic-ref') ? 'topic' : 'origin' };
+  };
+  await assert.rejects(pushOssReadinessRemediationCommit({ repo: privateRepo, workspaceDir: cwd, commitSha: candidate,
+    branch: 'topic', env: { ...process.env, AGENT_OS_DEPLOY_CHECKOUT: cwd, AGENT_OS_CONFIG_PATH: config },
+    execFileImpl: exec }), error => {
+    assert.equal(error.code, 'factory-custody-held');
+    assert.equal(error.factoryCustody.reason, 'custody-config-unavailable');
+    return true;
+  });
+  assert.equal(pushes, 1);
+  assert.equal(git(['rev-parse', 'HEAD']).trim(), candidate);
+});
+
 test('public Git replay rewrites both author and committer before publication', async t => {
   const { git, commit } = workspace(t);
   const fork = commit('fork', raw);

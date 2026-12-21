@@ -415,8 +415,8 @@ async function pushOssReadinessRemediationCommit({
   });
   let destination = ownerRoute?.url ?? pushTarget.remote;
   const options = { maxBuffer: 10 * 1024 * 1024, env: withGhGitCredentialEnv(env) };
-  const networkGit = (args, overrides) => runWorkspaceGitWithTransientRetry(['-C', workspaceDir, ...args],
-    { execFileImpl, repo, ownerRoute, options: { ...options, ...overrides } });
+  const networkGit = (args, { beforeAttempt, ...overrides } = {}) => runWorkspaceGitWithTransientRetry(['-C', workspaceDir, ...args],
+    { execFileImpl, repo, ownerRoute, options: { ...options, ...overrides }, beforeAttempt });
   let scope = factoryCustodyExclusions(env);
   const checkCustody = async (target, surface) => {
     try { await requireFactoryCustody(target, surface, { env, exclusions: scope }); }
@@ -448,8 +448,9 @@ async function pushOssReadinessRemediationCommit({
     refspec = `${commitSha}:${pushTarget.ref}`;
     lease = [`--force-with-lease=${pushTarget.ref}:${previousHead}`, '--'];
   }
-  scope = factoryCustodyExclusions(env, scope);
-  if (factoryCustodyEnabled(scope)) {
+  const checkPushCustody = async () => {
+    scope = factoryCustodyExclusions(env, scope);
+    if (!factoryCustodyEnabled(scope)) return;
     await checkCustody(repo, 'remediation-oss-readiness-pr');
     const urls = (destination === pushTarget.remote ?
       (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', destination], options)).stdout.trim()
@@ -458,8 +459,8 @@ async function pushOssReadinessRemediationCommit({
       scope = factoryCustodyExclusions(env, scope);
       await checkCustody(url, 'remediation-oss-readiness-push');
     }
-  }
-  await networkGit(['push', ...lease, destination, refspec]);
+  };
+  await networkGit(['push', ...lease, destination, refspec], { beforeAttempt: checkPushCustody });
   return {
     ok: true,
     remote: pushTarget.remote,

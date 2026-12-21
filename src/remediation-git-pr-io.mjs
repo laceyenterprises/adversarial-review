@@ -161,6 +161,7 @@ async function runWorkspaceNetworkCommandWithTransientRetry({
   options,
   retryDelaysMs = WORKSPACE_GIT_RETRY_DELAYS_MS,
   retryBudgetMs,
+  beforeAttempt,
   refreshAuthEnvImpl = defaultRefreshWorkspaceAuthEnv,
   log = console,
 }) {
@@ -183,6 +184,7 @@ async function runWorkspaceNetworkCommandWithTransientRetry({
     if (remainingMs <= 0) {
       throw lastError ?? Object.assign(new Error('Workspace network read budget expired.'), { code: 'ETIMEDOUT' });
     }
+    if (beforeAttempt) await beforeAttempt();
     try {
       const attemptOptions = Number.isFinite(remainingMs)
         ? { ...activeOptions, timeout: Math.min(activeOptions?.timeout ?? Infinity, remainingMs) }
@@ -238,6 +240,7 @@ async function runWorkspaceGitWithTransientRetry(args, {
   options,
   retryDelaysMs = WORKSPACE_GIT_RETRY_DELAYS_MS,
   ownerRoute,
+  beforeAttempt,
 }) {
   const run = () => runWorkspaceNetworkCommandWithTransientRetry({
     execFileImpl,
@@ -246,6 +249,7 @@ async function runWorkspaceGitWithTransientRetry(args, {
     repo,
     options: ownerRoute ? { ...options, env: ownerRoute.gitEnv } : options,
     retryDelaysMs,
+    beforeAttempt,
     ...(ownerRoute && { refreshAuthEnvImpl: async () => ({ refreshed: false, detail: 'owner route rejected' }) }),
   });
   return ownerRoute ? ownerRoute.run(run) : run();

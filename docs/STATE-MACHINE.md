@@ -2199,6 +2199,12 @@ ambiguous opener evidence, disabled reads and scope denial retain fail-closed
 recovery. Existing identity, exact-head, CI and lease predicates still authorize
 every execution; lifecycle states and smoke promises are unchanged.
 
+A refused repository provenance read supplies `worker-observation-scope-denied`
+as the `worker-identity-unresolved` detail. The daemon logs the repository and
+hands eligible clean heads to the closer. This refusal is distinct from the
+authorized absence that can park a PR. The watcher emits the missing grant
+notice once per repository per process.
+
 FAILCLOSEDHAMMER-01 (SEV1): a non-transient `worker-identity-unresolved`
 daemon decline on a clean, exact-head, green, MERGEABLE head is no longer an
 R05 safety refusal that nothing executes. The shared decision selects

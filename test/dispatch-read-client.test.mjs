@@ -101,6 +101,8 @@ test('dispatch lookup distinguishes selector refusals from transport faults with
     [Object.assign(new Error('secret'), { code: 'read_scope_denied' }), true, true],
     [Object.assign(new Error('secret'), { code: 'unsupported_selector' }), true],
     [new Error('app-contract dispatch_scope_denied: secret'), true, true],
+    [new Error('app-contract dag_read_scope_denied: secret'), true, true],
+    [new Error('app-contract dispatch_scope_denied_other: secret'), false],
     [Object.assign(new Error('secret'), { code: 'ETIMEDOUT' }), false],
     [Object.assign(new Error('secret'), { code: 'ECONNREFUSED' }), false],
     [Object.assign(new Error('secret'), { status: 503 }), false],

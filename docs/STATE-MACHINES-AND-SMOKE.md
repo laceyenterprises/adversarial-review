@@ -567,6 +567,10 @@ Focused offline coverage is in `test/interactiveprident-02.test.mjs`; the review
 orchestration projection is refreshed without changing the lifecycle graph or
 existing smoke commands.
 
+Provenance scope refusal retains the fail-closed closer handoff. The offline
+worker observation and interactive identity fixtures verify the named decline
+and one grant notice per repository per watcher process.
+
 In watcher broker mode, startup and periodic reattachment preserve cross-owner
 claims in `reviewing` with their attempts and leases intact while the held
 credential lacks service role provenance. A periodic pass can still clean up a

@@ -63,3 +63,15 @@ export function isDurableIdentityAbsence(execution) {
   return details.every(reason => DURABLE_IDENTITY_ABSENCE_REASONS.has(reason))
     && execution.workerIdentity?.launchProvenanceReason !== 'branch-provenance-does-not-prove-pr-opener';
 }
+
+const provenanceGrantNotices = new Set();
+
+export function noticeDaemonProvenanceGrant(execution, repo, logger) {
+  if (execution?.reason !== 'worker-identity-unresolved' || !logger?.warn
+    || !Array.isArray(execution.reasons) || !execution.reasons.includes('worker-observation-scope-denied')) return;
+  const key = repo.toLowerCase();
+  if (provenanceGrantNotices.has(key)) return;
+  provenanceGrantNotices.add(key);
+  logger.warn(`[watcher] operator-action:grant-provenance-dispatch-read for ${repo}: `
+    + `add ${repo} to provenance_repositories in dispatch_reads`);
+}

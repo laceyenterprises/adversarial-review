@@ -4969,6 +4969,12 @@ Zero or multiple opener rows, disabled observations and scope denial still
 fail closed without transient retry classification. No config activation or
 live repair is required by this change.
 
+A refused provenance read appears in the daemon decline for the repository and
+PR as `worker-observation-scope-denied`. The watcher logs
+`operator-action:grant-provenance-dispatch-read` once per repository per watcher
+process. The remedy is to add the named repository to `provenance_repositories`
+in `dispatch_reads`. The closer handoff still applies on eligible clean heads.
+
 Worker observations are staged separately with the default-off env-only
 `ADVERSARIAL_WORKER_OBSERVATIONS_ENABLED=1`. The already-enabled own-launch
 `ADVERSARIAL_DISPATCH_READS_ENABLED` HCP flag stays independent. Missing grants,

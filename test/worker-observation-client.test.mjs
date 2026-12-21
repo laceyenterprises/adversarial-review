@@ -307,3 +307,61 @@ test('cold sync observations accept an explicit public session receipt without r
   }).ok,true);
   assert.equal(reads,1);
 });
+
+test('provenance reports the SDK message-only scope refusal without producer text', async () => {
+  const refusal = new Error('app-contract dispatch_scope_denied: private producer detail');
+  assert.equal(refusal.code, undefined);
+  assert.equal(refusal.status, undefined);
+  const dispatchSession = { dispatchLookup: async () => { throw refusal; } };
+  assert.deepEqual(await readWorkerObservation({ observation: 'provenance', repo: 'example/review' },
+    { dispatchSession }), { ok: false, reason: 'worker-observation-scope-denied' });
+});
+
+test('provenance distinguishes HTTP scope refusal, transient outage, and authorized absence', async () => {
+  const selector = { observation: 'provenance', repo: 'example/review' };
+  const readFailure = error => readWorkerObservation(selector, {
+    dispatchSession: { dispatchLookup: async () => { throw error; } },
+  });
+  assert.deepEqual(await readFailure(Object.assign(new Error('private forbidden detail'), { status: 403 })),
+    { ok: false, reason: 'worker-observation-scope-denied' });
+  assert.deepEqual(await readFailure(new Error('app-contract 503: private outage detail')),
+    { ok: false, reason: 'dispatch-read-unavailable', transient: true, timedOut: false,
+      detail: 'transient dispatch lookup failure' });
+  assert.deepEqual(await readWorkerObservation(selector, {
+    dispatchSession: { dispatchLookup: async () => page('provenance', []) },
+  }), { ok: false, reason: 'worker-observation-inconclusive', detail: 'authorized observation returned no rows',
+    complete: true, truncated: false });
+});
+
+test('daemon identity retains the repository and refusal when an opener selector is denied', async () => {
+  for (const denyHeadPinnedRead of [true, false]) {
+    const selectors = [];
+    const repo = 'example/review';
+    const identity = await resolveDaemonWorkerIdentityForPr({
+      repo, prNumber: 12, currentHeadSha: 'current', currentBranch: 'feature',
+      dispatchSession: { async dispatchLookup(selector) {
+        selectors.push(selector);
+        if (denyHeadPinnedRead || !selector.head_sha) {
+          throw new Error('app-contract dispatch_scope_denied: private producer detail');
+        }
+        return page('provenance', []);
+      } },
+    });
+    assert.deepEqual(identity, { ok: false, reason: 'worker-observation-scope-denied', repo });
+    assert.deepEqual(selectors.map(s => s.head_sha), denyHeadPinnedRead ? ['current'] : ['current', undefined]);
+    assert.ok(selectors.every(s => s.pr_number === 12 && s.repo === repo));
+  }
+});
+
+
+test('a denied branch diagnostic leaves identity unresolved without an absence claim', async () => {
+  const repo = 'example/review';
+  const identity = await resolveDaemonWorkerIdentityForPr({
+    repo, prNumber: 12, currentHeadSha: 'current', currentBranch: 'feature',
+    dispatchSession: { async dispatchLookup(selector) {
+      if (selector.branch) throw new Error('app-contract dispatch_scope_denied: private producer detail');
+      return page('provenance', []);
+    } },
+  });
+  assert.deepEqual(identity, { ok: false, reason: 'worker-observation-scope-denied', repo });
+});

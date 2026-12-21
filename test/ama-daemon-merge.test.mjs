@@ -2,6 +2,9 @@ import { observeClosureLag } from '../src/ama/closure-lag.mjs';
 import { readAmaAuditEntry, writeAmaAuditEntry, appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execGhWithRetry } from '../src/gh-cli.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -341,6 +344,58 @@ test('the daemon reads the live base and reaches merge transport with a null sig
   assert.deepEqual(calls, [['api', 'repos/o/r/pulls/7'], ['pr', 'merge']]);
 });
 
+test('execGhWithRetry preserves Node timeout metadata for a silent subprocess', async () => {
+  await assert.rejects(execGhWithRetry({
+    args: ['pr', 'merge', '7', '--match-head-commit', HEAD], env: {}, retries: 0, timeoutMs: 50,
+    execFileImpl: (_file, _args, options) => promisify(execFile)(process.execPath,
+      ['-e', 'setInterval(() => {}, 1000)'], options),
+  }), error => {
+    assert.deepEqual([error.killed, error.signal, error.code, error.stderr], [true, 'SIGTERM', null, '']);
+    return true;
+  });
+});
+
+for (const remoteMerged of [true, false]) {
+  test(`silent watcher merge timeout rechecks live state (merged=${remoteMerged})`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'daemon-merge-timeout-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const h = makeHarness();
+    const calls = [];
+    let mergeCalls = 0;
+    const result = await runDaemonCleanMergeAttempt({
+      rootDir, cfg: {}, repoPath: 'o/r', prNumber: 7, currentPrHeadSha: HEAD,
+      env: {}, candidate: { baseBranch: 'main', headSha: HEAD },
+      docsFastPath: { baseBranch: 'main', headSha: HEAD },
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: HEAD, baseRefName: 'main' }),
+      readLivePullRequestIdentityImpl: async () => ({ headSha: HEAD, baseBranch: 'main' }),
+      guardStackedBaseImpl: async () => null,
+      execGhWithRetryImpl: options => execGhWithRetry({ ...options, env: {}, sleep: async () => {} }),
+      execFileImpl: async (_file, args) => {
+        calls.push('merge');
+        if (++mergeCalls > 1) assert.equal(calls.at(-2), 'live-open');
+        const message = `Command failed: gh ${args.join(' ')}\n`;
+        throw Object.assign(new Error(message), { killed: true, signal: 'SIGTERM', code: null, stderr: '', stdout: '' });
+      },
+      attemptDaemonCleanMergeImpl: ({ runMergeImpl }) => attemptDaemonCleanMerge(baseArgs(h, {
+        runMergeImpl,
+        fetchLiveGateImpl: async () => {
+          const merged = remoteMerged && mergeCalls > 0;
+          calls.push(merged ? 'live-merged' : 'live-open');
+          return greenGate({ merged, prState: merged ? 'MERGED' : 'OPEN' });
+        },
+      })),
+    });
+    assert.equal(result.merged, remoteMerged);
+    assert.deepEqual(calls.slice(0, 3), ['live-open', 'merge', remoteMerged ? 'live-merged' : 'live-open']);
+    assert.equal(mergeCalls, remoteMerged ? 1 : 2);
+    if (!remoteMerged) {
+      assert.equal(result.reason, 'merge-retry-budget-exhausted');
+      assert.deepEqual(h.auditStore.get(`o/r#7@${HEAD}`).attempts.at(-1).mergeDiagnostics,
+        { exitCode: null, signal: 'SIGTERM', stderr: '', stdout: '' });
+    }
+  });
+}
+
 test('a retarget after a retryable merge failure returns a base deferral without no-invocation proof', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'daemon-retry-retarget-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
@@ -360,7 +415,7 @@ test('a retarget after a retryable merge failure returns a base deferral without
     execFileImpl: async (_file, args) => {
       assert.deepEqual(args.slice(0, 2), ['pr', 'merge']);
       mergeCalls += 1;
-      throw new Error('connection reset by peer');
+      throw Object.assign(new Error('fixture transport failure'), { stderr: 'connection reset by peer' });
     },
     attemptDaemonCleanMergeImpl: ({ runMergeImpl }) =>
       attemptDaemonCleanMerge(baseArgs(h, { runMergeImpl })),
@@ -479,6 +534,16 @@ test('isFullyCleanSettledReview: known state still rejects missing or boolean co
   assert.equal(isFullyCleanSettledReview(cleanReview({ blockingFindingCount: false })), false);
   assert.equal(__testables__.uncleanReason(cleanReview({ blockingFindingCount: null })), 'findings-unknown');
   assert.equal(__testables__.normalizeFindingCount('0'), 0);
+});
+
+test('a command echo cannot classify a merge failure or mask a real refusal', () => {
+  const message = `Command failed: gh pr merge 7 --match-head-commit ${HEAD} --body already merged, draft\n`;
+  assert.equal(classifyDaemonMergeError(message), 'unclassified');
+  assert.equal(classifyDaemonMergeError({ stdout: message }), 'unclassified');
+  assert.equal(classifyDaemonMergeError({ message, killed: true, signal: 'SIGTERM' }), 'retryable');
+  for (const stderr of ['permission denied', 'branch protection rules not satisfied', 'merge conflict', 'head changed']) {
+    assert.equal(classifyDaemonMergeError({ message, signal: 'SIGTERM', stderr }), 'permanent');
+  }
 });
 
 test('classifyDaemonMergeError mirrors the hammer classifier order', () => {
@@ -923,6 +988,8 @@ test('permanent merge rejection → fail closed with no retry; lease released; r
   assert.equal(terminal.reason, 'permanent-merge-rejection');
   assert.equal(terminal.permanent, true);
   assert.deepEqual(terminal.mergeDiagnostics, {
+    exitCode: 1,
+    signal: null,
     stderr: 'branch protection rules not satisfied',
     stdout: 'merge refused',
   });
@@ -1016,6 +1083,31 @@ test('prior permanent daemon terminal failure on head → declines (routes to ha
   assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.NOT_TAKEN);
   assert.equal(result.reason, 'prior-daemon-terminal-failure');
   assert.equal(h.calls.acquire, 0, 'no lease acquisition on a permanently-failed head');
+});
+
+test('legacy command-only audit permits another attempt while a real refusal still holds', () => {
+  const stderr = `Command failed: gh pr merge 7 --match-head-commit ${HEAD} --body draft...[truncated]`;
+  for (const stdout of ['', 'merge conflict']) {
+    assert.equal(__testables__.priorDaemonPermanentFailure({ readAuditImpl: () => ({
+      status: 'failed-without-merge', closureAuthority: DAEMON_MERGE_CLOSURE_AUTHORITY,
+      attempts: [{ reason: 'permanent-merge-rejection', mergeDiagnostics: { stderr, stdout } }],
+    }) }), Boolean(stdout));
+  }
+});
+
+test('merge diagnostics keep the tail of the real response without the command body', async () => {
+  const refusal = 'branch protection rules not satisfied';
+  const h = makeHarness({ mergeResults: [Object.assign(
+    new Error(`Command failed: gh pr merge 7 --match-head-commit ${HEAD} --body private fixture body`),
+    { code: 2, signal: null, stderr: `${'x'.repeat(4100)}\n${refusal}` },
+  )] });
+  const result = await attemptDaemonCleanMerge(baseArgs(h));
+  assert.equal(result.reason, 'permanent-merge-rejection');
+  const diagnostics = h.auditStore.get(`o/r#7@${HEAD}`).attempts.at(-1).mergeDiagnostics;
+  assert.equal(diagnostics.exitCode, 2);
+  assert.match(diagnostics.stderr, /^\.\.\.\[truncated\]/);
+  assert.ok(diagnostics.stderr.endsWith(refusal));
+  assert.doesNotMatch(JSON.stringify(diagnostics), /private fixture body/);
 });
 
 // ── Mandatory scenario 4: findings present under strict mode → routes to hammer

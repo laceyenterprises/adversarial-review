@@ -8,7 +8,7 @@ import { readDocsFastPath } from './docs-only.mjs';
 import { emitDocsFastPathAttestation } from './reviewed-attestation.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { readLivePullRequestIdentity } from './github-pr-identity.mjs';
-import { isGitHubRateLimitError, rateLimitErrorObservation } from './rate-limit-throttle.mjs';
+import { isGitHubRateLimitError } from './rate-limit-throttle.mjs';
 import { classifyReadError, guardStackedBase } from './ama/stacked-base.mjs';
 import { resolveHqRoot } from './hq-root.mjs';
 import { filterGitHubBody } from './github-outbound-body.mjs';
@@ -25,9 +25,12 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   attemptDaemonCleanMerge,
+  daemonMergeFailure,
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
   DAEMON_MERGE_DISPOSITION,
+  execDaemonMergeCommand,
   isDaemonMergeReviewAllowed,
+  isSilentDaemonMergeInterruption,
   isFullyCleanSettledReview,
   resolveDaemonMergeUncleanReason,
 } from './ama/daemon-merge.mjs';
@@ -39,7 +42,7 @@ import {
   dismissStandingChangesRequestedReviewsForHead,
   fetchPullRequestRollup,
 } from './github-api.mjs';
-import { execGhWithRetry } from './gh-cli.mjs';
+import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
 import {
   resolveDaemonWorkerIdentityForPr,
   readHeadAttestationChainForPr,
@@ -1079,10 +1082,14 @@ async function runDaemonCleanMergeAttemptInner({
             if (transportHold) throw new Error(transportHold.reason);
             signal?.throwIfAborted();
             transportInvoked = true;
-            return execFileImpl(...args);
+            return execDaemonMergeCommand(execFileImpl, ...args);
           },
           args: ['pr', 'merge', String(pr), '--repo', repo, methodFlag, '--match-head-commit', head, '--subject', subject, '--body', filterGitHubBody(body, { repo, reviewerHeadSha: head })],
           timeoutMs: loadAwareTimeoutMs(DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS),
+          // A silent interruption may have completed remotely. Let the merge
+          // loop read the live PR before spending another attempt.
+          retryDelayMs: (error, attempt) => !isSilentDaemonMergeInterruption(error)
+            && isTransientGhError(error) ? 500 * (2 ** attempt) : null,
           signal,
         });
         return { exitCode: 0, stdout: String(stdout || ''), stderr: String(stderr || '') };
@@ -1090,13 +1097,7 @@ async function runDaemonCleanMergeAttemptInner({
         const hold = transportHold || stopHold();
         if (hold) return { exitCode: 1, stderr: hold.reason, closureHold: hold,
           ...(transportHold && !transportInvoked ? { mergeNotInvoked: true } : {}) };
-        return {
-          githubRateLimitKind: err?.githubRateLimitKind || rateLimitErrorObservation(err)?.kind,
-          budgetDeferred: err?.budgetDeferred === true,
-          exitCode: Number.isInteger(err?.code) ? err.code : 1,
-          stdout: String(err?.stdout || ''),
-          stderr: String(err?.stderr || err?.message || ''),
-        };
+        return daemonMergeFailure(err);
       }
     },
     logger,

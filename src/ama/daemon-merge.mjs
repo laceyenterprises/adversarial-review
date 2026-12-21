@@ -201,29 +201,66 @@ function normalizeFindingCount(value) {
   return null;
 }
 
+const MERGE_COMMAND_ECHO = /^Command failed: (?:\S*\/)?gh pr merge(?:\s|$)/;
+
+function mergeErrorText(value) {
+  const text = String(value ?? '');
+  return MERGE_COMMAND_ECHO.test(text) ? '' : text;
+}
+
+export async function execDaemonMergeCommand(execFileImpl, ...args) {
+  try {
+    return await execFileImpl(...args);
+  } catch (error) {
+    if (MERGE_COMMAND_ECHO.test(error?.message ?? '')) error.message = '';
+    throw error;
+  }
+}
+
+export function isSilentDaemonMergeInterruption(error) {
+  return Boolean((error?.killed || error?.signal) &&
+    !mergeErrorText(error.stderr).trim() && !mergeErrorText(error.stdout).trim());
+}
+
+export function daemonMergeFailure(error) {
+  const stderr = mergeErrorText(error?.stderr);
+  return {
+    exitCode: error?.code ?? null,
+    signal: error?.signal ?? null,
+    killed: error?.killed === true,
+    stderr,
+    stdout: mergeErrorText(error?.stdout),
+    githubRateLimitKind: rateLimitErrorObservation({ ...error, stderr })?.kind,
+    budgetDeferred: error?.budgetDeferred === true,
+  };
+}
+
 /**
  * Classify a `gh pr merge` (or live-gate read) failure, mirroring the MSM-01
  * hammer classifier order EXACTLY: already-merged wins first, then permanent,
  * then retryable; anything unmatched is `unclassified` (fail closed, no retry).
  *
- * @param {string} text  Combined stderr/stdout / error message.
+ * @param {string|object} text  Command output or structured failure.
  * @returns {'already-merged'|'permanent'|'retryable'|'unclassified'}
  */
 export function classifyDaemonMergeError(text) {
-  const haystack = typeof text === 'string' ? text : [text?.stderr, text?.stdout, text?.message].filter(Boolean).join('\n');
+  const stderr = mergeErrorText(typeof text === 'string' ? text : text?.stderr);
+  const haystack = [stderr, mergeErrorText(text?.stdout), mergeErrorText(text?.message), text?.exitCode ?? text?.code]
+    .filter(Boolean).join('\n');
   // ham_merge_error_already_merged
   if (/already merged/i.test(haystack)) return 'already-merged';
   // ham_merge_error_retryable: throttling must win before generic HTTP 403.
-  if (isGitHubRateLimitError(typeof text === 'string' ? { stderr: text } : text)) return 'retryable';
+  if (isGitHubRateLimitError(typeof text === 'string' ? { stderr } : { ...text, stderr })) return 'retryable';
   // ham_merge_error_permanent
   if (
-    /match-head-commit|head.*(mismatch|changed|does not match)|not authorized|permission|authentication|forbidden|HTTP 401|HTTP 403|branch protection|ruleset|required check|status checks? (not|have not)|not mergeable|merge conflict|pull request.*closed|closed pull request|pr is closed|state:?\s*closed|pull request.*not open|draft/i.test(
+    /match-head-commit|head.*(mismatch|changed|does not match)|not authorized|permission|authentication|bad credentials|forbidden|HTTP 401|HTTP 403|branch protection|ruleset|required check|status checks? (not|have not)|not mergeable|merge conflict|pull request.*closed|closed pull request|pr is closed|state:?\s*closed|pull request.*not open|draft/i.test(
       haystack,
     )
   ) {
     return 'permanent';
   }
   // ham_merge_error_retryable
+  if (isSilentDaemonMergeInterruption(text)) return 'retryable';
   if (
     /connection (?:reset|closed)|ECONNRESET|TLS handshake timeout|timeout|timed out|ETIMEDOUT|DNS|ENOTFOUND|EAI_AGAIN|EIO|Input\/output error|EAGAIN|resource temporarily unavailable|socket|HTTP 5[0-9][0-9]|502|503|504|temporar(y|ily)|try again|service unavailable|gateway/i.test(
       haystack,
@@ -286,13 +323,15 @@ function normalizeGateState(live = {}) {
 function truncateDaemonMergeDiagnostic(value) {
   const text = String(value || '');
   if (text.length <= DAEMON_MERGE_DIAGNOSTIC_MAX_CHARS) return text;
-  return `${text.slice(0, DAEMON_MERGE_DIAGNOSTIC_MAX_CHARS)}...[truncated]`;
+  return `...[truncated]${text.slice(-DAEMON_MERGE_DIAGNOSTIC_MAX_CHARS)}`;
 }
 
 function daemonMergeDiagnostics(mergeRes) {
   return {
-    stderr: truncateDaemonMergeDiagnostic(mergeRes?.stderr),
-    stdout: truncateDaemonMergeDiagnostic(mergeRes?.stdout),
+    exitCode: mergeRes?.exitCode ?? null,
+    signal: mergeRes?.signal ?? null,
+    stderr: truncateDaemonMergeDiagnostic(mergeErrorText(mergeRes?.stderr)),
+    stdout: truncateDaemonMergeDiagnostic(mergeErrorText(mergeRes?.stdout)),
   };
 }
 
@@ -313,6 +352,9 @@ function priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, va
   if (String(doc.closureAuthority || '') !== DAEMON_MERGE_CLOSURE_AUTHORITY) return false;
   const attempts = Array.isArray(doc.attempts) ? doc.attempts : [];
   const last = attempts[attempts.length - 1];
+  const diagnostics = last?.mergeDiagnostics;
+  if (last?.reason === 'permanent-merge-rejection' && MERGE_COMMAND_ECHO.test(diagnostics?.stderr ?? '')
+    && classifyDaemonMergeError({ stdout: diagnostics.stdout }) !== 'permanent') return false;
   // A terminal recorded explicitly non-permanent (a gate miss read alongside a
   // transient `mergeable=UNKNOWN`) never locks the head out.
   return Boolean(last && last.permanent !== false && PERMANENT_TERMINAL_REASONS.includes(String(last.reason || '')));
@@ -1120,10 +1162,9 @@ async function attemptDaemonCleanMergeInner({
     try {
       mergeRes = await runMergeImpl({ repo, prNumber, head: validatedHead, mergeMethod, base, body: commitBody.text, subject: commitBody.subject });
     } catch (err) {
-      mergeRes = { exitCode: 1, stdout: '', stderr: String(err?.stderr || err?.message || err),
-        githubRateLimitKind: err?.githubRateLimitKind || rateLimitErrorObservation(err)?.kind, budgetDeferred: err?.budgetDeferred === true };
+      mergeRes = daemonMergeFailure(err);
     }
-    if (Number(mergeRes?.exitCode) === 0) {
+    if (Number(mergeRes?.exitCode ?? 1) === 0) {
       merged = true;
       break;
     }
@@ -1312,7 +1353,7 @@ export async function attemptDaemonCleanMerge(args = {}) {
   const { writerHoldObservation, writerHoldToPage, ...result } = await attemptDaemonCleanMergeInner({ ...args,
     runMergeImpl: async (target) => {
       const response = await args.runMergeImpl(target);
-      if (Number(response?.exitCode) === 0 && !/already merged/i.test(`${response?.stdout || ''} ${response?.stderr || ''}`)) {
+      if (Number(response?.exitCode ?? 1) === 0 && !/already merged/i.test(`${response?.stdout || ''} ${response?.stderr || ''}`)) {
         ownMergeExecuted = true;
         executedAt = (args.now || (() => new Date().toISOString()))();
       }

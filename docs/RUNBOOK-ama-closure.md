@@ -748,7 +748,8 @@ forced launch, ledger mutation or new smoke step is authorized by this change.
 In an opted-in repository, closure checks the GitHub PR author and refuses
 external contributions and unavailable author evidence. An advisory review
 comment never enters the merge gate. The repository's maintainers close or
-merge these pull requests. [Watcher configuration](configuration.md#external-contributions-in-the-review-watcher)
+merge these pull requests. `external-contribution-config-unavailable` defers
+closure when the watcher configuration cannot establish opt-in. [Watcher configuration](configuration.md#external-contributions-in-the-review-watcher)
 
 ## Merge off for one repository
 

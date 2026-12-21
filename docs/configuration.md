@@ -106,16 +106,22 @@ reading the title for routing. A human with repository write access still routes
 as external unless listed in `roles.adversarial.operator_logins`. If the fleet
 registry is unavailable or empty, intake defers without adding a label or
 posting a welcome. Closure defers until the author can be verified.
-Outside contributions from forks and same-repository branches get the
-`external-contribution` label and one welcome comment. Maintainers own closure
-and merge for these PRs. The watcher can create `external-contribution` when
-needed. To offer advisory reviews, create the `agent-review` label in GitHub.
+Unreadable or invalid watcher configuration defers closure with
+`external-contribution-config-unavailable` because opt-in cannot be determined.
+At first intake, the watcher attempts to add `external-contribution` to an
+outside contribution and sends one welcome comment. It can create the label
+when needed. Maintainers can remove the label and own closure and merge for
+these PRs. To offer advisory reviews, create the `agent-review` label in GitHub.
 
 A human with repository write access can apply `agent-review` to an open,
 ready external PR. Each label application is tied to the head where it was
 applied. Removing and applying it again can request a second review for that
 head. Label applications above the two-request head limit are ignored. Advisory
 reviews appear as comments and cannot satisfy the fleet review or merge gate.
+Their links are excluded when selecting governing documents for fleet reviews.
+A failed launch still counts toward the head limit. The watcher logs the
+event and attempts a failure notice using the review's delivery key if the
+head is still current and the request label remains present.
 The watcher spaces live advisory probes for an unchanged PR observation by 15
 minutes. A changed head or update timestamp can trigger a fresh probe sooner.
 Each reservation still requires a live head and label event plus current write

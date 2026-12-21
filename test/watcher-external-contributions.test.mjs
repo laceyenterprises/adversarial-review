@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { createGitHubPRSubjectAdapter } from '../src/adapters/subject/github-pr/index.mjs';
 import { processFastMergePR } from '../src/fast-merge-processing.mjs';
 import { createDurableReviewerCandidate, createDurableReviewerRefill } from '../src/watcher-reviewer-refill.mjs';
@@ -10,7 +11,8 @@ import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { createPrTrustGate } from '../src/untrusted-pr-gate.mjs';
 import { createExternalContributionHandler } from '../src/watcher-external-contributions.mjs';
-import { externalContributionBlockReason, externalContributionsEnabled, externalAuthorBlockReason, routePR } from '../src/watcher-title-guardrails.mjs';
+import { fetchLinkedSpecContents } from '../src/prompt-context.mjs';
+import { externalContributionBlockForPr, externalContributionBlockReason, externalContributionsEnabled, externalAuthorBlockReason, routePR } from '../src/watcher-title-guardrails.mjs';
 
 const repo = 'example-org/example-project';
 const fleet = new Set(['build-app[bot]']);
@@ -31,6 +33,8 @@ function fixture(t) {
     head: { sha: head, repo: { full_name: 'contributor/example-project' } } };
   const reviews = [], labels = [], comments = [];
   let event = null, handler, identities = fleet, time = 0, account = 'codex';
+  let launchError;
+  const warnings = [];
   let liveReads = 0, timelineReads = 0;
   const gateway = { rest: {
     pulls: { list: async () => ({ data: [pr] }), get: async () => { liveReads++; return { data: pr }; } },
@@ -47,7 +51,11 @@ function fixture(t) {
   function adapter(config = enabled) {
     if (externalContributionsEnabled(config, repo)) handler ??= createExternalContributionHandler({
       db, rootDir, octokit: gateway, execFileImpl: unexpectedExec, resolveFleetIdentities: () => identities, now: () => time,
-      spawnReviewer: async request => { reviews.push(request); return { ok: true, verdict: 'settled-success' }; },
+      spawnReviewer: async request => {
+        reviews.push(request);
+        if (launchError) throw launchError;
+      },
+      logger: { warn: message => warnings.push(message) },
       fetchLabelEvent: async () => { timelineReads++; return event; },
     });
     const externalContributions = externalContributionsEnabled(config, repo) ? {
@@ -57,11 +65,12 @@ function fixture(t) {
     return createGitHubPRSubjectAdapter({ octokit: gateway, repos: [repo], rootDir, env: {},
       execFileImpl: unexpectedExec, externalContributions, prTrustGate: createPrTrustGate({ allowlist: fleet }) });
   }
-  return { pr, adapter, labels, comments, reviews, get db() { return db; },
+  return { pr, adapter, labels, comments, reviews, warnings, get db() { return db; },
     reads: () => [liveReads, timelineReads],
     advance: ms => { time += ms; },
     setIdentities: value => { identities = value; },
     setAccount: value => { account = value; },
+    failLaunch: error => { launchError = error; },
     query: () => db.prepare('SELECT * FROM external_contribution_routes').all(),
     restart({ lostDeliveryReceipt = false } = {}) {
       if (lostDeliveryReceipt) db.exec('DELETE FROM comment_deliveries');
@@ -128,6 +137,69 @@ test('setting off preserves title routing for same-repository authors and skips 
   assert.equal(routePR(f.pr.title, null, routeOptions).tag, 'codex');
   assert.deepEqual(f.comments, []);
   assert.deepEqual(f.labels, []);
+});
+
+test('settled intake skips repeat writes and respects label removal across a restart and head change', async t => {
+  const f = fixture(t);
+  await f.adapter().discoverSubjects();
+  f.db.exec(`CREATE TRIGGER reject_duplicate_external_insert BEFORE INSERT ON external_contribution_routes
+    WHEN EXISTS (SELECT 1 FROM external_contribution_routes
+      WHERE repo = NEW.repo AND pr_number = NEW.pr_number AND head_sha = NEW.head_sha AND event_id = NEW.event_id)
+    BEGIN SELECT RAISE(ABORT, 'duplicate route insert'); END`);
+  f.pr.labels = [];
+  await f.adapter().discoverSubjects();
+  f.restart();
+  await f.adapter().discoverSubjects();
+  f.pr.head.sha = 'b'.repeat(40);
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.warnings, []);
+  assert.deepEqual(f.labels, ['external-contribution']);
+  assert.equal(f.comments.length, 1);
+  assert.deepEqual(f.query().map(row => row.head_sha).sort(), [head, f.pr.head.sha]);
+});
+
+test('invalid external configuration defers closure before GitHub access', async () => {
+  const reason = 'external-contribution-config-unavailable';
+  for (const config of [null, [], { externalContributions: 'invalid' }]) {
+    assert.equal(externalContributionBlockForPr(repo, {}, { config }), reason);
+    let calls = 0;
+    assert.equal(await externalContributionBlockReason(repo, 12, { config,
+      execFileImpl: async () => { calls++; } }), reason);
+    assert.equal(calls, 0);
+  }
+  assert.equal(await externalContributionBlockReason(repo, 12, { config: {} }), null);
+});
+
+test('fleet-authored external advisory comments cannot select governing docs', async () => {
+  const author = { login: 'build-app[bot]', __typename: 'Bot' };
+  const fetched = [];
+  await fetchLinkedSpecContents(repo, 12, {
+    prContext: { headRefOid: head, comments: [
+      { body: '## Advisory review for an external contribution\n\nSee docs/untrusted.md', author },
+      { body: 'See docs/governing.md', author },
+    ] },
+    trustedIdentityAllowlist: fleet,
+    execFileImpl: async (_command, args) => {
+      fetched.push(args[1]);
+      return { stdout: '' };
+    },
+  });
+  assert.deepEqual(fetched, [`repos/${repo}/contents/docs/governing.md?ref=${head}`]);
+});
+
+test('failed advisory launch delivers one failure notice without replaying its reservation', async t => {
+  const f = fixture(t);
+  f.failLaunch(new Error('fixture launch failure'));
+  f.request('maintainer', 'first');
+  await f.adapter().discoverSubjects();
+  await setImmediate();
+  assert.match(f.warnings[0], /#12, event first: fixture launch failure/);
+  assert.match(f.comments[1], /The advisory review could not complete/);
+  f.restart();
+  await f.adapter().discoverSubjects();
+  assert.equal(f.comments.length, 2);
+  assert.equal(f.reviews.length, 1);
+  assert.deepEqual(f.query().map(row => row.routing), ['external', 'advisory']);
 });
 
 test('only a maintainer can request advisory review, with two distinct applications per head across restarts', async t => {

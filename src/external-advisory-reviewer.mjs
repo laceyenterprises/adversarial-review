@@ -9,7 +9,7 @@ import { buildDeliveryKey } from './identity-shapes.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
 import { pinReviewerGhIdentity, refreshReviewerTokensForSideCalls } from './reviewer-context-auth.mjs';
 import { resolveReviewerExecution } from './reviewer-harness.mjs';
-import { EXTERNAL_REVIEW_REQUEST_LABEL } from './watcher-title-guardrails.mjs';
+import { EXTERNAL_ADVISORY_HEADER, EXTERNAL_REVIEW_REQUEST_LABEL } from './watcher-title-guardrails.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -56,7 +56,7 @@ async function runExternalAdvisory({ repo, prNumber, reviewerHeadSha, botTokenEn
     kind: 'operator-notice', noticeRef: `external-advisory-${externalAdvisoryEventId}` });
   const scope = diffBytes.length > limit ? '\n\nThis review covers the first 80,000 bytes of the patch.' : '';
   const text = result.reviewText.trim().replace(/@(?=[a-z\d])/gi, '@\u200b');
-  await comments.postOperatorNotice(null, `## Advisory review for an external contribution\n\nHead: \`${reviewerHeadSha}\`${scope}\n\n${text}`, key);
+  await comments.postOperatorNotice(null, `${EXTERNAL_ADVISORY_HEADER}\n\nHead: \`${reviewerHeadSha}\`${scope}\n\n${text}`, key);
 }
 
 async function main() {

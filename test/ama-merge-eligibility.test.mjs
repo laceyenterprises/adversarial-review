@@ -218,7 +218,7 @@ test('reasons are emitted in the stable documented order', () => {
   assert.equal(result.eligible, false);
   // `pr-mergeability-unknown` and `pr-not-mergeable` are mutually exclusive.
   assert.deepEqual(result.reasons, MERGE_ELIGIBILITY_REASONS.filter(
-    (reason) => !['external-author-unverified', 'review-changed-since-validation', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable'].includes(reason) && !reason.startsWith('primary-change-') && reason !== 'history-read-failed' && !reason.startsWith('ci-cost-') && reason !== 'labels-unavailable' && reason !== 'pr-mergeability-unknown',
+    (reason) => !['external-author-unverified', 'external-contribution-config-unavailable', 'review-changed-since-validation', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable'].includes(reason) && !reason.startsWith('primary-change-') && reason !== 'history-read-failed' && !reason.startsWith('ci-cost-') && reason !== 'labels-unavailable' && reason !== 'pr-mergeability-unknown',
   ));
 });
 
@@ -226,7 +226,7 @@ test('empty/no state → fail closed with labels-unavailable rather than a false
   const result = evaluateMergeEligibility();
   assert.equal(result.eligible, false);
   assert.deepEqual(result.reasons, MERGE_ELIGIBILITY_REASONS.filter(
-    (reason) => !['external-contribution', 'external-author-unverified', 'operator-review-changes-requested', 'review-changed-since-validation', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable'].includes(reason) && !reason.startsWith('primary-change-') && reason !== 'history-read-failed' && !reason.startsWith('ci-cost-') && reason !== 'stale-review-head' && reason !== 'duplicate-family-unresolved' && reason !== 'pr-mergeability-unknown',
+    (reason) => !['external-contribution', 'external-author-unverified', 'external-contribution-config-unavailable', 'operator-review-changes-requested', 'review-changed-since-validation', 'terminal-review-evidence-unavailable', 'terminal-review-issuer-unverifiable'].includes(reason) && !reason.startsWith('primary-change-') && reason !== 'history-read-failed' && !reason.startsWith('ci-cost-') && reason !== 'stale-review-head' && reason !== 'duplicate-family-unresolved' && reason !== 'pr-mergeability-unknown',
   ));
 });
 
@@ -364,6 +364,7 @@ test('exported vocabulary is stable and frozen', () => {
   assert.deepEqual(MERGE_ELIGIBILITY_REASONS, [
     'external-contribution',
     'external-author-unverified',
+    'external-contribution-config-unavailable',
     'operator-review-changes-requested',
     'review-changed-since-validation',
     'terminal-review-evidence-unavailable',

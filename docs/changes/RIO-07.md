@@ -24,3 +24,9 @@ disposition, reviewer refill holds, advisory probe pacing and quota deferral.
 The CI repair keeps advisory discovery setup in the external-contributions module
 and updates the offline watcher, hammer and registry fixtures for the new entry
 points.
+
+The review repair avoids repeated receipt inserts, leaves an intake label
+removed by a maintainer off, and gives closure a named configuration deferral.
+External advisory comments cannot select fleet governing documents. Failed
+launches retain their reservation and use the same delivery key for a
+best-effort failure notice.

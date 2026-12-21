@@ -1,4 +1,14 @@
 # State machines and smoke verification (SMV v1)
+
+### TTM stall paging
+
+A merge-eligible terminal head becomes STUCK past 10 minutes by default when
+unowned or ownership evidence is unreadable, and past 60 minutes when owned.
+Flag details record the ownership evidence and applied threshold. The existing
+live PR check suppresses merged, closed and superseded-head pages. Offline
+fixtures verify the grace periods, per-head outbox receipts and per-PR
+Sentinel keys. Runtime verification uses organic flags and receipts.
+
 ### Independent review of hammer changes
 
 A hammer push or rebase hands the published SHA to the existing exact-head

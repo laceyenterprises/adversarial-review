@@ -36,8 +36,10 @@ Reasons name the declined lanes and hold gap.
 
 After more than seven minutes without an owner (one ordinary five-minute watcher
 cadence plus two minutes), the existing TTM flag store records STUCK `ownerless`.
-Its event key includes the PR head. The three existing STUCK kinds and SLOW
-budget classification keep their thresholds and conditions.
+Its event key includes the PR head. A merge-eligible terminal head uses a
+60-minute `terminal_but_unmerged` threshold with an owner, and the existing
+unowned threshold (10 minutes by default) without readable ownership. Flag
+details record the owner, reason and threshold.
 
 `ttm_stuck_pages` is keyed by `(repo, pr_number, head_sha)` and stores `paged_at`.
 All STUCK kinds share one page per head through `alert-delivery.mjs`, with every

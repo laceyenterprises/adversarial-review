@@ -1699,9 +1699,43 @@ test('HOLDOWNER-01: STUCK pages deduplicate the durable outbox per PR head after
   assert.equal(sent, 1);
   const delivered = await deliverAlert('retry after delivery', options);
   assert.equal(delivered.id, first.id);
-  await deliverAlert('new head', { ...options, payload: { ...options.payload, headSha: 'synthetic-head-b' } });
+  const newHead = await deliverAlert('new head', { ...options, payload: { ...options.payload, headSha: 'synthetic-head-b' } });
   await drainPendingAlerts(options);
   assert.equal(sent, 2);
+  assert.notEqual(newHead.id, first.id);
+  const legacyId = `pr-progress-${createHash('sha256').update(JSON.stringify(['example/project', 1, 'synthetic-head-a'])).digest('hex')}`;
+  const legacyPath = sinkPath(rootDir, 'delivered', `${legacyId}.json`);
+  const doc = JSON.parse(readFileSync(delivered.queuePath, 'utf8'));
+  rmSync(delivered.queuePath);
+  writeFileSync(legacyPath, JSON.stringify({ ...doc, id: legacyId }));
+  const legacyRetry = await deliverAlert('retry after upgrade', options);
+  assert.equal(legacyRetry.id, legacyId);
+  assert.equal(legacyRetry.queued, false);
+  assert.equal(legacyRetry.status, 'delivered');
+});
+
+test('STUCK page IDs retain PR and repository identity through Sentinel normalization', async t => {
+  const { env, rootDir } = makeEnv({ ALERT_TO: '' });
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  // Mirror the producer intake normalization without importing a live Sentinel dependency.
+  const semanticKey = id => id
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|(?<=[: /_-])[0-9a-f]{7,64}\b/gi,
+      value => value.includes('-') ? value : '<revision>')
+    .replace(/\b\d{8}T\d{2,6}Z?\b/g, '<time>')
+    .replace(/\b\d{13}\b/g, '<run-time>');
+  const key = async (repo, prNumber, headSha = 'head-a') => {
+    const { id } = await deliverAlert('synthetic stall', { env, event: 'adversarial_review.pr_progress_stalled',
+      payload: { repo, prNumber, headSha }, requestText: async () => assert.fail('fixture must not send alerts') });
+    assert.match(id, /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/u);
+    assert.match(id, /^pr-progress-example_deadbeef_r[0-9a-f]{16}-/u);
+    return semanticKey(id);
+  };
+  const first = await key('example/deadbeef.', 1);
+  assert.match(first, /-1-<revision>$/u);
+  assert.equal(first, await key('example/deadbeef.', 1, 'head-b'));
+  assert.notEqual(first, await key('example/deadbeef.', 2));
+  assert.notEqual(first, await key('example/deadbeef-', 1));
+  assert.notEqual(await key('example/deadbeef.', 1234567), await key('example/deadbeef.', 1234568));
 });
 
 

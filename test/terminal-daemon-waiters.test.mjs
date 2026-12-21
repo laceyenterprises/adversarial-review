@@ -47,7 +47,7 @@ function isolatedLifecycle(rootDir, overrides = {}) {
     .find(node => node.declaration?.id?.name === 'syncPRLifecycle').declaration;
   return runInNewContext(`(${source.slice(declaration.start, declaration.end)})`, {
     ROOT: rootDir,
-    stmtGetOpenPRs: { all: () => [] },
+    stmtGetPRsPendingLifecycleSync: { all: () => [] },
     fetchPollingPrState,
     reconcileTerminalPrState,
     persistReconcileAttestation() {},
@@ -271,7 +271,7 @@ for (const failFirstRead of [false, true]) {
     const observed = [];
     let fail = failFirstRead;
     const sync = isolatedLifecycle(lane.rootDir, {
-      stmtGetOpenPRs: { all: () => [10793, 42].map(pr_number => ({ repo: lane.repo, pr_number })) },
+      stmtGetPRsPendingLifecycleSync: { all: () => [10793, 42].map(pr_number => ({ repo: lane.repo, pr_number })) },
       fetchPollingPrState: async (_octokit, rootDir, repo, prNumber) => {
         assert.equal(rootDir, lane.rootDir);
         const key = `${repo}#${prNumber}`;

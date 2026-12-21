@@ -601,6 +601,17 @@ that could belong to open `reviewing` claims so the normal watcher cycle can
 settle them. A proven older-session mismatch allows pass-only abandonment.
 After admission, an overdue pending row without a running pass is visible
 through the existing progress-stalled operator alert and its durable per-head receipt.
+The shared pager reads GitHub only after a STUCK alert passes per-head dedup.
+Each scan starts at most two reads with a ten-second deadline each. Excess
+flags wait for later scans. Merged or closed PRs update the review mirror and
+skip delivery. An open PR on a different head skips the old page and defers
+rechecking that head for 15 minutes. An unavailable read preserves ordinary
+paging. The daemon updates the mirror for any merge GitHub confirms at the
+validated head, including a merge performed elsewhere. Early terminal writes, including a closed
+row moving to merged, stay eligible for lifecycle sync. The watcher persists
+closeout obligations before atomically marking the terminal state and clearing
+the pending flag. Close finalization preserves a concurrent merge and its
+pending closeout. Offline fixtures cover these writes and a verified reopen.
 Offline coverage in `test/reviewer-timeout.test.mjs` exercises the boot and
 ceiling sweeps and pending alert eligibility.
 The fixtures verify that a fresh release, current-head suppression, a

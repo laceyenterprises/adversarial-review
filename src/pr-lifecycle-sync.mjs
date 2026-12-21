@@ -17,10 +17,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   db,
-  stmtGetOpenPRs,
+  stmtGetPRsPendingLifecycleSync,
   stmtGetReviewRow,
-  stmtMarkClosed,
-  stmtMarkMerged,
+  stmtFinalizeClosedLifecycle,
+  stmtFinalizeMergedLifecycle,
 } from './review-state-db.mjs';
 import { listPendingMergeCloseouts } from './review-state.mjs';
 import { pollFastMergeQueue, resolveFastMergePerPollCap } from './follow-up-merge-agent.mjs';
@@ -279,8 +279,8 @@ export function logLifecycleReconcileSummary(summary, logger = console) {
 // ── Lifecycle sync: check open PRs for merge/close ──────────────────────────
 
 /**
- * For every PR we previously marked as "open", check if it has since been
- * merged or closed, record the terminal fact, and update Linear accordingly.
+ * Check open PRs and early terminal observations with outstanding closeout
+ * work. Record terminal facts and queue their downstream lifecycle updates.
  *
  * ARC-18: `primaryDomainId` threads WATCHER_PRIMARY_DOMAIN_ID (watcher-internal,
  * derived from the domain registry) as the domain fallback when a review row
@@ -314,7 +314,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     rootDir: ROOT,
     fetchLiveState,
   });
-  const openRows = stmtGetOpenPRs.all();
+  const openRows = stmtGetPRsPendingLifecycleSync.all();
   if (openRows.length === 0) {
     // Still attest. "Nothing was open" is a verified-clean mirror, and the
     // health surface must be able to distinguish it from "nothing has ever run".
@@ -329,9 +329,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     return emptySummary;
   }
 
-  const linearTicketByPr = new Map(
-    openRows.map((row) => [`${row.repo}#${row.pr_number}`, row.linear_ticket])
-  );
+  const rowsByPr = new Map(openRows.map(row => [`${row.repo}#${row.pr_number}`, row]));
   // Records queued in onBeforeMark, replayed in onAfterMark. Keeps the inline
   // first attempt from re-reading a file we just wrote.
   const queuedTriageByPr = new Map();
@@ -341,6 +339,10 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     source: 'lifecycle-sync',
     fetchLiveState: async (repo, prNumber) => {
       const freshState = await fetchLiveState(repo, prNumber);
+      if (freshState.openHeadVerified && rowsByPr.get(`${repo}#${prNumber}`)?.terminal_sync_pending) {
+        const { persistPRStateToMirror } = await import('./review-state.mjs');
+        persistPRStateToMirror(ROOT, { db, repo, prNumber, prState: 'open', headSha: freshState.headRefOid });
+      }
       try { await observeClosureLag({ rootDir: ROOT, repo, prNumber,
         headSha: freshState.headRefOid,
         merged: freshState.merged === true || String(freshState.state).toUpperCase() === 'MERGED',
@@ -351,8 +353,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     },
     // Durable owed work. Everything here either writes a local queue record or
     // deletes local state, so it stays correct while GitHub or Linear is down.
-    // A throw defers the mark, keeping the row eligible next tick — dropping
-    // the mark is the only way these obligations get retried.
+    // A throw keeps the open row or pending terminal observation eligible for retry.
     onBeforeMark: async ({ repo, prNumber, transition, live }) => {
       if (transition === 'closed') {
         queueCloserCancelForClosedPr({ rootDir: ROOT, repo, prNumber });
@@ -397,7 +398,7 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
         transition,
         status: transition === 'merged' ? 'finalized' : 'halted',
         domainId: stmtGetReviewRow.get(repo, prNumber)?.domain_id || primaryDomainId,
-        linearTicketId: linearTicketByPr.get(`${repo}#${prNumber}`) ?? null,
+        linearTicketId: rowsByPr.get(`${repo}#${prNumber}`)?.linear_ticket ?? null,
         labels: normalizeLabelNames(live.labels),
         revisionRef: live.headRefOid || null,
       });
@@ -425,8 +426,8 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
         + `Linear triage ${result.ok ? 'synced' : 'queued for retry'}`
       );
     },
-    markMerged: (mergedAt, repo, prNumber) => stmtMarkMerged.run(mergedAt, repo, prNumber),
-    markClosed: (closedAt, repo, prNumber) => stmtMarkClosed.run(closedAt, repo, prNumber),
+    markMerged: (mergedAt, repo, prNumber) => stmtFinalizeMergedLifecycle.run(mergedAt, repo, prNumber),
+    markClosed: (closedAt, repo, prNumber) => stmtFinalizeClosedLifecycle.run(closedAt, repo, prNumber),
   });
 
   logLifecycleReconcileSummary(summary);

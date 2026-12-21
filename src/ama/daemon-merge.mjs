@@ -1395,6 +1395,15 @@ export async function attemptDaemonCleanMerge(args = {}) {
       const live = normalizeGateState(await args.fetchLiveGateImpl({ verifyMerge: true }));
       if (live.merged && live.candidateHead === args.validatedHead) {
         remoteMergedConfirmed = true;
+        if (args.rootDir) {
+          try {
+            // Load the mirror writer after the merge to avoid the tracker/closure import cycle.
+            const { persistPRStateToMirror } = await import('../review-state.mjs');
+            // For external merges, leave the timestamp to lifecycle sync.
+            persistPRStateToMirror(args.rootDir, { repo: args.repo, prNumber: args.prNumber,
+              prState: 'merged', mergedAt: executedAt });
+          } catch (error) { args.logger?.warn?.(`[daemon-merge] merged PR mirror update failed: ${error.message}`); }
+        }
         if (ownMergeExecuted) writer({ hqRoot: args.hqRoot, repo: args.repo, prNumber: args.prNumber,
           headSha: args.validatedHead, merged: true, executedAt,
           producerClass: args.receiptProducerClass || 'ama-daemon' }, args.logger);

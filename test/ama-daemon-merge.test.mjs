@@ -1,3 +1,4 @@
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { observeClosureLag } from '../src/ama/closure-lag.mjs';
 import { readAmaAuditEntry, writeAmaAuditEntry, appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
@@ -1968,6 +1969,44 @@ test('drafted daemon reservation withdraws on next pass and cannot block a ready
   assert.deepEqual(readMergeLeaseWaiters(rootDir, target).map(w => w.pr), [3]);
   releaseMergeLease({ rootDir, ...held.lease, merged: true });
   assert.equal(acquireMergeLease(closer).acquired, true);
+});
+
+test('daemon mirrors its own and external merges only after exact-head confirmation', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'daemon-merge-mirror-'));
+  const db = openReviewStateDb(rootDir);
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  ensureReviewStateSchema(db);
+  const repo = 'fixture/repo';
+  const mergedAt = new Date(2000).toISOString();
+  const insert = db.prepare(`INSERT INTO reviewed_prs
+    (repo, pr_number, reviewed_at, reviewer, revision_ref) VALUES (?, ?, ?, 'fixture', ?)`);
+  const mergedGate = greenGate({ prState: 'MERGED', merged: true });
+  const receipts = [];
+  for (const [prNumber, outcome, verification] of [
+    [1, 'merged', mergedGate],
+    [2, 'already-merged', mergedGate],
+    [3, 'live-merged', mergedGate],
+    [4, 'merged', new Error('verification unavailable')],
+    [5, 'live-merged', greenGate({ prState: 'MERGED', candidateHead: 'different-head' })],
+  ]) {
+    insert.run(repo, prNumber, mergedAt, HEAD);
+    const harness = makeHarness({
+      mergeResults: [outcome === 'already-merged' ? { exitCode: 1, stderr: 'already merged' } : { exitCode: 0 }],
+      liveGateSequence: [outcome === 'live-merged' ? mergedGate : greenGate(), verification],
+    });
+    const result = await attemptDaemonCleanMerge(baseArgs(harness, {
+      rootDir, repo, prNumber, now: () => mergedAt, writeMergeActionImpl: receipt => receipts.push(receipt),
+    }));
+    assert.equal(result.remoteMergedConfirmed, prNumber <= 3);
+  }
+  assert.deepEqual(receipts.map(receipt => receipt.prNumber), [1]);
+  assert.deepEqual(db.prepare('SELECT pr_state, merged_at, terminal_sync_pending FROM reviewed_prs ORDER BY pr_number').all(), [
+    { pr_state: 'merged', merged_at: mergedAt, terminal_sync_pending: 1 },
+    { pr_state: 'merged', merged_at: null, terminal_sync_pending: 1 },
+    { pr_state: 'merged', merged_at: null, terminal_sync_pending: 1 },
+    { pr_state: 'open', merged_at: null, terminal_sync_pending: 0 },
+    { pr_state: 'open', merged_at: null, terminal_sync_pending: 0 },
+  ]);
 });
 
 for (const outcome of ['merged', 'already-merged', 'live-merged']) {

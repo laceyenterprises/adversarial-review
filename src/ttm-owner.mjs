@@ -6,10 +6,15 @@ import { readAmaCloserDispatchRecordsForPR } from './ama/dispatch-record-read.mj
 import { readHammerStopForHead, readHammerStopHoldForHead } from './ama/hammer-stop-hold.mjs';
 import { listFollowUpJobsInDir } from './follow-up-jobs.mjs';
 import { launchRequestInFlight } from './ama/launch-request-status.mjs';
+import { boundedOwnershipRead } from './ownership-read.mjs';
 
 export const OWNERLESS_GRACE_MINUTES = 7; // five-minute poll plus two-minute margin
 const time = value => Date.parse(value || '');
 const RELEASE_CONDITIONS = new Set(['hammer-inputs-change', 'quota-reset-time']);
+const STUCK_LOOKUPS_PER_SCAN = 2;
+const STUCK_LOOKUP_TIMEOUT_MS = 10_000;
+const MOVED_HEAD_RETRY_MS = 15 * 60_000;
+const stuckLookupsByDb = new WeakMap();
 
 function holdDeclineReason(hold) {
   if (hold.releasedAt) return 'released';
@@ -182,24 +187,68 @@ export function syncTtmOwnership(db, rows, observedAt) {
   })();
 }
 
-export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt, logger = console }) {
+export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt, readLivePr, logger = console }) {
   if (typeof deliverAlertFn !== 'function') return;
-  const attempted = new Set();
-  for (const flag of flags.filter(flag => flag.progressClass === 'stuck')) {
+  const groups = new Map();
+  for (const flag of flags) {
+    if (flag.progressClass !== 'stuck') continue;
     const key = JSON.stringify([flag.repo, flag.prNumber]);
-    if (attempted.has(key)) continue;
-    attempted.add(key);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(flag);
+  }
+  if (groups.size === 0) return;
+
+  const now = time(observedAt);
+  const priorLookups = stuckLookupsByDb.get(db) ?? new Map();
+  stuckLookupsByDb.set(db, priorLookups);
+  for (const [key, lookup] of priorLookups) {
+    if (now - lookup.at >= MOVED_HEAD_RETRY_MS) priorLookups.delete(key);
+  }
+  const receipt = db.prepare('SELECT 1 FROM ttm_stuck_pages WHERE repo = ? AND pr_number = ? AND head_sha = ?');
+  const candidates = [];
+  for (const siblings of groups.values()) {
+    const [flag] = siblings;
+    const { repo, prNumber } = flag;
     const head = flag.details.headSha || '';
-    if (db.prepare('SELECT 1 FROM ttm_stuck_pages WHERE repo = ? AND pr_number = ? AND head_sha = ?')
-      .get(flag.repo, flag.prNumber, head)) continue;
-    const siblings = flags.filter(other => other.progressClass === 'stuck' && other.repo === flag.repo && other.prNumber === flag.prNumber);
+    const key = JSON.stringify([repo, prNumber, head]);
+    const prior = priorLookups.get(key);
+    if (prior?.moved || receipt.get(repo, prNumber, head)) continue;
+    candidates.push({ repo, prNumber, head, key, siblings, lastLookupAt: prior?.at ?? -Infinity });
+  }
+  if (candidates.length === 0) return;
+
+  // Give deferred flags a turn before retrying failed reads or deliveries.
+  candidates.sort((a, b) => a.lastLookupAt - b.lastLookupAt);
+  const { fetchLivePRLifecycle, persistPRStateToMirror } = await import('./review-state.mjs');
+  for (const { repo, prNumber, head, key, siblings } of candidates.slice(0, STUCK_LOOKUPS_PER_SCAN)) {
+    const lookup = { at: now, moved: false };
+    priorLookups.set(key, lookup);
+    const controller = new AbortController();
+    let live;
     try {
-      await deliverAlertFn(`Adversarial-watcher: ${flag.repo}#${flag.prNumber} head=${head || 'unknown'} STUCK: `
+      live = await boundedOwnershipRead(
+        () => (readLivePr ?? fetchLivePRLifecycle)({ repo, prNumber, signal: controller.signal }),
+        STUCK_LOOKUP_TIMEOUT_MS,
+      );
+    } finally { controller.abort(); }
+    if (live?.prState === 'merged' || live?.prState === 'closed') {
+      try {
+        persistPRStateToMirror(null, { db, repo, prNumber, prState: live.prState,
+          mergedAt: live.mergedAt, closedAt: live.closedAt });
+      } catch (error) { logger.warn?.(`[ttm-owner] terminal PR mirror update failed: ${error.message}`); }
+      continue;
+    }
+    if (live?.prState === 'open' && head && live.headSha && live.headSha !== head) {
+      lookup.moved = true;
+      continue;
+    }
+    try {
+      await deliverAlertFn(`Adversarial-watcher: ${repo}#${prNumber} head=${head || 'unknown'} STUCK: `
         + siblings.map(other => `${other.flagKind}: ${other.details?.stallReason || other.flagKind}`).join('; '), {
-        event: 'adversarial_review.pr_progress_stalled', payload: { repo: flag.repo, prNumber: flag.prNumber, headSha: head, flags: siblings },
+        event: 'adversarial_review.pr_progress_stalled', payload: { repo, prNumber, headSha: head, flags: siblings },
       });
       db.prepare('INSERT OR IGNORE INTO ttm_stuck_pages (repo, pr_number, head_sha, paged_at) VALUES (?, ?, ?, ?)')
-        .run(flag.repo, flag.prNumber, head, observedAt);
+        .run(repo, prNumber, head, observedAt);
     } catch (error) { logger.error?.(`[ttm-owner] STUCK page failed: ${error.message}`); }
   }
 }

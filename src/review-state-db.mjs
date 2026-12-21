@@ -319,8 +319,8 @@ export const stmtRestoreReviewedHeadDedupSuppressedReviewPosted = db.prepare(
         WHERE intent.repo = reviewed_prs.repo AND intent.pr_number = reviewed_prs.pr_number
           AND intent.state = 'pending')`
 );
-// CAS variant for reviewer-command-failed posted-reconciliation (LAC-1359
-// follow-up). The reconcile path shells out to GitHub (async) BEFORE mutating
+// CAS variant for reviewer-command-failed posted-reconciliation.
+// The reconcile path shells out to GitHub (async) BEFORE mutating
 // SQLite, so a generic repo+pr_number UPDATE could overwrite a row that moved on
 // since the probe. This statement ties the `posted` write to the exact `failed`
 // row + reviewer session/start + command-failed shape the probe inspected. It
@@ -410,11 +410,25 @@ export const stmtAutoReclaimFailedOrphan = db.prepare(
 export const stmtGetOpenPRs = db.prepare(
   "SELECT repo, pr_number, linear_ticket, labels_json FROM reviewed_prs WHERE pr_state = 'open'"
 );
+// Early terminal observations still owe the lifecycle poll its closeout work.
+export const stmtGetPRsPendingLifecycleSync = db.prepare(
+  `SELECT repo, pr_number, linear_ticket, labels_json, terminal_sync_pending
+   FROM reviewed_prs WHERE pr_state = 'open' OR terminal_sync_pending = 1`
+);
 export const stmtMarkMerged = db.prepare(
   "UPDATE reviewed_prs SET pr_state = 'merged', merged_at = ? WHERE repo = ? AND pr_number = ?"
 );
 export const stmtMarkClosed = db.prepare(
   "UPDATE reviewed_prs SET pr_state = 'closed', closed_at = ? WHERE repo = ? AND pr_number = ?"
+);
+// Only lifecycle sync can acknowledge the closeout work it queued before the mark.
+export const stmtFinalizeMergedLifecycle = db.prepare(
+  `UPDATE reviewed_prs SET pr_state = 'merged', merged_at = ?, terminal_sync_pending = 0
+   WHERE repo = ? AND pr_number = ?`
+);
+export const stmtFinalizeClosedLifecycle = db.prepare(
+  `UPDATE reviewed_prs SET pr_state = 'closed', closed_at = ?, terminal_sync_pending = 0
+   WHERE repo = ? AND pr_number = ? AND pr_state <> 'merged'`
 );
 
 // ── Review-freshness liveness (watcher self-pages when reviews stall) ─────────

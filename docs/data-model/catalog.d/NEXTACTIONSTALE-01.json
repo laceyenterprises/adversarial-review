@@ -9,7 +9,7 @@
       "schemaSurface": "src/review-state.mjs",
       "relatedSchemaSurfaces": ["src/hamclose-review-admission.mjs", "src/pollonce-phases.mjs"],
       "owner": "watcher review admission",
-      "compatibility": "No schema change. A request-scoped CAS restores the last completed delivered review to posted with system-budget-exhausted-closure. This routing marker grants no current-head verdict or merge authority and changes no budget."
+      "compatibility": "The additive reviewed_prs.terminal_sync_pending flag defaults to zero and retains early terminal observations for lifecycle closeout. A request-scoped CAS restores the last completed delivered review to posted with system-budget-exhausted-closure. This routing marker grants no current-head verdict or merge authority and changes no budget."
     }
   ]
 }

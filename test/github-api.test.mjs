@@ -1912,7 +1912,13 @@ export async function load(url, context, nextLoad) {
                 labels_json: row.labels_json || '[]',
                 merged_at: row.merged_at || null,
                 closed_at: row.closed_at || null,
+                terminal_sync_pending: row.terminal_sync_pending || 0,
               });
+            },
+            recordEarlyTerminal(repo, prNumber, state) {
+              const row = findRow(repo, prNumber);
+              row.pr_state = state;
+              row.terminal_sync_pending = 1;
             },
             prepare(sql) {
               const normalized = String(sql || '').replace(/\\s+/g, ' ').trim();
@@ -1925,7 +1931,8 @@ export async function load(url, context, nextLoad) {
                 return { get: () => ({ n: 0 }) };
               }
               if (normalized.includes("FROM reviewed_prs") && normalized.includes("pr_state = 'open'")) {
-                return { all: () => rows.filter((row) => row.pr_state === 'open').map((row) => ({ ...row })) };
+                return { all: () => rows.filter(row => row.pr_state === 'open'
+                  || (normalized.includes('terminal_sync_pending = 1') && row.terminal_sync_pending)).map(row => ({ ...row })) };
               }
               if (normalized === 'SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?') {
                 return {
@@ -1965,6 +1972,7 @@ export async function load(url, context, nextLoad) {
                     if (!row) return { changes: 0 };
                     row.pr_state = 'merged';
                     row.merged_at = mergedAt;
+                    if (normalized.includes('terminal_sync_pending = 0')) row.terminal_sync_pending = 0;
                     return { changes: 1 };
                   },
                 };
@@ -1974,11 +1982,20 @@ export async function load(url, context, nextLoad) {
                   run: (closedAt, repo, prNumber) => {
                     const row = findRow(repo, prNumber);
                     if (!row) return { changes: 0 };
+                    if (row.pr_state === 'merged' && normalized.includes("pr_state <> 'merged'")) return { changes: 0 };
                     row.pr_state = 'closed';
                     row.closed_at = closedAt;
+                    if (normalized.includes('terminal_sync_pending = 0')) row.terminal_sync_pending = 0;
                     return { changes: 1 };
                   },
                 };
+              }
+              if (normalized.startsWith("UPDATE reviewed_prs SET pr_state = 'open', terminal_sync_pending = 0")) {
+                return { run: (_, repo, prNumber) => {
+                  Object.assign(findRow(repo, prNumber), {
+                    pr_state: 'open', terminal_sync_pending: 0, merged_at: null, closed_at: null,
+                  });
+                } };
               }
               if (normalized.startsWith('SELECT repo, pr_number, pr_state, merged_at, closed_at FROM reviewed_prs')) {
                 return {
@@ -2022,6 +2039,11 @@ export async function load(url, context, nextLoad) {
         export function recordMergeCloseoutScrapeFailure() { return { changes: 0 }; }
         export function recordReviewLatencyEvent() { return { event_id: 0 }; }
         export function requestReviewRereview() { return { changes: 0 }; }
+        export function persistPRStateToMirror(_, { repo, prNumber, prState, db }) {
+          if (prState !== 'open') throw new Error('Expected verified reopen');
+          db.prepare("UPDATE reviewed_prs SET pr_state = 'open', terminal_sync_pending = 0 WHERE repo = ? AND pr_number = ?")
+            .run(null, repo, prNumber);
+        }
         export function conflictingRereviewOwner() { return null; }
         export function queuePrimaryReversalReview() {
           throw new Error('Lifecycle sync must not queue a primary reversal review');
@@ -2157,13 +2179,18 @@ const octokit = {
       list: async () => ({ data: [] }),
       get: async (params) => {
         globalThis.__githubApiWatcherHeadStateCalls = (globalThis.__githubApiWatcherHeadStateCalls || 0) + 1;
-        const { rollup: pr, conditionalReplay } = globalThis.__githubApiWatcherScenario;
+        const { rollup: pr, conditionalReplay, earlyTerminal } = globalThis.__githubApiWatcherScenario;
         const call = globalThis.__githubApiWatcherHeadStateCalls;
+        if (earlyTerminal && call === 1) {
+          db.recordEarlyTerminal(${JSON.stringify(row.repo)}, ${JSON.stringify(row.pr_number)}, earlyTerminal);
+        }
         if (conditionalReplay && call === 2) {
           if (params.headers?.['if-none-match'] !== '"lifecycle-1"') throw new Error('missing matching lifecycle ETag');
           return { status: 304, headers: {} };
         }
         return { status: 200, headers: { etag: '"lifecycle-' + call + '"' }, data: {
+          number: params.pull_number,
+          base: { repo: { full_name: params.owner + '/' + params.repo } },
           state: conditionalReplay && call === 1 ? 'open' : pr.mergedAt ? 'closed' : pr.state.toLowerCase(),
           merged_at: conditionalReplay && call === 1 ? null : pr.mergedAt, closed_at: pr.closedAt,
           head: { sha: pr.headRefOid }, user: pr.author, labels: pr.labels,
@@ -2189,8 +2216,15 @@ await pollOnce(octokit, {
   },
 });
 const rows = db.prepare('SELECT repo, pr_number, pr_state, merged_at, closed_at FROM reviewed_prs ORDER BY pr_number').all();
+const { earlyTerminal, rollup } = globalThis.__githubApiWatcherScenario;
+if (earlyTerminal && (earlyTerminal === 'closed' || rollup.mergedAt)) {
+  const { syncPRLifecycle } = await import(${JSON.stringify(fileUrl('src', 'pr-lifecycle-sync.mjs'))});
+  await syncPRLifecycle(octokit, { syncTriageStatus: async () => { throw new Error('Unexpected second closeout'); } }, 'code-pr');
+}
 console.log(${JSON.stringify(WATCHER_SUMMARY_MARKER)} + JSON.stringify({
   rows,
+  terminalSyncPending: db.prepare('SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
+    .get(${JSON.stringify(row.repo)}, ${JSON.stringify(row.pr_number)}).terminal_sync_pending,
   triage: globalThis.__githubApiWatcherTriage || [],
   headStateCalls: globalThis.__githubApiWatcherHeadStateCalls || 0,
   rollupCalls: globalThis.__githubApiWatcherRollupCalls || 0,
@@ -2198,7 +2232,7 @@ console.log(${JSON.stringify(WATCHER_SUMMARY_MARKER)} + JSON.stringify({
 `;
 }
 
-function runWatcherScenario(rollup, { seedRow = {}, conditionalReplay = false } = {}) {
+function runWatcherScenario(rollup, { seedRow = {}, conditionalReplay = false, earlyTerminal = null } = {}) {
   const tmp = mkdtempSync(path.join(tmpdir(), 'github-api-watcher-'));
   try {
     const loaderPath = path.join(tmp, 'loader.mjs');
@@ -2213,7 +2247,7 @@ function runWatcherScenario(rollup, { seedRow = {}, conditionalReplay = false } 
       maxBuffer: 20 * 1024 * 1024,
       env: {
         ...process.env,
-        GITHUB_API_WATCHER_SCENARIO: JSON.stringify({ rollup, conditionalReplay }),
+        GITHUB_API_WATCHER_SCENARIO: JSON.stringify({ rollup, conditionalReplay, earlyTerminal }),
       },
     });
     assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -3201,15 +3235,16 @@ test('head/state helper paginates labels beyond the first page', async () => {
   );
 });
 
-test('watcher lifecycle REST fetch preserves downstream merged-state output', () => {
+test('watcher lifecycle still finalizes a merge recorded before its poll', () => {
   const rollup = {
     ...makeExpectedRollup(),
     state: 'open',
     mergedAt: '2026-06-06T08:45:00.000Z',
     labels: [{ name: 'automerge' }],
   };
-  const summary = runWatcherScenario(rollup);
+  const summary = runWatcherScenario(rollup, { seedRow: { pr_state: 'merged', terminal_sync_pending: 1 } });
 
+  assert.equal(summary.terminalSyncPending, 0);
   assert.deepEqual(summary.rows, [{
     repo: FIXTURE_REPO,
     pr_number: FIXTURE_PR,
@@ -3229,6 +3264,40 @@ test('watcher lifecycle REST fetch preserves downstream merged-state output', ()
   }]);
   assert.equal(summary.headStateCalls, 1);
   assert.equal(summary.rollupCalls, 0);
+});
+
+for (const state of ['merged', 'closed']) {
+  test(`watcher lifecycle clears a concurrent early ${state} write in the terminal mark`, () => {
+    const summary = runWatcherScenario({
+      ...makeExpectedRollup(),
+      state: 'closed',
+      mergedAt: state === 'merged' ? '2026-06-06T08:45:00.000Z' : null,
+      closedAt: '2026-06-06T08:45:00.000Z',
+    }, { earlyTerminal: state });
+    assert.equal(summary.rows[0].pr_state, state);
+    assert.equal(summary.terminalSyncPending, 0);
+    assert.equal(summary.headStateCalls, 1);
+    assert.deepEqual(summary.triage.map(entry => entry.state), [state === 'merged' ? 'finalized' : 'halted']);
+  });
+}
+
+test('watcher close finalization preserves a concurrent merge and its pending closeout', () => {
+  const summary = runWatcherScenario({
+    ...makeExpectedRollup(), state: 'closed', mergedAt: null, closedAt: '2026-06-06T08:45:00.000Z',
+  }, { earlyTerminal: 'merged' });
+  assert.equal(summary.rows[0].pr_state, 'merged');
+  assert.equal(summary.rows[0].closed_at, null);
+  assert.equal(summary.terminalSyncPending, 1);
+});
+
+test('watcher lifecycle clears an early close on verified reopen', () => {
+  const summary = runWatcherScenario({
+    ...makeExpectedRollup(), state: 'open', mergedAt: null, closedAt: null,
+  }, { seedRow: { pr_state: 'closed', terminal_sync_pending: 1, closed_at: '2026-06-06T08:45:00.000Z' } });
+  assert.equal(summary.rows[0].pr_state, 'open');
+  assert.equal(summary.rows[0].closed_at, null);
+  assert.equal(summary.terminalSyncPending, 0);
+  assert.deepEqual(summary.triage, []);
 });
 
 test('watcher lifecycle sync uses the owning domain when PRs close unmerged', () => {

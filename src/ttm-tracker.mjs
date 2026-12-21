@@ -32,6 +32,8 @@ import {
   readMergedTtmSamples,
 } from './ttm-budget-model.mjs';
 import { classifyFollowUpCriticality } from './follow-up-jobs.mjs';
+import { readAmaAuditEntry } from './ama/audit.mjs';
+import { isHamTerminalRemediationValidatedAttempt } from './daemon-clean-merge.mjs';
 import {
   isDaemonMergeReviewAllowed,
   resolveDaemonMergeUncleanReason,
@@ -247,6 +249,7 @@ function normalizeReviewPass(row) {
   return {
     startedAt: row.started_at || null,
     endedAt: row.ended_at || null,
+    headSha: row.head_sha || null,
     status: String(row.status || '').trim().toLowerCase(),
     verdict: row.verdict ? String(row.verdict).trim().toLowerCase() : null,
     bodyMd: typeof row.body_md === 'string' ? row.body_md : null,
@@ -257,15 +260,20 @@ function normalizeReviewPass(row) {
   };
 }
 
-function latestCompletedPassKey(pass) {
-  if (!pass) return null;
-  return [
-    pass.repo,
-    pass.pr_number,
-    pass.attempt_number,
-    pass.pass_kind,
-    pass.ended_at,
-  ].map((part) => String(part ?? '')).join('\u0000');
+function readCertifiedHeadTime(hqRoot, row, headSha, nowMs) {
+  if (!hqRoot || !headSha) return null;
+  try {
+    const entry = readAmaAuditEntry(hqRoot, row.repo, row.pr_number, headSha);
+    let certifiedMs = null;
+    for (const attempt of entry?.attempts ?? []) {
+      if (!isHamTerminalRemediationValidatedAttempt(attempt, headSha)) continue;
+      const ms = toMs(attempt.startedAt);
+      if (ms !== null && ms <= nowMs && (certifiedMs === null || ms < certifiedMs)) certifiedMs = ms;
+    }
+    return certifiedMs;
+  } catch {
+    return null;
+  }
 }
 
 function classifyLatestReviewForMergeEligibility(latestCompleted, { strictNonBlockingRemediation }) {
@@ -311,13 +319,16 @@ function classifyLatestReviewForMergeEligibility(latestCompleted, { strictNonBlo
   };
 }
 
-function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = false }) {
+function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = false, readBody, hqRoot }) {
   const openedAt = row.reviewed_at || null;
   const mergedAt = row.merged_at || null;
   const closedAt = row.closed_at || null;
-  const completedPasses = passes
-    .map(normalizeReviewPass)
-    .filter((pass) => pass && pass.status === 'completed');
+  const headSha = row.revision_ref || null;
+  const prState = String(row.pr_state || 'open').trim().toLowerCase();
+  const reviewStatus = String(row.review_status || '').trim().toLowerCase();
+  const nowMs = toMs(nowIso);
+  const reviewPasses = passes.map(normalizeReviewPass).filter(Boolean);
+  const completedPasses = reviewPasses.filter((pass) => pass.status === 'completed');
   const reviewRoundStarts = completedPasses
     .map((pass) => pass.startedAt)
     .filter(Boolean)
@@ -326,12 +337,15 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     .map((pass) => pass.endedAt)
     .filter(Boolean)
     .sort();
-  const latestCompleted = completedPasses
-    .filter((pass) => pass.endedAt)
-    .sort((a, b) => toMs(b.endedAt) - toMs(a.endedAt))[0] || null;
+  const completedWithEnd = completedPasses
+    .filter((pass) => toMs(pass.endedAt) !== null && toMs(pass.endedAt) <= nowMs)
+    .sort((a, b) => toMs(b.endedAt) - toMs(a.endedAt));
+  const currentReview = headSha ? completedWithEnd.find((pass) => pass.headSha === headSha) : null;
+  const openUnmerged = prState === 'open' && !mergedAt;
+  if (currentReview && openUnmerged && readBody) currentReview.bodyMd = readBody(currentReview);
   const strictMode = parseBooleanValue(mergeAuthorityStrictMode, false);
   const mergeEligibility = classifyLatestReviewForMergeEligibility(
-    latestCompleted,
+    currentReview,
     { strictNonBlockingRemediation: strictMode },
   );
   const maxAttempt = completedPasses.reduce((max, pass) => {
@@ -339,23 +353,24 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     return Math.max(max, pass.attemptNumber);
   }, 0);
   const reviewRounds = Math.max(0, maxAttempt - 1);
-  const settledAt = row.posted_at || latestCompleted?.endedAt || null;
-  const latestVerdict = latestCompleted?.verdict || null;
-  const settledSuccessVerdict = CLEAN_VERDICTS.has(latestVerdict)
-    || (
-      String(row.review_status || '').trim().toLowerCase() === 'posted'
-      && !latestVerdict
-      && Boolean(row.posted_at)
-    );
-  const terminalClean = settledSuccessVerdict && mergeEligibility.mergeEligible;
+  const settledAt = row.posted_at || completedWithEnd[0]?.endedAt || null;
+  const postedMs = reviewStatus === 'posted' && row.reviewer_head_sha === headSha ? toMs(row.posted_at) : null;
+  const reviewedClean = CLEAN_VERDICTS.has(currentReview?.verdict)
+    || (Boolean(currentReview) && !currentReview.verdict && postedMs !== null);
+  const reviewedEligible = reviewedClean && mergeEligibility.mergeEligible;
+  const certifiedMs = openUnmerged && !reviewedEligible ? readCertifiedHeadTime(hqRoot, row, headSha, nowMs) : null;
+  const terminalClean = reviewedEligible || certifiedMs !== null;
+  const terminalSince = terminalClean ? isoFromMs(Math.max(
+    toMs(row.head_wait_started_at) ?? -Infinity,
+    toMs(currentReview?.endedAt) ?? -Infinity,
+    reviewedEligible ? postedMs ?? -Infinity : certifiedMs,
+  )) : null;
 
   // Progress evidence, independent of the TTM budget. ANY pass counts here,
   // including a running one: a reviewer that is mid-pass is progress, and a
   // reviewer that never started is not, regardless of how long the PR has been
   // open or how loaded the host is.
-  const allPassStartMs = passes
-    .map(normalizeReviewPass)
-    .filter(Boolean)
+  const allPassStartMs = reviewPasses
     .map((pass) => toMs(pass.startedAt))
     .filter((ms) => ms !== null);
   const latestPassStartedAtMs = allPassStartMs.length ? Math.max(...allPassStartMs) : null;
@@ -366,12 +381,11 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     && latestPassStartedAtMs >= rereviewRequestedMs;
   const reviewerLeaseExpiresAt = row.reviewer_lease_expires_at || null;
   const reviewerLeaseExpiresMs = toMs(reviewerLeaseExpiresAt);
-  const nowMs = toMs(nowIso);
 
   return {
     repo: row.repo,
     prNumber: Number(row.pr_number),
-    headSha: row.revision_ref || row.reviewer_head_sha || null,
+    headSha: headSha || row.reviewer_head_sha || null,
     reviewedHeadSha: row.reviewer_head_sha || null,
     labels: row.labels_json,
     quotaResetAt: row.quota_reset_at_utc || null,
@@ -381,23 +395,22 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     settledAt,
     mergedAt,
     closedAt,
-    prState: String(row.pr_state || 'open').trim().toLowerCase(),
-    reviewStatus: String(row.review_status || '').trim().toLowerCase(),
+    prState,
+    reviewStatus,
     reviewRounds,
-    latestVerdict,
-    settledSuccessVerdict,
+    latestVerdict: certifiedMs !== null ? 'ham_terminal_remediation_validated' : currentReview?.verdict || null,
+    settledSuccessVerdict: reviewedClean || certifiedMs !== null,
     terminalClean,
-    mergeEligibleForTerminalUnmerged: mergeEligibility.mergeEligible,
-    mergeEligibilityHoldReason: settledSuccessVerdict ? mergeEligibility.holdReason : null,
+    mergeEligibleForTerminalUnmerged: terminalClean,
+    mergeEligibilityHoldReason: reviewedClean && !terminalClean ? mergeEligibility.holdReason : null,
     mergeAuthorityStrictMode: strictMode,
     blockingFindingCount: mergeEligibility.reviewState.blockingFindingCount,
     blockingFindingState: mergeEligibility.reviewState.blockingFindingState,
     nonBlockingFindingCount: mergeEligibility.reviewState.nonBlockingFindingCount,
     nonBlockingFindingState: mergeEligibility.reviewState.nonBlockingFindingState,
     elapsedMinutes: minutesBetween(openedAt, mergedAt || closedAt || nowIso),
-    terminalUnmergedMinutes: terminalClean && !mergedAt && String(row.pr_state || 'open').toLowerCase() === 'open'
-      ? minutesBetween(settledAt || openedAt, nowIso)
-      : null,
+    terminalSince,
+    terminalUnmergedMinutes: openUnmerged ? minutesBetween(terminalSince, nowIso) : null,
     rereviewRequestedAt,
     latestPassStartedAt: latestPassStartedAtMs === null ? null : isoFromMs(latestPassStartedAtMs),
     rereviewAnswered,
@@ -448,7 +461,7 @@ function buildTtmFlag(row, flagKind, observedAt, config, extraDetails = {}) {
     state: 'active',
     observedAt,
     openedAt: row.openedAt,
-    settledAt: row.settledAt,
+    settledAt: flagKind === 'terminal_but_unmerged' ? row.terminalSince : row.settledAt,
     mergedAt: row.mergedAt,
     elapsedMinutes: row.elapsedMinutes,
     budgetMinutes,
@@ -541,20 +554,20 @@ function evaluateTtmTimelines(rows, { observedAt, config, budgetBlind = false })
   return flags;
 }
 
-function readTtmTimelines(db, { nowIso, mergeAuthorityStrictMode }) {
+function readTtmTimelines(db, { nowIso, mergeAuthorityStrictMode, hqRoot }) {
   let reviewRows;
   let passRows;
   let bodyStmt;
   try {
     reviewRows = db.prepare(
       `SELECT repo, pr_number, reviewed_at, pr_state, merged_at, closed_at,
-              review_status, posted_at, rereview_requested_at,
+              review_status, posted_at, rereview_requested_at, head_wait_started_at,
               reviewer_lease_expires_at, revision_ref, reviewer_head_sha, labels_json, quota_reset_at_utc
          FROM reviewed_prs`
     ).all();
     passRows = db.prepare(
       `SELECT repo, pr_number, attempt_number, pass_kind, started_at, ended_at,
-              status, verdict
+              status, verdict, head_sha
          FROM reviewer_passes
         WHERE pass_kind IN ('first-pass', 'rereview')`
     ).all();
@@ -565,7 +578,8 @@ function readTtmTimelines(db, { nowIso, mergeAuthorityStrictMode }) {
           AND pr_number = ?
           AND attempt_number = ?
           AND pass_kind = ?
-          AND ended_at = ?`
+          AND ended_at = ?
+          AND head_sha = ?`
     );
   } catch (error) {
     const message = String(error?.message || '');
@@ -584,42 +598,14 @@ function readTtmTimelines(db, { nowIso, mergeAuthorityStrictMode }) {
     list.push(pass);
     passesByPr.set(key, list);
   }
-  const openUnmergedPrKeys = new Set(reviewRows
-    .filter((row) => String(row.pr_state || 'open').trim().toLowerCase() === 'open' && !row.merged_at)
-    .map((row) => `${row.repo}#${row.pr_number}`));
-  const bodyByLatestPassKey = new Map();
-  for (const key of openUnmergedPrKeys) {
-    const latestCompleted = (passesByPr.get(key) || [])
-      .map(normalizeReviewPass)
-      .filter((pass) => pass && pass.status === 'completed' && pass.endedAt)
-      .sort((a, b) => toMs(b.endedAt) - toMs(a.endedAt))[0] || null;
-    const rawLatest = latestCompleted
-      ? (passesByPr.get(key) || []).find((pass) => (
-        String(pass.attempt_number ?? '') === String(latestCompleted.attemptNumber ?? '')
-        && String(pass.pass_kind || '') === latestCompleted.passKind
-        && String(pass.ended_at || '') === latestCompleted.endedAt
-      ))
-      : null;
-    const passKey = latestCompletedPassKey(rawLatest);
-    if (!passKey || bodyByLatestPassKey.has(passKey)) continue;
-    const row = bodyStmt.get(
-      rawLatest.repo,
-      rawLatest.pr_number,
-      rawLatest.attempt_number,
-      rawLatest.pass_kind,
-      rawLatest.ended_at,
-    );
-    bodyByLatestPassKey.set(passKey, typeof row?.body_md === 'string' ? row.body_md : null);
-  }
   return reviewRows.map((row) => derivePrTtmTimeline(
     row,
-    (passesByPr.get(`${row.repo}#${row.pr_number}`) || []).map((pass) => {
-      const passKey = latestCompletedPassKey(pass);
-      return passKey && bodyByLatestPassKey.has(passKey)
-        ? { ...pass, body_md: bodyByLatestPassKey.get(passKey) }
-        : pass;
-    }),
-    { nowIso, mergeAuthorityStrictMode }
+    passesByPr.get(`${row.repo}#${row.pr_number}`) || [],
+    {
+      nowIso, mergeAuthorityStrictMode, hqRoot,
+      readBody: (pass) => bodyStmt.get(row.repo, row.pr_number, pass.attemptNumber,
+        pass.passKind, pass.endedAt, pass.headSha)?.body_md ?? null,
+    },
   ));
 }
 
@@ -1028,6 +1014,7 @@ function evaluateTtmFromDb(db, {
   const timelines = attachTtmOwnership(db, readTtmTimelines(db, {
     nowIso: observedAt,
     mergeAuthorityStrictMode: seededConfig.mergeAuthorityStrictMode,
+    hqRoot,
   }), { observedAt, rootDir, hqRoot, readEvidence: readOwnerEvidence });
   const { config, budget } = applyMeasuredTtmBudget(db, seededConfig, timelines);
   const flags = evaluateTtmTimelines(timelines, {

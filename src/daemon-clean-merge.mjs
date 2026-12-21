@@ -290,7 +290,7 @@ export async function fetchLatestHeadReviewBodiesWithRetry({
  * still recognizes the attempt the hammer recorded when it gave up waiting for
  * pending required CI.
  */
-function isHamTerminalRemediationValidatedAttempt(attempt, headSha) {
+export function isHamTerminalRemediationValidatedAttempt(attempt, headSha) {
   if (!attempt || typeof attempt !== 'object') return false;
   if (attempt.headMatchEvidence !== 'ham_terminal_remediation_validated') return false;
   if (String(attempt.validatedHead || '') !== String(headSha || '')) return false;

@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lutimesSync, mkdirSync, statSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { amaCloserDispatchFilePath, createHammerScratchDir, hammerScratchEnvironment } from '../src/ama/dispatch-closer.mjs';
+import { amaCloserDispatchFilePath, createHammerScratchDir } from '../src/ama/dispatch-closer.mjs';
+import { hammerScratchEnvironment } from './helpers/closer-dispatch-fixture.mjs';
 import { HAMMER_SCRATCH_LINK, HAMMER_TEMPDIR_LINK, reapValidationScratch } from '../src/ama/hammer-validation-scratch.mjs';
 import { createHammerScratchSweepTicker, HAMMER_SCRATCH_MAX_AGE_MS,
   HAMMER_SCRATCH_SWEEP_INTERVAL_MS, HAMMER_SCRATCH_PROBE_GRACE_MS, readHammerScratchProcessSnapshot, sweepHammerScratchDirs } from '../src/ama/hammer-scratch-sweep.mjs';

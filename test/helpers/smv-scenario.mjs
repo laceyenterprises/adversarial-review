@@ -22,7 +22,7 @@ const { watcherTick, cleanBody } = await import('./smv-watcher.mjs');
 const { buildFollowUpJob, createFollowUpJob, claimNextFollowUpJob, readFollowUpJob, requeueFollowUpJobForNextRound, writeFollowUpJob } = await import('../../src/follow-up-jobs.mjs');
 const { consumeFollowUpJobsUntilCapacity, consumeNextFollowUpJob } = await import('../../src/follow-up-remediation.mjs');
 const { AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS, acquireAmaCloserLease, updateAmaCloserLease, readAmaCloserLease, isHeldAmaCloserLease, isReclaimablePendingAmaCloserLease } = await import('../../src/ama/closer-lease.mjs');
-const { maybeDispatchAmaCloser } = await import('./closer-dispatch-fixture.mjs');
+const { hammerScratchEnvironment, maybeDispatchAmaCloser } = await import('./closer-dispatch-fixture.mjs');
 const { readAmaCloserDispatchRecord, reconcileAmaCloserLeaseAsync, findActiveAmaCloserLaunches, settleRefusedHammerWake,
   updateAmaCloserDispatchRecord, __testables__ } = await import('../../src/ama/dispatch-closer.mjs');
 const { reconcilePreReceiptIntent } = await import('../../src/ama/pre-receipt-intent.mjs');
@@ -1091,7 +1091,7 @@ if (scenario === 'clean') {
     readLaunchRequestStatusImpl: () => ({ ok: false, reason: 'query-failed' }), log: quiet,
   });
   assert.equal(unreadableActive.find(row => row.launchRequestId === 'synthetic-unreadable').holdsCapacity, true);
-  const { createHammerScratchDir, cleanupHammerScratchDir, hammerScratchEnvironment,
+  const { createHammerScratchDir, cleanupHammerScratchDir,
     amaCloserDispatchFilePath } = await import('../../src/ama/dispatch-closer.mjs');
   const { sweepHammerScratchDirs, HAMMER_SCRATCH_MAX_AGE_MS,
     HAMMER_SCRATCH_PROBE_GRACE_MS } = await import('../../src/ama/hammer-scratch-sweep.mjs');

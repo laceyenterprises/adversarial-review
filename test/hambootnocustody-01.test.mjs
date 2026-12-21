@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { hammerScratchEnvironment } from '../src/ama/dispatch-closer.mjs';
+import { hammerScratchEnvironment } from './helpers/closer-dispatch-fixture.mjs';
 import { HAMMER_PHASES, renderHammerBootstrap } from '../src/hammer-procedure.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { classifyCloserOutcome } from '../src/ama/closer-inconclusive-retry.mjs';

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import http from 'node:http';
 import { withGitHubBudgetScope } from '../src/rate-limit-throttle.mjs';
 import {
   existsSync,
@@ -69,6 +71,52 @@ function makeEnv(overrides = {}) {
 function sinkPath(rootDir, ...parts) {
   return join(rootDir, 'data', 'alert-delivery', ...parts);
 }
+
+test('test runner refuses the inherited gateway before enqueue or drain', async t => {
+  const { env, rootDir } = makeEnv();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  let requests = 0;
+  const gateway = http.createServer((req, res) => {
+    requests++;
+    req.resume();
+    res.end('{}');
+  });
+  await new Promise((resolve, reject) => {
+    gateway.once('error', reject);
+    gateway.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => gateway.close(resolve)));
+  const tokenFile = join(rootDir, 'fixture.token');
+  writeFileSync(tokenFile, 'fixture-token');
+  const originalEnv = process.env;
+  process.env = { ...env, HOME: rootDir, OPENCLAW_HOOKS_TOKEN_FILE: tokenFile,
+    NODE_TEST_CONTEXT: originalEnv.NODE_TEST_CONTEXT,
+    AGENT_OS_GBI_ALERT_BUS_URL: `http://127.0.0.1:${gateway.address().port}/hooks/wake` };
+  try {
+    const enqueue = await Promise.allSettled([deliverAlert('synthetic alert')]);
+    const drain = await Promise.allSettled([drainPendingAlerts()]);
+    assert.equal(requests, 0);
+    for (const [{ status, reason }] of [enqueue, drain]) {
+      assert.equal(status, 'rejected');
+      assert.equal(reason.code, 'alert-test-transport-required');
+    }
+  } finally {
+    process.env = originalEnv;
+  }
+  assert.equal(existsSync(sinkPath(rootDir, 'pending')), false);
+});
+
+test('a standalone node process can enqueue with an inherited test runner marker', t => {
+  const { env, rootDir } = makeEnv({ ALERT_TO: '' });
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const moduleUrl = new URL('../src/alert-delivery.mjs', import.meta.url).href;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { deliverAlert } from ${JSON.stringify(moduleUrl)};
+    console.log((await deliverAlert('synthetic alert')).reason);
+  `], { env: { ...env, HOME: rootDir, NODE_TEST_CONTEXT: 'child-v8' }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'alert-routing-unconfigured');
+});
 
 test('only an actual stalled first-pass queue is an immediate page', () => {
   const page = alertPresentationForDoc({
@@ -1127,6 +1175,7 @@ test('archive retention removes old delivered documents and receipts only', (t) 
 test('queue drains throttle archive retention sweeps to an hourly cadence', async (t) => {
   const { env, rootDir } = makeEnv();
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const requestText = async () => assert.fail('an empty queue must not send an alert');
   const deliveredRoot = sinkPath(rootDir, 'delivered');
   mkdirSync(deliveredRoot, { recursive: true });
   const firstOld = join(deliveredRoot, 'first-old.json');
@@ -1136,6 +1185,7 @@ test('queue drains throttle archive retention sweeps to an hourly cadence', asyn
 
   const first = await drainPendingAlerts({
     env,
+    requestText,
     now: new Date('2026-08-02T00:00:00.000Z'),
   });
   assert.equal(first.archiveRetentionSwept, true);
@@ -1146,6 +1196,7 @@ test('queue drains throttle archive retention sweeps to an hourly cadence', asyn
   utimesSync(secondOld, oldAt, oldAt);
   const second = await drainPendingAlerts({
     env,
+    requestText,
     now: new Date('2026-08-02T00:00:05.000Z'),
   });
   assert.equal(second.archiveRetentionSwept, false);
@@ -1154,6 +1205,7 @@ test('queue drains throttle archive retention sweeps to an hourly cadence', asyn
 
   const third = await drainPendingAlerts({
     env,
+    requestText,
     now: new Date('2026-08-02T01:00:00.000Z'),
   });
   assert.equal(third.archiveRetentionSwept, true);
@@ -1345,6 +1397,7 @@ test('REVIEWMODEL-02: refusal receipt checks use their injected filesystem', asy
   const inspected = [];
   const result = await deliverAlert('synthetic refusal', {
     event: 'reviewer.model_unavailable', env,
+    requestText: async () => assert.fail('the existing receipt must suppress delivery'),
     payload: { refusedModel: 'Synthetic model', availableModels: [] },
     now: new Date('2026-10-12T01:00:00Z'),
     receiptFsImpl: { existsSync: path => { inspected.push(path); return path.includes('/delivered/'); } },
@@ -1456,7 +1509,8 @@ for (const event of ['ama_finding_dispute_exhausted', 'ama_primary_change_refusa
       const payload = { repo: 'fixture/repo', prNumber: 1, headSha: 'synthetic',
         refusedModel: 'synthetic', decisionId: 'synthetic', decisionSeriesId: 'synthetic' };
       const now = new Date('2026-10-13T12:00:00Z');
-      const options = { env, event, payload, now };
+      const options = { env, event, payload, now,
+        requestText: async () => assert.fail('deduplication fixture must not send alerts') };
       const queued = await deliverAlert('synthetic page', options);
       const hashInput = event === 'ama_finding_dispute_exhausted' ? 'fixture/repo#1'
         : event === 'ama_primary_change_refusal_exhausted' ? 'fixture/repo#1@synthetic'
@@ -1713,6 +1767,7 @@ test('boot identity pages reuse durable receipts across restarts within a 30 min
   const observed = [];
   const options = {
     event: 'adversarial_review.github_identity_boot_failed', env,
+    requestText: async () => assert.fail('the existing receipt must suppress delivery'),
     payload: { service: 'watcher', role: 'merge-agent', owner: 'rundix', code: 'identity-check-unavailable' },
     receiptFsImpl: { existsSync: path => { observed.push(path); return path.includes('/delivered/'); } },
   };

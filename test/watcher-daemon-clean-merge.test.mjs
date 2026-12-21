@@ -288,6 +288,7 @@ test(`CIUNKNOWN-01 bootstrap proof ${proofCase} retains exact merge authority`, 
     }));
     t.mock.method(dispatchReadTransport, 'observationSync', () => ({schema_version: 1, status: 'found', ownerUser: userInfo().username}));
     let proofReads = 0;
+    const notices = [];
     let merged = false;
     let attempted;
     const result = await runDaemonCleanMergeAttempt({ rootDir,
@@ -302,7 +303,11 @@ test(`CIUNKNOWN-01 bootstrap proof ${proofCase} retains exact merge authority`, 
       fetchRollupImpl: async () => ({ headSha: head, state: merged ? 'MERGED' : 'OPEN',
         checks: [], mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: [] }),
       inspectCiBootstrapImpl: async args => {
-        proofReads++; return inspectCiBootstrap(args);
+        proofReads++;
+        return inspectCiBootstrap({ ...args, deliverAlertImpl: async (text, { payload }) => {
+          notices.push([text, payload.reason]);
+          return { queued: true };
+        } });
       },
       readBuildCompletionSignalForPrImpl: () => ({ ok: true, row: {
         launch_request_id: 'lrq_bootstrap', worker_class: 'codex', head_sha: head } }),
@@ -329,6 +334,9 @@ test(`CIUNKNOWN-01 bootstrap proof ${proofCase} retains exact merge authority`, 
       },
       env: { HQ_ROOT: rootDir }, logger: { log() {}, warn() {} },
     });
+    assert.deepEqual(notices, proofCase === 'verified' ? [] : [
+      [`acme/searchlight#2@${head}: repo has no CI`, 'repo has no CI'],
+    ]);
     if (proofCase === 'verified') {
       assert.equal(result.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
       assert.ok(proofReads >= 2);

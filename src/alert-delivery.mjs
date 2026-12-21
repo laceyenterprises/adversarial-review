@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFile, spawn as spawnChild } from 'node:child_process';
 import { promisify } from 'node:util';
+import * as nodeTest from 'node:test';
 
 import { writeFileAtomic } from './atomic-write.mjs';
 import { resolveNodeBin } from './node-interpreter.mjs';
@@ -1204,6 +1205,21 @@ function appendBoundedOutput(current, chunk, limit = CANONICAL_ALERT_SCRIPT_OUTP
   return current + String(chunk).slice(0, available);
 }
 
+function underNodeTest() {
+  // Node 22 test workers lack getTestContext and strip --test from execArgv.
+  // The repository runner always starts those workers from a .test.mjs file.
+  return Boolean(nodeTest.getTestContext?.() || process.execArgv.includes('--test')
+    || process.argv[1]?.endsWith('.test.mjs'));
+}
+
+function requireTestAlertTransport(env, requestText, allowScript = true) {
+  if (underNodeTest() && requestText === httpRequestText && !(allowScript && resolveCanonicalAlertScript(env))) {
+    throw Object.assign(new Error('Offline tests must inject an alert transport'), {
+      code: 'alert-test-transport-required',
+    });
+  }
+}
+
 // Resolve the canonical superproject script, or null when absent. Uses the REAL
 // filesystem (not the injectable fsImpl, which controls token/config reads) because
 // availability is a deployment-layout fact: present when the submodule is checked
@@ -1212,6 +1228,7 @@ function appendBoundedOutput(current, chunk, limit = CANONICAL_ALERT_SCRIPT_OUTP
 // overrides the path; an empty override disables discovery for isolated tests.
 function resolveCanonicalAlertScript(env = process.env) {
   const override = env.AGENT_OS_ALERT_DELIVERY_SCRIPT;
+  if (underNodeTest() && (!override || override === process.env.AGENT_OS_ALERT_DELIVERY_SCRIPT)) return null;
   if (override !== undefined) {
     return override && existsSync(override) ? override : null;
   }
@@ -1338,6 +1355,7 @@ async function postAlertDoc(doc, {
     const deliveryEnv = firstNonEmpty(env.ALERT_TO) ? env : { ...env, ALERT_TO: doc.delivery.alertTo };
     return deliverViaCanonicalAlertScript(canonicalScript, doc, { env: deliveryEnv, runAlertScript });
   }
+  requireTestAlertTransport(env, requestText, false);
   const config = resolveAlertTransportDefaults(env, {
     fsImpl: { existsSync: fsImpl.existsSync || existsSync },
     loadConfigRuntimeImpl,
@@ -1508,6 +1526,7 @@ async function drainPendingAlerts({
   maxItems = Infinity,
   archiveSweepIntervalMs = DEFAULT_ARCHIVE_SWEEP_INTERVAL_MS,
 } = {}) {
+  requireTestAlertTransport(env, requestText);
   const config = resolveAlertTransportDefaults(env, {
     fsImpl: { existsSync: fsImpl.existsSync || existsSync },
     loadConfigRuntimeImpl,
@@ -1743,6 +1762,7 @@ async function deliverAlert(text, {
       code: 'alert-dedup-key-required',
     });
   }
+  requireTestAlertTransport(env, requestText);
   const recipient = firstNonEmpty(env.ALERT_TO) || await resolveAlertRecipient(env);
   const rootDir = resolveAlertSinkStateRoot(env);
   const delivery = recipient ? alertRouting(env, recipient) : { state: 'pending-routing' };

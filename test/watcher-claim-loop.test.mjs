@@ -6886,26 +6886,32 @@ test('REVIEWSETTLETOKENWAIT-01: a slow ledger miss costs one read per settle ins
   const loaderPath = path.join(tmp, 'fixture-loader.mjs');
   const registerPath = path.join(tmp, 'fixture-register.mjs');
   const runnerPath = path.join(tmp, 'fixture-runner.mjs');
-  const readMs = 1500;
   try {
     writeFileSync(loaderPath, buildLoaderSource({
-      tokenLedgerLookupSource: `export async function readReviewerEvidenceInWorker() {
-        globalThis.__ledgerReads = (globalThis.__ledgerReads || 0) + 1;
-        await new Promise(resolve => setTimeout(resolve, ${readMs}));
+      tokenLedgerLookupSource: `const overlappingReads = Promise.withResolvers();
+      const setRealTimeout = globalThis.setTimeout;
+      // Require the readers to overlap without racing the real ledger deadline.
+      globalThis.setTimeout = (callback, delay, ...args) =>
+        args[0]?.description === 'ledger-read-deferred' ? undefined : setRealTimeout(callback, delay, ...args);
+      export async function readReviewerEvidenceInWorker({ launchRequestId }) {
+        const reads = globalThis.__ledgerReads ??= [];
+        reads.push(launchRequestId);
+        if (new Set(reads).size === 2) overlappingReads.resolve();
+        await overlappingReads.promise;
+        globalThis.__ledgerReadsCompleted = (globalThis.__ledgerReadsCompleted || 0) + 1;
         return null;
       }`,
       reviewerRuntimeSource: "globalThis.__watcherClaimLoopReviewerSpawns = []; export function createReviewerRuntimeAdapterForDomain() { return { spawnReviewer: async (payload) => { globalThis.__watcherClaimLoopReviewerSpawns.push(payload); return { ok: true, stdout: '', stderr: '', launchRequestId: 'lrq-fixture-' + payload.subjectContext.prNumber }; }, cancel: async () => {}, reattach: async () => ({}) }; } export function createReviewerRuntimeAdapterByName() { return createReviewerRuntimeAdapterForDomain(); } export function loadDomainConfig() { return {}; } export async function recoverReviewerRunRecords() { return { recovered: 0, failed: 0 }; }",
     }));
     writeFileSync(registerPath, buildRegisterSource(loaderPath));
     writeFileSync(runnerPath, buildRunnerSource({
-      prePollSetup: 'globalThis.__pollStartedAt = Date.now();',
       afterFirstPoll: `
-        const pollMs = Date.now() - globalThis.__pollStartedAt;
-        const spawns = globalThis.__watcherClaimLoopReviewerSpawns.length;
-        assert.ok(spawns > 0, 'fixture must settle at least one review');
-        assert.equal(globalThis.__ledgerReads, spawns, 'a ledger miss must not be re-read on the settle path');
-        // Base behaviour: three sequential reads per settle (>= ${3 * readMs} ms).
-        assert.ok(pollMs < ${3 * readMs}, 'poll cycle held for ' + pollMs + ' ms');
+        const spawns = globalThis.__watcherClaimLoopReviewerSpawns;
+        assert.ok(spawns.length >= 2, 'fixture must settle overlapping reviews');
+        assert.deepEqual(globalThis.__ledgerReads.toSorted(),
+          spawns.map(({ subjectContext }) => 'lrq-fixture-' + subjectContext.prNumber).sort(),
+          'each settle reads its own ledger record once');
+        assert.equal(globalThis.__ledgerReadsCompleted, spawns.length, 'the poll must await each lookup');
       `,
     }));
     const result = spawnSync(process.execPath,
@@ -6914,6 +6920,7 @@ test('REVIEWSETTLETOKENWAIT-01: a slow ledger miss costs one read per settle ins
         env: fixtureEnv({ ...installGhFixture(tmp), ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: 'false' }) });
     const output = `${result.stdout || ''}${result.stderr || ''}`;
     assert.equal(result.status, 0, output);
+    assert.doesNotMatch(output, /step=token-ledger-lookup .*deferred=true/);
     assert.match(output, /step=token-ledger-lookup elapsed_ms=\d+ attempts=1 reason=worker-run-not-yet-visible deferred=false/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });

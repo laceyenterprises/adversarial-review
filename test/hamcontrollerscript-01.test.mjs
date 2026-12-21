@@ -8,7 +8,7 @@ import { hammerBootstrapInputs } from './helpers/hammer-bootstrap-inputs.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -2014,7 +2014,8 @@ test('ham_gh, ham_git and ham_pr resolve to deployed executables with a minimal 
 
 function mergeFixture(t, { commands, predecessors = '', ciCostExit = 0, leaseExit = 0, validateExit = 0,
   afterController = false, movedSource = false, prTitle = 'Synthetic change', prBody = 'Synthetic body',
-  messageReadExit = 0, messageJson, sanitizerExit = 0, sanitizerOutput } = {}) {
+  messageReadExit = 0, messageJson, sanitizerExit = 0, sanitizerOutput, flipCustodyAfter = '',
+  custodyRepository = 'fixture/repo', custodyHangs = false, custodyConfigured = Boolean(flipCustodyAfter) || custodyRepository !== 'fixture/repo' || custodyHangs } = {}) {
   const dir = scratch(t, 'hamcontrollerscript-merge-');
   const checkout = join(dir, 'checkout');
   const bin = join(dir, 'fake-bin');
@@ -2073,19 +2074,35 @@ esac
 case "$1" in
   fetch) printf 'git %s\\n' "$*" >> "$FIXTURE_LOG"; exit 0 ;;
   push) printf 'git %s\\n' "$*" >> "$FIXTURE_LOG"; exit 0 ;;
+  remote) log="git $*"; printf '%s\\n' "$log" >> "$FIXTURE_LOG"; printf 'git@github.com:fixture/repo.git\\n'; exit 0 ;;
   rev-parse) if [ "$2" = --verify ]; then echo "$FIXTURE_BASE"; exit 0; fi ;;
 esac
 exec ${shellQuote(realGit)} "$@"
 `, { mode: 0o755 });
-  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nprintf \'hq %s\\n\' "$*" >> "$FIXTURE_LOG"\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'hq'), `#!/bin/sh
+printf 'hq %s\\n' "$*" >> "$FIXTURE_LOG"
+if [ "$1 $2 $3" = 'factory custody check' ]; then
+  if [ "$FIXTURE_CUSTODY_HANGS" = 1 ]; then exec sleep 30; fi
+  if [ -n "$FIXTURE_CUSTODY_FLIP_AFTER" ] && grep -q "^$FIXTURE_CUSTODY_FLIP_AFTER" "$FIXTURE_LOG"; then
+    printf '%s\\n' '{"repository":"fixture/repo","allowed":false,"reason":"custody-excluded","generation":"${'b'.repeat(64)}"}'
+    exit 75
+  fi
+  printf '%s\\n' '{"repository":"${custodyRepository}","allowed":true,"reason":"agent-os-custody","generation":"${'a'.repeat(64)}"}'
+fi
+`, { mode: 0o755 });
   writeFileSync(join(run, 'close-commands.json'), JSON.stringify(commands
     ?? { validations: [{ pytest: true, args: ['tests/test_example.py'] }] }));
+  const custodyConfig = join(dir, 'config.yaml');
+  writeFileSync(custodyConfig, custodyConfigured
+    ? 'version: 1\nfactory_custody:\n  excluded_repositories: [fixture/repo]\n' : 'version: 1\n');
   const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, HAM_NODE_BIN: join(bin, 'node'), HAM_RUN_DIR: run,
     FIXTURE_LOG: log, FIXTURE_BASE: shas.reviewed, FIXTURE_PREDECESSORS: predecessors,
     FIXTURE_CI_COST_EXIT: String(ciCostExit), FIXTURE_LEASE_EXIT: String(leaseExit),
     FIXTURE_VALIDATE_EXIT: String(validateExit), GIT_CONFIG_GLOBAL: '/dev/null',
     FIXTURE_MESSAGE_JSON: messageJson ?? JSON.stringify({ title: prTitle, body: prBody }),
     FIXTURE_MESSAGE_READ_EXIT: String(messageReadExit), FIXTURE_SANITIZER_EXIT: String(sanitizerExit),
+    FIXTURE_CUSTODY_FLIP_AFTER: flipCustodyAfter, FIXTURE_CUSTODY_HANGS: custodyHangs ? '1' : '0',
+    AGENT_OS_CONFIG_PATH: custodyConfig,
     ...(sanitizerOutput === undefined ? {} : { FIXTURE_SANITIZER_OUTPUT: sanitizerOutput }) };
   let script = join(root, 'bin/merge-agent-close-controller.sh');
   if (afterController) {
@@ -2094,6 +2111,7 @@ exec ${shellQuote(realGit)} "$@"
     for (const helper of ['hammer-node-runtime.sh', 'close-commands.mjs']) {
       writeFileSync(join(deployedBin, helper), readFileSync(join(root, 'bin', helper)));
     }
+    symlinkSync(join(root, 'src'), join(dir, 'deployed', 'src'), 'dir');
     const extended = join(deployedBin, 'merge-agent-close-controller.sh');
     writeFileSync(extended, `${readFileSync(script, 'utf8')}\nprintf 'after-controller\\n' >> "$FIXTURE_LOG"\n`);
     script = extended;
@@ -2144,6 +2162,38 @@ exec "$@"
   assert.ok(at('gh pr merge') < at('lease-release'));
   assert.match(events.find(event => event.startsWith('lease-release')), /--lease-id ml_fixture/);
   assert.match(events.find(event => event.startsWith('lease-acquire')), new RegExp(`--head ${f.shas.head} .*--owner-pid [1-9]`));
+  assert.equal(at('hq factory custody check'), -1);
+  assert.equal(at('git remote get-url'), -1);
+});
+
+test('the controller rechecks custody before the re-head and remote auto-merge enrollment', async t => {
+  for (const [flipCustodyAfter, pushed] of [['validate', false], ['sanitizer', true]]) {
+    const f = mergeFixture(t, { flipCustodyAfter });
+    const result = await f.close();
+    assert.equal(result.status, 75, result.stderr);
+    assert.match(result.stderr, /custody-excluded/);
+    assert.equal(f.events().some(event => event.startsWith('git push')), pushed);
+    assert.equal(f.mergeArgv(), null);
+    assert.ok(f.events().some(event => event.startsWith('lease-release')));
+  }
+});
+
+test('the controller refuses a positive policy decision for a different repository', async t => {
+  const f = mergeFixture(t, { custodyRepository: 'fixture/other' });
+  const result = await f.close();
+  assert.equal(result.status, 75, result.stderr);
+  assert.match(result.stderr, /custody-target-ambiguous/);
+  assert.equal(f.events().some(event => event.startsWith('git push')), false);
+  assert.equal(f.mergeArgv(), null);
+});
+
+test('the controller bounds a hanging custody check and releases its merge lease', async t => {
+  const f = mergeFixture(t, { custodyHangs: true });
+  const result = await f.close();
+  assert.equal(result.status, 75, result.stderr);
+  assert.match(result.stderr, /custody-config-unavailable/);
+  assert.equal(f.events().some(event => event.startsWith('git push')), false);
+  assert.ok(f.events().some(event => event.startsWith('lease-release')));
 });
 
 // MERGEAGENTBODY-01: the fallback controller's squash message is the shared

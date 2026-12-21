@@ -1,4 +1,5 @@
 import { githubTokenForTarget, githubOwnerTokens, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
+import { requireFactoryCustody } from './factory-custody.mjs';
 
 // GitHub's GraphQL `addPullRequestReview` mutation refuses to create a second
 // pending review per (user, PR) tuple. If a previous reviewer subprocess was
@@ -122,6 +123,7 @@ async function deletePendingReview({
 } = {}) {
   const { owner, repoName } = splitRepo(repo);
   if (!token || !owner || !repoName || !reviewId) return false;
+  await requireFactoryCustody(repo, 'pending-review-delete');
   try {
     const delRes = await fetchImpl(
       `${GITHUB_API_ROOT}/repos/${owner}/${repoName}/pulls/${prNumber}/reviews/${reviewId}`,

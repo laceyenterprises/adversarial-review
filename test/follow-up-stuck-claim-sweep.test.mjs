@@ -1,4 +1,4 @@
-// LAC-957 / ARP-FUS-01 — stuck-claim sweep + pre-spawn lifecycle recheck.
+// Stuck-claim sweep and pre-spawn lifecycle recheck.
 //
 // Tonight (2026-06-01 ~05:02Z) an orphaned in-progress claim blocked
 // the follow-up daemon's queue for 35 min because the remediator
@@ -978,6 +978,32 @@ test('applyPreSpawnLifecycleGate: exhausted transient DIRTY setup requeues inste
   assert.match(logs[0], /dirty-pr-transient-requeued/);
 });
 
+test('applyPreSpawnLifecycleGate: a DIRTY custody hold requeues and refunds the round and retry budget', async () => {
+  const rootDir = makeRoot();
+  const workspaceDir = path.join(rootDir, 'workspace');
+  mkdirSync(path.join(workspaceDir, '.git'), { recursive: true });
+  const { job, jobPath } = seedInProgressJob(rootDir, {
+    jobId: 'laceyenterprises__agent-os-pr-1232-dirty-held', prNumber: 1232,
+  });
+  job.remediationPlan = { ...job.remediationPlan, currentRound: 2, transientRetries: 2 };
+  writeFollowUpJob(jobPath, job);
+  const result = await applyPreSpawnLifecycleGate({
+    rootDir, job: { ...job, baseBranch: 'main', branch: 'feature/held' }, jobPath, workspaceDir,
+    resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', mergeStateStatus: 'DIRTY' }),
+    dirtyMergeImpl: async () => { throw Object.assign(new Error('custody-excluded'), { code: 'FACTORY_CUSTODY_HELD' }); },
+    now: () => '2026-06-01T05:02:00.000Z',
+    log: { warn() {} },
+  });
+  assert.equal(result.action, 'requeued');
+  assert.equal(result.reason, 'factory-custody-held');
+  const pending = readJobAtPath(result.jobPath);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.remediationPlan.currentRound, job.remediationPlan.currentRound - 1);
+  assert.equal(pending.remediationPlan.transientRetries, job.remediationPlan.transientRetries);
+  assert.equal(pending.remediationPlan.retryAfter, '2026-06-01T05:03:00.000Z');
+  assert.equal(pending.remediationPlan.retryHistory.at(-1).retryMetadata.code, 'factory-custody-held');
+});
+
 test('applyPreSpawnLifecycleGate: DIRTY conflict writes spec-guided hammer prompt', async () => {
   const rootDir = makeRoot();
   const workspaceDir = path.join(rootDir, 'workspace');
@@ -1120,6 +1146,7 @@ test('attemptDirtyMerge retries transient fetch failures before merging and push
     baseBranch: 'main',
     branch: 'feature/retry-fetch',
     execFileImpl: async (cmd, args) => {
+      if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
       calls.push({ cmd, args });
       if (args.includes('fetch') && calls.filter((call) => call.args.includes('fetch')).length === 1) {
         const err = new Error('TLS handshake timeout');
@@ -1168,6 +1195,7 @@ test('attemptDirtyMerge retries fetch failures from unable-to-access and lock er
       baseBranch: 'main',
       branch: `feature/retry-fetch-${name}`,
       execFileImpl: async (cmd, args) => {
+        if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
         calls.push({ cmd, args });
         if (args.includes('fetch') && calls.filter((call) => call.args.includes('fetch')).length === 1) {
           const err = new Error(stderr);
@@ -1195,6 +1223,7 @@ test('attemptDirtyMerge retries transient worktree add failures before merging',
     baseBranch: 'main',
     branch: 'feature/retry-worktree-add',
     execFileImpl: async (cmd, args) => {
+      if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
       calls.push({ cmd, args });
       if (args[2] === 'worktree' && args.includes('add') && calls.filter((call) => call.args[2] === 'worktree' && call.args.includes('add')).length === 1) {
         const err = new Error('Unable to create .git/index.lock');
@@ -1222,6 +1251,7 @@ test('attemptDirtyMerge preserves physical worktree when git worktree remove fai
       baseBranch: 'main',
       branch: 'feature/cleanup-failure',
       execFileImpl: async (cmd, args) => {
+        if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
         if (args[2] === 'worktree' && args.includes('add')) {
           worktreeDir = args[5];
           mkdirSync(worktreeDir, { recursive: true });
@@ -1255,6 +1285,7 @@ test('attemptDirtyMerge captures conflicts from isolated worktree and removes it
     baseBranch: 'main',
     branch: 'feature/conflict',
     execFileImpl: async (cmd, args) => {
+      if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
       calls.push({ cmd, args });
       if (args[2] === 'merge') {
         const err = new Error('Automatic merge failed');
@@ -1286,6 +1317,7 @@ test('attemptDirtyMerge retries transient local merge lock failures', async () =
     baseBranch: 'main',
     branch: 'feature/retry-merge',
     execFileImpl: async (cmd, args) => {
+      if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
       calls.push({ cmd, args });
       if (args[2] === 'merge' && calls.filter((call) => call.args[2] === 'merge').length === 1) {
         const err = new Error('Unable to create .git/index.lock');
@@ -1312,6 +1344,7 @@ test('attemptDirtyMerge does not classify branch-name conflict text as a merge c
     baseBranch: 'main',
     branch: 'feature/conflict-retry-merge',
     execFileImpl: async (cmd, args) => {
+      if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
       calls.push({ cmd, args });
       if (args[2] === 'merge' && calls.filter((call) => call.args[2] === 'merge').length === 1) {
         const err = new Error("Command failed: git merge origin/main on feature/conflict-retry-merge");
@@ -1393,6 +1426,7 @@ test('pushDirtyMergeWithRetry retries transient push failures but fails terminal
     branch: 'feature/retry',
     retryDelaysMs: [1, 1],
     execFileImpl: async (cmd, args) => {
+      if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
       calls.push({ cmd, args });
       if (calls.length === 1) {
         const err = new Error('TLS handshake timeout');
@@ -1411,7 +1445,8 @@ test('pushDirtyMergeWithRetry retries transient push failures but fails terminal
       workspaceDir: '/tmp/workspace',
       branch: 'feature/retry',
       retryDelaysMs: [1, 1],
-      execFileImpl: async () => {
+      execFileImpl: async (_cmd, args) => {
+        if (args[2] === 'remote') return { stdout: 'git@github.com:fixture/repo.git', stderr: '' };
         const err = new Error('Permission denied');
         err.stderr = 'ERROR: Permission to repo denied';
         throw err;

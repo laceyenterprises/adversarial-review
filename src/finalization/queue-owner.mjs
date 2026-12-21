@@ -138,20 +138,23 @@ export function createQueueOwner({ store, now = () => new Date().toISOString(), 
         const prior = store.readOwner(lane);
         if (prior.route_generation !== routeGeneration) return { ok: false, reason: 'route-generation-mismatch' };
         if (prior.owner_state === 'active' && Date.parse(prior.expires_at) > Date.parse(at)) return { ok: false, reason: 'held' };
-        const pending = store.operations(lane);
+        let pending;
+        try { pending = store.operations(lane).map(op => ({ ...op, intent: JSON.parse(op.intent_json) })); }
+        catch { return park(lane, at, 'prior-operation-quiescence-unproven'); }
+        const uninvoked = pending.filter(op => op.kind === 'merge' && op.intent?.invocationPending === true);
+        const unresolved = pending.filter(op => !uninvoked.includes(op));
         let evidence;
-        if (pending.length) {
+        if (unresolved.length) {
           try {
-            evidence = await recoveryAdapter?.stopDrainAndReconcile?.({ lane, prior, timeoutMs: queueWaitMs(30_000, { ceilingMs: 60_000 }), operations: pending.map(op => ({
-              ...op, intent: JSON.parse(op.intent_json),
-            })) });
+            evidence = await recoveryAdapter?.stopDrainAndReconcile?.({ lane, prior,
+              timeoutMs: queueWaitMs(30_000, { ceilingMs: 60_000 }), operations: unresolved });
           } catch { /* Unknown quiescence must stay parked. */ }
           at = queueTime(now());
           if (evidence?.quiescent !== true || !evidence?.sourceRef
-            || pending.some(op => !validResult(evidence.results?.[op.operation_id]))) {
+            || unresolved.some(op => !validResult(evidence.results?.[op.operation_id]))) {
             return park(lane, at, 'prior-operation-quiescence-unproven');
           }
-        } else if (prior.owner_state === 'parked') return { ok: false, reason: prior.reason };
+        } else if (!uninvoked.length && prior.owner_state === 'parked') return { ok: false, reason: prior.reason };
         if (Date.parse(expiresAt) <= Date.parse(at)) return { ok: false, reason: 'claim-deadline-expired' };
         return store.tx(() => {
           if (store.executionHold()) return { ok: false, reason: 'maintenance-drain' };
@@ -161,7 +164,10 @@ export function createQueueOwner({ store, now = () => new Date().toISOString(), 
           if (!Number.isSafeInteger(row.generation + 1)) throw new Error('queue generation exhausted');
           // Results and successor generation commit together, including recovery
           // from parked state. A crash cannot strand a reconciled parked owner.
-          for (const op of pending) settle(lane, op, { ...evidence.results[op.operation_id], drainSourceRef: evidence.sourceRef }, at);
+          for (const op of unresolved) settle(lane, op, { ...evidence.results[op.operation_id], drainSourceRef: evidence.sourceRef }, at);
+          for (const op of uninvoked) settle(lane, op, {
+            outcome: 'not-applied', sourceRef: 'queue:merge-not-invoked', reason: 'superseded',
+          }, at);
           db.prepare(`UPDATE finalization_queue_lane SET generation=generation+1, owner_id=?, owner_state='active',
             acquired_at=?, heartbeat_at=?, expires_at=?, reason=NULL WHERE repository=? AND base=?`)
             .run(ownerId, at, at, expiresAt, ...args(lane));
@@ -196,7 +202,7 @@ export function createQueueOwner({ store, now = () => new Date().toISOString(), 
         return { ok: true };
       }));
     },
-    async issue({ fence, entryId, operationId, kind, invoke }) {
+    async issue({ fence, entryId, operationId, kind, invoke, deferInvocation = false }) {
       queueId(operationId);
       if (!['push','merge'].includes(kind) || typeof invoke !== 'function') throw new TypeError('invalid mutation adapter');
       return locked(fence.lane, async lane => {
@@ -225,8 +231,9 @@ export function createQueueOwner({ store, now = () => new Date().toISOString(), 
           const intent = { operationId, kind, entryId, fence, at, candidate: entry.candidate,
             expectedOldHead: entry.expectedOldHead, exactBase: entry.exactBase,
             deadline: entry.patience.deadline, timeoutMs };
+          const journal = deferInvocation && kind === 'merge' ? { ...intent, invocationPending: true } : intent;
           db.prepare('INSERT INTO finalization_queue_operation VALUES (?,?,?,?,?,?,?,?,NULL)')
-            .run(operationId, ...args(lane), entryId, fence.generation, fence.routeGeneration, kind, JSON.stringify(intent));
+            .run(operationId, ...args(lane), entryId, fence.generation, fence.routeGeneration, kind, JSON.stringify(journal));
           store.append('operation-intent', lane, { at, operation: intent });
           return { row: db.prepare('SELECT * FROM finalization_queue_operation WHERE operation_id=?').get(operationId), fresh: true };
         });
@@ -238,7 +245,21 @@ export function createQueueOwner({ store, now = () => new Date().toISOString(), 
         if (!prepared.fresh) throw new Error('operation requires reconciliation');
         // Never infer freshness from the timestamp: only a newly inserted intent
         // may issue. The invocation below is still within the same issuance lock.
-        const result = await invoke(intent);
+        let invoking = true;
+        const markInvoked = () => {
+          if (!invoking) throw new Error('queue invocation outside issuance lock');
+          if (intent.invocationPending !== true) return;
+          // A crash after this commit must use the ordinary ambiguous-outcome recovery.
+          store.tx(() => {
+            store.assertFence(fence, queueTime(now()));
+            db.prepare('UPDATE finalization_queue_operation SET intent_json=? WHERE operation_id=? AND result_json IS NULL')
+              .run(JSON.stringify({ ...intent, invocationPending: false }), operationId);
+          });
+          intent.invocationPending = false;
+        };
+        let result;
+        try { result = await invoke(intent, markInvoked); }
+        finally { invoking = false; }
         store.tx(() => {
           store.assertFence(fence, queueTime(now()));
           settle(lane, operation, result, queueTime(now()));

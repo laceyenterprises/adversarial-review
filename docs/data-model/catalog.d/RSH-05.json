@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "finalization-queue-merge-invocation",
+      "title": "Finalization queue merge invocation checkpoint",
+      "path": "docs/data-model/finalization-ledger.md",
+      "store": "data/reviews.db",
+      "schemaSurface": "src/finalization/queue-owner.mjs",
+      "owner": "Merge Authority v2",
+      "optionalFields": [
+        "finalization_queue_operation.intent_json.invocationPending is true until the merge transport checkpoint commits under the lane lock"
+      ],
+      "compatibility": "Legacy intents and pushes with an unresolved result still require drain and reconciliation."
+    }
+  ]
+}

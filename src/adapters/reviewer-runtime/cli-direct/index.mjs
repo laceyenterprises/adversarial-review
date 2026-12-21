@@ -11,7 +11,8 @@ import { promisify } from 'node:util';
 import { resolveReviewerTimeoutMs, resolveGeminiReviewerProcessTimeoutMs, resolveAgyChunkTimeoutCapMs } from '../../../reviewer-timeout.mjs';
 import { resolveReviewerAbsoluteCeilingMs, resolveReviewerCeilingSeconds, usesStreamedReviewerCeiling } from '../../../reviewer-timeout-model.mjs';
 import { spawnCapturedProcessGroup } from '../../../process-group-spawn.mjs';
-import { PUBLIC_HYGIENE_HOLD_EXIT_CODE, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, REVIEWER_STALLED_EXIT_CODE } from '../../../reviewer-outcomes.mjs';
+import { FACTORY_CUSTODY_HOLD_EXIT_CODE, FACTORY_CUSTODY_HOLD_FAILURE_CLASS, PUBLIC_HYGIENE_HOLD_EXIT_CODE,
+  PUBLIC_HYGIENE_HOLD_FAILURE_CLASS, REVIEWER_STALLED_EXIT_CODE } from '../../../reviewer-outcomes.mjs';
 import {
   parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED, REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE,
 } from '../../../reviewer-github-budget.mjs';
@@ -92,6 +93,7 @@ function stdoutLooksLikeFailureSignal(value) {
 
 function reviewerSignalAwareFailureClass(err, classificationText, exitCode, details = {}) {
   if (exitCode === PUBLIC_HYGIENE_HOLD_EXIT_CODE) return PUBLIC_HYGIENE_HOLD_FAILURE_CLASS;
+  if (exitCode === FACTORY_CUSTODY_HOLD_EXIT_CODE) return FACTORY_CUSTODY_HOLD_FAILURE_CLASS;
   if (isReviewCliResolutionFailure(err)) return CLI_RESOLUTION_TRANSIENT_FAILURE_CLASS;
   if (exitCode === REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE && parseReviewerBudgetDeferral(err?.stderr)) {
     return REVIEWER_GITHUB_BUDGET_DEFERRED;
@@ -732,7 +734,7 @@ function createCliDirectReviewerRuntimeAdapter({
       record = updateReviewerRunRecord(rootDir, record, {
         state: terminalSpawnTerminationError
           ? 'failed'
-          : (['cancelled', 'daemon-bounce', 'reviewer-stalled', 'github-budget-deferred'].includes(failureClass) ? 'cancelled' : 'failed'),
+          : (['cancelled', 'daemon-bounce', 'reviewer-stalled', 'github-budget-deferred', FACTORY_CUSTODY_HOLD_FAILURE_CLASS].includes(failureClass) ? 'cancelled' : 'failed'),
         lastHeartbeatAt: now(),
       });
       activeRun.record = record;

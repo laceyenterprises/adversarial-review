@@ -925,6 +925,10 @@ if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files v
     continue
   else
     HAM_CI_REBASE_EXIT=$?
+    if [ "$HAM_PHASE_OUTCOME" = factory-custody-held ]; then
+      ham_append_terminal_audit deferred "$HAM_PHASE_OUTCOME" || true
+      return "$HAM_CI_REBASE_EXIT"
+    fi
     # Once publication moves the head, the controller owns any handoff retry.
     if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "<<REVIEWED_SHA>>" ]; then
       return "$HAM_CI_REBASE_EXIT"

@@ -28,9 +28,10 @@ import { __test__ as reviewerTest } from '../src/reviewer.mjs';
 import { reviewAgyOversizedInChunks } from '../src/reviewer-harness.mjs';
 import { buildReviewCommentBody } from '../src/review-comment-body.mjs';
 import { groundBlockingFindingsAtHead } from '../src/review-head-grounding.mjs';
-import { reviewerPostFailureExitCode, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from '../src/reviewer-outcomes.mjs';
+import { FACTORY_CUSTODY_HOLD_FAILURE_CLASS, reviewerPostFailureExitCode, PUBLIC_HYGIENE_HOLD_FAILURE_CLASS } from '../src/reviewer-outcomes.mjs';
 import { settleReviewerAttempt } from '../src/reviewer-spawn-settle.mjs';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
+import { prepareReleaseReviewerClaim } from '../src/review-state-statements.mjs';
 import { reconcileReviewerSessions } from '../src/reviewer-reattach.mjs';
 import { recoverReviewerRunRecords } from '../src/adapters/reviewer-runtime/index.mjs';
 import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
@@ -764,6 +765,84 @@ test('REVPOSTSTALL-01: postGitHubReview signals the write boundary after its thr
   assert.deepEqual(order, ['prepare', 'write-boundary', 'exec:gh']);
 });
 
+test('custody holds preserve the generated review and release its claim without charging an attempt', async t => {
+  const rootDir = tempRoot(t);
+  const config = join(rootDir, 'config.yaml');
+  const bin = join(rootDir, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(config, 'version: 1\nfactory_custody:\n  excluded_repositories: [laceyenterprises/demo]\n');
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  const overrides = { AGENT_OS_CONFIG_PATH: config, AGENT_OS_DEPLOY_CHECKOUT: rootDir };
+  for (const [key, value] of Object.entries(overrides)) {
+    const prior = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+  }
+  const generated = delivery(rootDir);
+  assert.equal(generated.preserve({ rawReviewText: RAW_REVIEW }), true);
+  const guard = generated.armDeliveryDeadline();
+  const blocked = await reviewerTest.postGitHubReview('laceyenterprises/demo', 42, RAW_REVIEW, 'GH_CODEX_REVIEWER_TOKEN',
+    async () => assert.fail('a custody hold must precede the write'), {
+      rootDir, env: { GH_CODEX_REVIEWER_TOKEN: 'ghp_fixture', PATH: '/usr/bin', HOME: rootDir },
+      reviewerIdentity: 'codex-reviewer-lacey', reviewerHeadSha: HEAD,
+      prepareReviewWrite: async () => {}, onBeforeReviewWrite: guard.markWriteStarted,
+    }).catch(error => error);
+  assert.equal(blocked.code, 'FACTORY_CUSTODY_HELD');
+  assert.equal(guard.writeStarted, false);
+  assert.equal(delivery(rootDir, { sessionUuid: RETRY_SESSION }).readReusable().rawReviewText, RAW_REVIEW);
+  guard.delivered();
+  const failureClass = reviewerSignalAwareFailureClass(blocked, '', reviewerPostFailureExitCode(blocked));
+  assert.equal(failureClass, FACTORY_CUSTODY_HOLD_FAILURE_CLASS);
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  ensureReviewStateSchema(db);
+  db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, review_status, reviewer_session_uuid, review_attempts)
+    VALUES ('laceyenterprises/demo', 42, '2026-01-01', 'codex', 'reviewing', ?, 2)`).run(ORIGIN_SESSION);
+  const settled = settleReviewerAttempt({
+    repoPath: 'laceyenterprises/demo', prNumber: 42, reviewerSessionUuid: ORIGIN_SESSION,
+    result: { ok: false, failureClass }, statements: { releaseReviewerClaim: prepareReleaseReviewerClaim(db) },
+  });
+  assert.equal(settled.reason, FACTORY_CUSTODY_HOLD_FAILURE_CLASS);
+  assert.deepEqual(db.prepare('SELECT review_status, review_attempts FROM reviewed_prs').get(),
+    { review_status: 'pending', review_attempts: 2 });
+});
+
+test('a custody hold on retry after review transport starts stays ambiguous', async t => {
+  const rootDir = tempRoot(t);
+  const generated = delivery(rootDir);
+  generated.preserve({ rawReviewText: RAW_REVIEW });
+  const guard = generated.armDeliveryDeadline();
+  let posts = 0;
+  let readbacks = 0;
+  let preparations = 0;
+  await assert.rejects(reviewerTest.postGitHubReview('laceyenterprises/demo', 42, RAW_REVIEW, 'GH_CODEX_REVIEWER_TOKEN',
+    async (_command, args) => {
+      if (args.includes('POST')) {
+        posts += 1;
+        throw Object.assign(new Error('503 Service Unavailable'), { status: 503 });
+      }
+      assert.ok(args.includes('--paginate'));
+      readbacks += 1;
+      return { stdout: '[]' };
+    }, {
+      rootDir, env: { GH_CODEX_REVIEWER_TOKEN: 'ghp_fixture', PATH: '/usr/bin', HOME: rootDir },
+      reviewerIdentity: 'codex-reviewer-lacey', reviewerHeadSha: HEAD,
+      prepareReviewWrite: async () => {
+        if (++preparations === 2) throw Object.assign(new Error('custody held'), { code: 'FACTORY_CUSTODY_HELD' });
+      },
+      onBeforeReviewWrite: guard.markWriteStarted,
+    }), error => {
+    assert.equal(error.name, 'AmbiguousReviewerPostUnreconciledError');
+    assert.equal(error.cause.code, 'FACTORY_CUSTODY_HELD');
+    assert.equal(reviewerPostFailureExitCode(error), 1);
+    return true;
+  });
+  assert.equal(posts, 1);
+  assert.equal(readbacks, 1);
+  assert.equal(guard.writeStarted, true);
+  assert.equal(delivery(rootDir, { sessionUuid: RETRY_SESSION }).readReusable(), null);
+});
+
 test('REVPOSTSTALL-01: reviewer.mjs preserves before side calls, tracks them under the bound, and marks delivery', () => {
   const source = readFileSync(new URL('../src/reviewer.mjs', import.meta.url), 'utf8');
   const at = (needle, from = 0) => {
@@ -785,11 +864,10 @@ test('REVPOSTSTALL-01: reviewer.mjs preserves before side calls, tracks them und
   assert.ok(armed < refresh && refresh < verdict && verdict < at('Verdict mode for', main));
   const post = at('await postGitHubReviewWithCapture({', main);
   assert.ok(at('onBeforeReviewWrite: deliveryGuard.markWriteStarted', post) < at('Review posted to', post));
-  assert.ok(at('deliveryGuard.delivered()', post) < at('GITHUB POST FAILED', post));
+  assert.ok(at('deliveryGuard.delivered()', post) < at('reportReviewerPostFailure(err', post));
   const postFn = at('async function postGitHubReview(');
   const throttle = at("await awaitThrottleIfNeeded('core', githubCredential({ token }))", postFn);
-  const boundary = at('opts.onBeforeReviewWrite?.()', postFn);
-  assert.ok(throttle < boundary && boundary < at('postExactHeadReview(', postFn));
+  assert.ok(throttle < at('reviewerHeadSha, env: adapterEnv, beforeFactoryMutation', postFn));
 });
 
 

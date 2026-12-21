@@ -1,5 +1,6 @@
 import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { loadAwareTimeoutMs, hostCpuBusyPercent } from '../load-aware-timeout.mjs';
+import { factoryCustodyHold } from '../factory-custody.mjs';
 // Merge Authority v2 leased executor (ARC-17; docs/SPEC-merge-authority-v2.md §4).
 // The LAST piece of MA-v2: the single finalization worker per subject that turns
 // the pure `eligible(...)` decision into an action. It is leased, idempotent, and
@@ -244,6 +245,11 @@ export function createFinalizationExecutor({
         if (parsed && isMergeDisabledForRepository(disabledRepositories, parsed.repo)) {
           return outcome(subjectKey, decision, {
             status: 'deferred', action: 'merge', observedAt, reason: MERGE_DISABLED_FOR_REPOSITORY,
+          });
+        }
+        if (parsed && await factoryCustodyHold(parsed.repo, 'legacy-finalization')) {
+          return outcome(subjectKey, decision, {
+            status: 'deferred', action: 'merge', observedAt, reason: 'factory-custody-held',
           });
         }
         // Identity/attestation read-through (ARC-22), fail-closed.

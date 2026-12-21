@@ -1,4 +1,5 @@
 import { externalContributionBlockReason } from './watcher-title-guardrails.mjs';
+import { requireFactoryCustody } from './factory-custody.mjs';
 import { githubEnvForTarget, githubTokenRole, githubOwnerTokens, GithubOwnerTokenUnavailableError, invalidateGithubOwnerTokenOnAuthFailure } from './github-owner-token.mjs';
 import { loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from './load-aware-timeout.mjs';
 import { readAdapterReceipt } from './producer-contracts/publication-receipt.mjs';
@@ -592,7 +593,7 @@ async function writeGitHubAdapter(kind, params = {}, {
   execFileImpl,
   env = process.env,
   rootDir,
-  timeoutMs, envTokenSelector,
+  timeoutMs, envTokenSelector, beforeFactoryMutation,
 } = {}) {
   if (typeof execFileImpl !== 'function') {
     throw new TypeError('writeGitHubAdapter requires execFileImpl');
@@ -610,6 +611,8 @@ async function writeGitHubAdapter(kind, params = {}, {
   if (envTokenSelector) {
     args.push('--auth', envTokenSelector, '--auth-mode', 'env-token', '--pat-env', 'GH_TOKEN', '--transport', 'gh-cli');
   }
+  await requireFactoryCustody(params.repo, `github-adapter-${kind}`);
+  beforeFactoryMutation?.();
   const { stdout } = await execute(execFileImpl, adapterBin, args, {
     maxBuffer: ADAPTER_MAX_BUFFER,
     // Callers with a persisted deadline pass an already-scaled, clipped budget.

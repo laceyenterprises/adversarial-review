@@ -9,6 +9,22 @@ class AmbiguousReviewerPostUnreconciledError extends Error {
   }
 }
 
+export function createReviewPostInvocation(onBeforeReviewWrite) {
+  let writeStarted = false;
+  return {
+    beforeFactoryMutation() {
+      onBeforeReviewWrite?.();
+      writeStarted = true;
+    },
+    custodyError(error) {
+      // A retry can meet a custody hold after an earlier attempt reached transport.
+      return writeStarted
+        ? new AmbiguousReviewerPostUnreconciledError('Custody held after review transport was invoked', { cause: error })
+        : error;
+    },
+  };
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

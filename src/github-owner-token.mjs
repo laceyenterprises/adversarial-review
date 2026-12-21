@@ -13,13 +13,18 @@ export class GithubOwnerTokenUnavailableError extends Error {
   }
 }
 
-export function githubTargetRepo(target) {
+export function githubTargetRepo(target, { preferRequestDestination = false } = {}) {
   if (Array.isArray(target)) {
     let repoTarget;
     const positional = [], fields = new Map();
     const valueFlags = new Set(['--body', '-b', '--body-file', '--title', '--head', '--base', '-B', '--label', '-l', '--assignee', '-a', '-r',
       '--reviewer', '--jq', '--template', '--json', '-q', '-t', '-H', '--header', '--hostname', '--method',
       '-X', '--input', '--search', '-S', '--author', '-f', '-F', '--field', '--raw-field']);
+    if (preferRequestDestination) {
+      for (const flag of ['--subject', '--match-head-commit', '--author-email', '--add-label', '--remove-label',
+        '--add-assignee', '--remove-assignee', '--add-reviewer', '--remove-reviewer',
+        '--add-project', '--remove-project', '--milestone', '-m']) valueFlags.add(flag);
+    }
     for (let i = 0; i < target.length; i++) {
       const arg = String(target[i]);
       if (arg === '--repo' || arg === '-R') { repoTarget = target[++i]; continue; }
@@ -34,6 +39,17 @@ export function githubTargetRepo(target) {
         continue;
       }
       positional.push(arg);
+    }
+    if (preferRequestDestination && positional[0] === 'pr' && positional[1] !== 'create') {
+      const prTarget = positional.slice(2).find(arg => !arg.startsWith('-'));
+      if (/^https?:\/\//i.test(prTarget || '')) {
+        return /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/[1-9]\d*(?:[/?#]|$)/i.test(prTarget)
+          ? githubTargetRepo(prTarget) : null;
+      }
+    }
+    if (preferRequestDestination && positional[0] === 'api') {
+      const endpoint = positional.slice(1).find(arg => !arg.startsWith('-'));
+      if (endpoint && endpoint !== 'graphql') return githubTargetRepo(endpoint);
     }
     if (repoTarget !== undefined) return githubTargetRepo(repoTarget);
     for (const arg of positional) {

@@ -63,6 +63,7 @@ async function postExactHeadReview({
   comments = [],
   reviewerHeadSha,
   env,
+  beforeFactoryMutation,
 } = {}) {
   if (!bodyAlreadyFiltered) reviewBody = filterGitHubBody(reviewBody, { repo, reviewerHeadSha });
   const response = await meteredExecFile(execFileImpl,
@@ -73,6 +74,7 @@ async function postExactHeadReview({
     ],
     {
       env,
+      beforeFactoryMutation,
       input: JSON.stringify({
         body: reviewBody,
         ...(comments.length ? { comments: comments.map((comment) => ({

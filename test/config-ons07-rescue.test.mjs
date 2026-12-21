@@ -9,7 +9,7 @@ import {
   ENUM_ROLES_ADVERSARIAL_OPERATOR_LABEL_ACTOR_ENFORCEMENT,
   ENUM_ROLES_ADVERSARIAL_MERGE_CAPABILITY_ENFORCEMENT,
 } from '../src/config-loader.mjs';
-import { fromJsonSchema } from '../src/config-schema.mjs';
+import { CFG_JSON_SCHEMA, fromJsonSchema } from '../src/config-schema.mjs';
 
 function fixture(body, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'ons07-review-'));
@@ -87,10 +87,11 @@ for (const value of [0, -1]) test(`remediation rejects non-positive concurrency 
 
 test('schema sync accepts --check before or after its root without mutating the vendor', () => {
   fixture('version: 1\n', (_topPath, dir) => {
-    const names = ['config.schema.json', 'config.env.json'];
+    const names = ['config.schema.json', 'config.env.json', 'factory-custody.schema.json'];
     const before = names.map(name => readFileSync(new URL(`../src/generated/${name}`, import.meta.url), 'utf8'));
     mkdirSync(join(dir, 'platform/contracts/generated'), { recursive: true });
-    names.forEach((name, index) => writeFileSync(join(dir, 'platform/contracts/generated', name), before[index]));
+    writeFileSync(join(dir, 'platform/contracts/generated/config.schema.json'), JSON.stringify(CFG_JSON_SCHEMA));
+    writeFileSync(join(dir, 'platform/contracts/generated/config.env.json'), before[1]);
     for (const args of [['--check', dir], [dir, '--check']]) {
       const r = spawnSync(process.execPath, ['scripts/sync-cfg-schema.mjs', ...args], { encoding: 'utf8', timeout: 5000 });
       assert.equal(r.status, 0, r.stderr);
@@ -100,6 +101,10 @@ test('schema sync accepts --check before or after its root without mutating the 
     const drifted = spawnSync(process.execPath, ['scripts/sync-cfg-schema.mjs', dir, '--check'], { encoding: 'utf8', timeout: 5000 });
     assert.equal(drifted.status, 1);
     assert.match(drifted.stdout, /config\.env\.json: DRIFT/);
+    const custody = spawnSync(process.execPath, ['scripts/sync-cfg-schema.mjs', dir, '--custody-only', '--check'],
+      { encoding: 'utf8', timeout: 5000 });
+    assert.equal(custody.status, 0, custody.stderr);
+    assert.equal(custody.stdout, 'factory-custody.schema.json: in sync\n');
     names.forEach((name, index) => assert.equal(readFileSync(new URL(`../src/generated/${name}`, import.meta.url), 'utf8'), before[index]));
   });
 });

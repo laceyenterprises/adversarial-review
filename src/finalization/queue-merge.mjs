@@ -82,7 +82,8 @@ export function resolveQueueMergeAdapter({ db }) {
 }
 
 export function createQueueMergeService({ store, owner, liveAdapter, checkReader, gitAdapter, identitySurface, mergeSurface,
-  policy, deliveryAdapters = {}, pageAdapter, now = () => new Date().toISOString(), load } = {}) {
+  policy, deliveryAdapters = {}, pageAdapter, now = () => new Date().toISOString(), load,
+  journalPreInvocation = () => true } = {}) {
   const receipts = resolveQueueAdmissionAdapters(store);
   const ledger = openFinalizationLedgerStore({ db: store.db });
   const pages = createQueueChecksService({ store, owner, pageAdapter, now, load });
@@ -236,7 +237,7 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
       checks, receipt, ledgerCount: ledgerState.eligibilityEventCount };
   }
 
-  async function invokeMerge(entry, fence, verdict, intent) {
+  async function invokeMerge(entry, fence, verdict, intent, markInvoked) {
     const notApplied = (reason, disposition = null, observation = null) => ({ outcome: 'not-applied',
       sourceRef: 'queue:merge-not-invoked', reason, disposition, observation });
     const brakeHold = { phase: 'parked-hold', reason: 'autonomous-execution-disabled' };
@@ -260,13 +261,23 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
     if (brake()) return notApplied(brakeHold.reason, brakeHold, last);
     const timeoutMs = Math.min(intent.timeoutMs, queueWaitMs(30_000, { ceilingMs: 60_000, deadline: entry.patience.deadline, now: now(), load }));
     if (!timeoutMs) return notApplied('merge-deadline-expired', { phase: 'parked-infrastructure', reason: 'merge-deadline-expired' }, last);
-    let response = null, threw = false;
+    let response = null, threw = false, invoked = false;
+    const beforeFactoryMutation = () => {
+      markInvoked();
+      invoked = true;
+    };
     try {
       // Existing entitled squash surface; GitHub refuses a moved head.
+      if (!mergeSurface.journalsInvocation) beforeFactoryMutation();
       response = await mergeSurface.merge({ subjectKey: queueMergeSubject(entry), subjectExternalId: queueMergeSubject(entry).subjectExternalId,
-        revisionRef: entry.candidate, mergeMethod: 'squash', timeoutMs });
+        revisionRef: entry.candidate, mergeMethod: 'squash', timeoutMs,
+        ...(mergeSurface.journalsInvocation && { beforeFactoryMutation }) });
     } catch { threw = true; }
-    if (!threw && response?.ok === false && ['adapter-unavailable', 'unsupported-subject', 'no-revision'].includes(response.reason)) {
+    if (!invoked && response?.ok === false && response.reason === 'factory-custody-held') {
+      return notApplied(response.reason, { phase: 'parked-hold', reason: response.reason }, last);
+    }
+    if ((!invoked || !mergeSurface.journalsInvocation) && response?.ok === false
+      && ['adapter-unavailable', 'unsupported-subject', 'no-revision'].includes(response.reason)) {
       return notApplied('merge-surface-unavailable', { phase: 'parked-infrastructure', reason: 'merge-surface-unavailable' }, last);
     }
     const refused = !threw && response?.ok === false && response.reason === 'merge-refused';
@@ -372,7 +383,8 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
       entry = progress(entry, fence, 'finalizing', 'final-eligibility-validated', { decision: verdict.decision, checks: verdict.checks });
       const operationId = mergeOperationId(entry);
       const issued = await owner.issue({ fence, entryId, operationId, kind: 'merge',
-        invoke: intent => invokeMerge(entry, fence, verdict, intent) });
+        deferInvocation: journalPreInvocation(entry.lane.repository),
+        invoke: (intent, markInvoked) => invokeMerge(entry, fence, verdict, intent, markInvoked) });
       if (!issued.ok) return store.readEntry(entryId);
       return apply(entry, fence, operationId, issued.result);
     },

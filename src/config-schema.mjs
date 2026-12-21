@@ -18,8 +18,10 @@ import { SCHEMA_VERSION } from './config-base.mjs';
 import { deployCheckoutFromReviewModule } from './deploy-checkout-path.mjs';
 
 const bundledBytes = readFileSync(new URL('./generated/config.schema.json', import.meta.url));
+const custodyBytes = readFileSync(new URL('./generated/factory-custody.schema.json', import.meta.url));
 export const CFG_JSON_SCHEMA = JSON.parse(bundledBytes);
-const bundledDigest = createHash('sha256').update(bundledBytes).digest('hex');
+CFG_JSON_SCHEMA.properties.factory_custody = JSON.parse(custodyBytes);
+const bundledDigest = createHash('sha256').update(bundledBytes).update(custodyBytes).digest('hex');
 const moduleCheckout = deployCheckoutFromReviewModule(fileURLToPath(new URL('../', import.meta.url)));
 const loggedSources = new Set();
 

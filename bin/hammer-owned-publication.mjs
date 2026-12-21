@@ -106,15 +106,19 @@ try {
         git(['reset', '--keep', candidate]);
       }
       const pushUrl = publicationPushUrl();
-      beginMutation();
       let confirmed;
       const pushArgs = ['push', '--porcelain', `--force-with-lease=${ref}:${expectedHead}`, 'origin', `${candidate}:${ref}`];
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          const output = await hammerNetworkCall('git', pushArgs);
+          const output = await hammerNetworkCall('git', pushArgs, undefined,
+            { factoryCustodyRepo: repo, pushDestination: pushUrl, beforeFactoryMutation: beginMutation });
           confirmed = isSourceDestination(pushUrl, source) && confirmsGitUpdate(output, source, candidate, ref);
           break;
         } catch (error) {
+          if (error.code === 'FACTORY_CUSTODY_HELD') {
+            if (candidate !== headSha) git(['reset', '--keep', headSha]);
+            throw error;
+          }
           if (stalePush(error) || remoteLeaseRace(error, ref, expectedHead)) {
             return { route: 'refused', phaseOutcome: 'head-changed', reason: 'Git exact-head lease refused publication' };
           }
@@ -255,14 +259,17 @@ try {
           git(['checkout', '--detach', headSha]);
           throw error;
         }
-        beginMutation();
         try {
           const output = await hammerNetworkCall('git', ['push', '--porcelain', `--force-with-lease=${ref}:${headSha}`, 'origin', `${head}:${ref}`],
-            undefined, networkOptions);
+            undefined, { ...networkOptions, factoryCustodyRepo: repo, pushDestination: pushUrl, beforeFactoryMutation: beginMutation });
           if (isSourceDestination(pushUrl, source) && confirmsGitUpdate(output, source, head, ref)) {
             confirmPublication(headSha, head);
           }
         } catch (error) {
+          if (error.code === 'FACTORY_CUSTODY_HELD') {
+            git(['checkout', '--detach', headSha]);
+            throw error;
+          }
           const stale = stalePush(error) || remoteLeaseRace(error, ref, headSha);
           if (error.deadlineExpired || stale || rejectedPush(error)) {
             git(['checkout', '--detach', headSha]);
@@ -291,10 +298,9 @@ try {
       return { head, route: head === headSha ? 'unchanged' : 'published' };
     }
     if (!hammerTokenSession({ hammerToken: true }).managed) throw new Error('hammer publication credential unavailable');
-    beginMutation();
     const result = JSON.parse(await hammerNetworkCall('gh', ['api', 'graphql',
       '-f', 'query=mutation($id: ID!, $head: GitObjectID!) { updatePullRequestBranch(input: {pullRequestId: $id, expectedHeadOid: $head, updateMethod: REBASE}) { pullRequest { headRefOid number repository { nameWithOwner } } } }',
-      '-f', `id=${args[0]}`, '-f', `head=${headSha}`]));
+      '-f', `id=${args[0]}`, '-f', `head=${headSha}`], undefined, { factoryCustodyRepo: repo, beforeFactoryMutation: beginMutation }));
     const head = await settleHammerRebasePublication({ result, oldHead: headSha, base: process.env.HAM_PUBLICATION_BASE,
       readHead: async () => JSON.parse(await hammerNetworkCall('gh', ['pr', 'view', prNumber, '--repo', repo,
         '--json', 'headRefOid'])).headRefOid,
@@ -315,14 +321,21 @@ try {
   process.stdout.write(`${JSON.stringify(result.result ?? result)}\n`);
   if (result.phaseOutcome === 'head-changed') process.exitCode = 20;
 } catch (error) {
-  const phaseOutcome = hammerPublicationFailureOutcome(error);
-  if (mode === 'head') {
-    process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
-      ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }) })}\n`);
+  const held = error.code === 'FACTORY_CUSTODY_HELD';
+  const phaseOutcome = held ? 'factory-custody-held' : hammerPublicationFailureOutcome(error);
+  if (held) {
+    process.stdout.write(`${JSON.stringify({ route: 'held', phaseOutcome, reason: error.message })}\n`);
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 75;
   } else {
-    const detail = diagnostic(error);
-    if (error.cause && error.message.startsWith('git ') && detail !== error.message) process.stderr.write(`${error.message}\n`);
-    process.stderr.write(`${error.deadlineExpired ? 'public-rebase-deadline-expired: ' : ''}${detail}\n`);
+    if (mode === 'head') {
+      process.stdout.write(`${JSON.stringify({ route: 'refused', phaseOutcome, reason: hammerPublicationFailureReason(error),
+        ...(typeof error.code === 'string' && error.code.startsWith('remediation-') && { code: error.code }) })}\n`);
+    } else {
+      const detail = diagnostic(error);
+      if (error.cause && error.message.startsWith('git ') && detail !== error.message) process.stderr.write(`${error.message}\n`);
+      process.stderr.write(`${error.deadlineExpired ? 'public-rebase-deadline-expired: ' : ''}${detail}\n`);
+    }
+    process.exitCode = error.gitCredentialRefreshFailed ? 76 : phaseOutcome === 'head-changed' ? 20 : 1;
   }
-  process.exitCode = error.gitCredentialRefreshFailed ? 76 : phaseOutcome === 'head-changed' ? 20 : 1;
 }

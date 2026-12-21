@@ -1,5 +1,6 @@
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
+import { allowFixtureCustody } from './helpers/local-github-remote.mjs';
 import assert from 'node:assert/strict';
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -44,12 +45,14 @@ const rejected = () => Object.assign(new Error('gh: Bad credentials (HTTP 401)')
 
 test('a metered hammer write can decline auth replay and still redact errors', async t => {
   const f = fixture(t);
+  allowFixtureCustody(f.dir);
+  f.env.AGENT_OS_DEPLOY_CHECKOUT = f.dir;
   let calls = 0;
   await assert.rejects(meteredExecFile(async (_command, _args, options) => {
     calls += 1;
     assert.equal(options.env.GH_TOKEN, fresh);
     throw Object.assign(rejected(), { stdout: fresh });
-  }, 'gh', ['api', '--method', 'POST', 'fixture'], {
+  }, 'gh', ['api', '--method', 'POST', 'repos/fixture/repo/issues/42/comments'], {
     env: f.env, hammerToken: true, retryAuthFailure: false,
   }), { code: 1, stdout: '[redacted]' });
   assert.equal(calls, 1);

@@ -1,6 +1,7 @@
 import { externalContributionBlockReason } from './watcher-title-guardrails.mjs';
 import { isMergeDisabledForRepository, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
 import { loadConfigCached } from './config-loader.mjs';
+import { factoryCustodyHold } from './factory-custody.mjs';
 import { readHostIdentitySync } from './dispatch-files-client.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { meteredExecFile } from './metered-gh.mjs';
@@ -1403,6 +1404,9 @@ async function processFastMergePR({
   }
   logger?.info?.(`[follow-up-merge-agent] fast-merge gh-admin-explicit-message actor=${mergeActor || 'unknown'} credentialClass=${mergeCapability.tokenClass}`);
   let mergeResult;
+  if (await factoryCustodyHold(repo, 'fast-merge')) {
+    return { status: 'skipped_still_pending', reason: 'factory-custody-held' };
+  }
   const mergeExecutedAt = isoNow();
   try {
     mergeResult = await mergeFastMergePr({
@@ -1416,6 +1420,9 @@ async function processFastMergePR({
       logger,
     });
   } catch (err) {
+    if (err?.code === 'FACTORY_CUSTODY_HELD') {
+      return { status: 'skipped_still_pending', reason: 'factory-custody-held' };
+    }
     if (isRetryableGhTransportError(err)) {
       logger?.warn?.(
         `[follow-up-merge-agent] fast-merge transport failure exhausted for ${repo}#${prNumber}; leaving skipped: ${err?.message || err}`

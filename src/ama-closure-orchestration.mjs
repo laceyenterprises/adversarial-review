@@ -3648,6 +3648,7 @@ async function resolveMergeAgentCoexistenceWithinEvaluation({
       timeoutMs: err.timeoutMs || operationTimeoutMs || null,
     }, { amaEnabled: true });
   }
+  if (amaClosureResult?.reason === 'factory-custody-held') return { outcome: 'ama-pending', amaClosureResult };
   // Partial executor results still project the shared policy. Missing decision
   // evidence is an owned refresh/reconciliation, never proof of launch absence.
   if (amaClosureResult?.amaEnabled && !amaClosureResult.nextAction && !amaClosureResult.backgroundMerge) {

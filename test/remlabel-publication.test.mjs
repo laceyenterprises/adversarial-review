@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { publishRemediation } from '../src/remediation-publication.mjs';
+import { publishRemediation, runRemediationPublicationCommand } from '../src/remediation-publication.mjs';
 import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, observeRemediationScope, scopePublicationCandidate } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
@@ -22,6 +22,7 @@ import { createFollowUpJob, claimNextFollowUpJob, markFollowUpJobSpawned, readRe
 import { buildReviewerExtraContext } from '../src/reviewer-prompt.mjs';
 import { formatRemediationScopeObservation, readRemediationScopeBaseline, recordRemediationScopeObservation } from '../src/remediation-scope-observation.mjs';
 import { withoutConfigSchemaDiagnostics } from './helpers/config-schema-diagnostic.mjs';
+import { allowFixtureCustody, localGitHubRemote } from './helpers/local-github-remote.mjs';
 
 const execAsync = promisify(execFile);
 const scopeCompanion = fileURLToPath(new URL('../bin/remediation-scope-check.mjs', import.meta.url));
@@ -63,6 +64,7 @@ test('mixed-case retained publication keeps source, reply and rescue evidence', 
     observedAt: at, execFileImpl: execAsync });
   assert.equal(f.git('bundle', 'list-heads', rescue.path), `${localCommit} HEAD`);
   const published = await publishRemediation({ ...f.publish, previousHead: f.previousHead.toUpperCase(),
+    ownerTokens: { routedOwner: () => null },
     expectedRemoteSha: f.previousHead.toUpperCase(), expectedCandidate: localCommit.toUpperCase() });
   assert.equal(published.headSha, localCommit);
 });
@@ -116,7 +118,10 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
     git('add', 'changes/README.md', 'docs/changes/README.md', 'docs/INDEX.md');
   }
   git('add', 'feature.txt'); git('commit', '-m', 'Create sample base');
-  git('remote', 'add', 'origin', remote); git('push', 'origin', 'main');
+  const { ssh, url } = localGitHubRemote(root, remote);
+  git('config', 'core.sshCommand', ssh);
+  git('config', 'ssh.variant', 'simple');
+  git('remote', 'add', 'origin', url); git('push', 'origin', 'main');
   git('checkout', '-b', 'topic');
   writeFileSync(join(work, 'feature.txt'), 'feature\n');
   git('add', 'feature.txt'); git('commit', '-m', 'Create sample feature');
@@ -823,7 +828,7 @@ for (const protectedEdit of [false, true]) {
     t.mock.method(githubOwnerTokens, 'routedOwner', () => 'fixture');
     t.mock.method(githubOwnerTokens, 'select', async () => 'ghs_fixture');
     const route = { url: 'origin', run: job => job() };
-    const selectPushRoute = t.mock.fn(async () => route);
+    const selectPushRoute = t.mock.fn(async () => ({ ...route, url: f.git('remote', 'get-url', '--push', 'origin') }));
     const publishRemediationImpl = t.mock.fn(args => publishRemediation({
       ...args, pushCommand: 'git',
       selectReadRoute: async () => route,
@@ -1270,20 +1275,29 @@ for (const scenario of ['success', 'false-success', 'fast-check-red', 'auth-refu
       t.after(() => { connection?.destroy(); listener.close(); });
       await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
       fixtureEnv.FAKE_PUBLICATION_PORT = String(listener.address().port);
-      connected = once(listener, 'connection', { signal: AbortSignal.timeout(8_000) })
+      connected = once(listener, 'connection', timesOut ? undefined : { signal: AbortSignal.timeout(8_000) })
         .then(([socket]) => {
           connection = socket;
-          return { closed: once(socket, 'close', { signal: AbortSignal.timeout(20_000) }) };
+          return { closed: once(socket, 'close', timesOut ? undefined : { signal: AbortSignal.timeout(20_000) }) };
         });
     }
-    if (timesOut) t.mock.timers.enable({ apis: ['setTimeout'] });
     const publication = signalCli
       ? execAsync(process.execPath, [fileURLToPath(new URL('../bin/remediation-publish.mjs', import.meta.url)),
         '--base-branch', 'main', '--branch', 'topic', '--previous-head', f.previousHead, '--repo', f.publish.repo, '--push-command', pushCommand],
       { cwd: f.work, env: fixtureEnv })
       : publishRemediation({ ...f.publish, pushCommand, env: fixtureEnv,
         expectedRemoteSha: scenario === 'stale-lease' ? 'a'.repeat(40) : f.previousHead,
-        ...(timesOut && { pushTimeoutMs: 2000 }) });
+        ...(timesOut && {
+          pushTimeoutMs: 2000,
+          async execFileImpl(command, args, options) {
+            if (command !== pushCommand) return runRemediationPublicationCommand(command, args, options);
+            // Only the push runs on the test clock. Git preparation and the
+            // supervisor may take arbitrarily many event-loop turns to start.
+            t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+            try { return await runRemediationPublicationCommand(command, args, options); }
+            finally { t.mock.timers.reset(); }
+          },
+        }) });
     const outcomes = {
       'false-success': { code: 'remediation-publication-unproven' },
       'fast-check-red': { code: 42 },
@@ -1759,6 +1773,7 @@ test('publisher artifact and validated blocked reply refund the round through re
     .map(key => [key, process.env[key]]));
   process.env.HQ_ROOT = rootDir;
   process.env.AGENT_OS_DEPLOY_CHECKOUT = join(rootDir, 'deploy-checkout');
+  allowFixtureCustody(process.env.AGENT_OS_DEPLOY_CHECKOUT);
   process.env.ADV_REPLIES_ROOT = join(rootDir, 'replies');
   process.env.ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT = join(f.work, '..');
   t.after(() => { for (const [key, value] of Object.entries(prior)) {
@@ -1811,6 +1826,7 @@ for (const scenario of ['auth', 'push-401-after-shim-retry', 'push-403', 'broker
       .map(key => [key, process.env[key]]));
     Object.assign(process.env, { HQ_ROOT: rootDir, AGENT_OS_DEPLOY_CHECKOUT: join(rootDir, 'deploy-checkout'),
       ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT: rootDir });
+    allowFixtureCustody(process.env.AGENT_OS_DEPLOY_CHECKOUT);
     t.after(() => { for (const [key, value] of Object.entries(prior)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     } });

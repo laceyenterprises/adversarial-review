@@ -1,5 +1,6 @@
 import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { publicCoauthorIdentities } from '../public-git-identity.mjs';
+import { factoryCustodyExclusions, factoryCustodyHold, requireFactoryCustody } from '../factory-custody.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { loadEffectiveMergeAuthorityConfig } from '../ama/effective-policy.mjs';
@@ -46,6 +47,7 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       async networkRunner(args, options) {
         const start = performance.now();
         let token, remaining;
+        if (args[0] === 'push') await requireFactoryCustody(options.repository, 'finalization-push-credential');
         try {
           ({ token } = await github.credential(options.repository, options.timeoutMs));
           remaining = Math.floor(options.timeoutMs - (performance.now() - start));
@@ -69,36 +71,44 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       if (!target) return { ok: false };
       return await github.identity(target.repo, { timeoutMs, signal }) ?? { ok: false };
     } };
-    const mergeSurface = { name: 'entitled-github-adapter', async merge({ subjectExternalId, timeoutMs, ...intent }) {
-      const target = parseCodePrSubject(subjectExternalId);
-      if (!target) return { ok: false, reason: 'unsupported-subject' };
-      const start = performance.now();
-      const budget = () => Math.floor(timeoutMs - (performance.now() - start));
-      const cfg = readConfig({ rootDir });
-      if (cfg.enabled !== true || isMergeDisabledForRepository(cfg, target.repo)) return { ok: false, reason: 'adapter-unavailable' };
-      let token;
-      try { ({ token } = await github.credential(target.repo, budget())); }
-      catch { return { ok: false, reason: 'adapter-unavailable' }; }
-      const current = readConfig({ rootDir });
-      if (current.enabled !== true || current.autonomousMergeExecutionEnabled === false
-        || isMergeDisabledForRepository(current, target.repo)) return { ok: false, reason: 'adapter-unavailable' };
-      if (budget() <= 0) return { ok: false, reason: 'adapter-unavailable' };
-      const publicCoauthors = publicCoauthorIdentities(target.repo);
-      if (publicCoauthors) {
-        const external = await externalContributionBlockReason(target.repo, target.prNumber, {
-          env: { ...env, ...github.childEnv(token), GH_TOKEN: token }, timeoutMs: budget(), repoCredentialResolved: true,
-        });
-        if (external) return { ok: false, reason: external };
-        return github.squashWithExplicitBody({ ...target, revisionRef: intent.revisionRef, token, timeoutMs: budget(), publicCoauthors });
-      }
-      return createGithubAdapterMergeSurface({ rootDir, recordReceipt: false, disabledRepositories: cfg.disabledRepositories,
-        env: { ...env, ...github.childEnv(token), GH_TOKEN: token }, envTokenSelector: github.role, deleteBranch: false,
-      }).merge({ subjectExternalId, ...intent, timeoutMs: budget() });
-    } };
+    const mergeSurface = {
+      name: 'entitled-github-adapter', journalsInvocation: true,
+      async merge({ subjectExternalId, timeoutMs, beforeFactoryMutation, ...intent }) {
+        const target = parseCodePrSubject(subjectExternalId);
+        if (!target) return { ok: false, reason: 'unsupported-subject' };
+        const start = performance.now();
+        const budget = () => Math.floor(timeoutMs - (performance.now() - start));
+        const cfg = readConfig({ rootDir });
+        if (cfg.enabled !== true || isMergeDisabledForRepository(cfg, target.repo)) return { ok: false, reason: 'adapter-unavailable' };
+        if (await factoryCustodyHold(target.repo, 'finalization-merge-credential')) {
+          return { ok: false, reason: 'factory-custody-held' };
+        }
+        let token;
+        try { ({ token } = await github.credential(target.repo, budget())); }
+        catch { return { ok: false, reason: 'adapter-unavailable' }; }
+        const current = readConfig({ rootDir });
+        if (current.enabled !== true || current.autonomousMergeExecutionEnabled === false
+          || isMergeDisabledForRepository(current, target.repo)) return { ok: false, reason: 'adapter-unavailable' };
+        if (budget() <= 0) return { ok: false, reason: 'adapter-unavailable' };
+        const publicCoauthors = publicCoauthorIdentities(target.repo);
+        if (publicCoauthors) {
+          const external = await externalContributionBlockReason(target.repo, target.prNumber, {
+            env: { ...env, ...github.childEnv(token), GH_TOKEN: token }, timeoutMs: budget(), repoCredentialResolved: true,
+          });
+          if (external) return { ok: false, reason: external };
+          return github.squashWithExplicitBody({ ...target, revisionRef: intent.revisionRef, token, timeoutMs: budget(),
+            publicCoauthors, beforeFactoryMutation });
+        }
+        return createGithubAdapterMergeSurface({ rootDir, recordReceipt: false, disabledRepositories: cfg.disabledRepositories,
+          env: { ...env, ...github.childEnv(token), GH_TOKEN: token }, envTokenSelector: github.role, deleteBranch: false,
+        }).merge({ subjectExternalId, ...intent, timeoutMs: budget(), beforeFactoryMutation });
+      },
+    };
     const recoveryAdapter = { stopDrainAndReconcile: args => reconcileProductionOperations({
       ...args, store, live, liveAdapter, ownerId,
     }) };
     return { liveAdapter, gitAdapter, checkReader, identitySurface, mergeSurface, recoveryAdapter,
+      journalPreInvocation: repository => factoryCustodyExclusions().includes(repository),
       pageAdapter: createQueueInfrastructurePageAdapter({ deliverAlert: alert, env }),
       deliveryAdapters: { 'merge-action-receipt': createQueueMergeActionDelivery({ hqRoot }),
         'closure-audit': createQueueClosureAuditDelivery({ hqRoot }) },
@@ -137,6 +147,9 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
           }
           admissionGeneration = latest.admissionGeneration + 1;
         }
+        if (await factoryCustodyHold(route.lane.repository, 'finalization-clean-admission')) {
+          return unavailable('factory-custody-held');
+        }
         const deadline = new Date(Date.parse(now()) + queueWaitMs(15_000, { ceilingMs: 60_000 })).toISOString();
         const proof = await observe({ lane: route.lane, prNumber, head, cfg, deadline, admissionGeneration });
         return store.tx(() => {
@@ -172,6 +185,9 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
               if (sameLaunch || !expiredAdmission(latest)) return unavailable('queue-handoff-conflict-or-returned');
             }
             if (latest && !expiredAdmission(latest)) return unavailable('queue-handoff-conflict-or-returned');
+            if (await factoryCustodyHold(lane.repository, 'finalization-hammer-admission')) {
+              return unavailable('factory-custody-held');
+            }
             if (latest) generation = latest.admissionGeneration + 1;
             const proof = await observe({ lane, prNumber, head, request, cfg, deadline });
             const input = generation === request.admissionGeneration ? proof.input : {

@@ -1,5 +1,6 @@
 import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
+import { factoryCustodyHold } from '../factory-custody.mjs';
 import { priorValidationFailureContext } from './validation-failure.mjs';
 import { hammerCandidateSaved } from './hammer-candidate-handoff.mjs';
 import { readPrTenure } from '../pr-tenure.mjs';
@@ -4912,6 +4913,9 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
     }
     if (args.cfg?.enabled && terminalPr) {
       return noAmaDispatch({ dispatched: false, reason: 'pr-not-mergeable' });
+    }
+    if (args.cfg?.enabled && await factoryCustodyHold(targetRepo, 'ama-closer-admission', { admission: true })) {
+      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true, reason: 'factory-custody-held' });
     }
     const draft = args.prMetadata?.isDraft === true;
     const rawMergeableState = args.prMetadata?.mergeableState;

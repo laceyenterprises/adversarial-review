@@ -76,6 +76,10 @@ if (process.env.ARFINALCHECK_FAIL === ${JSON.stringify(path)}) throw Error('synt
       'src', 'node_modules', 'test/run-tests.mjs', latency, 'test/helpers'],
     execFileImpl: async (command, args, options) => {
       calls.push({ command, args, options });
+      // Model the verified GitHub push URL while using the disposable Git receiver.
+      if (command === 'git' && args.slice(2).join(' ') === 'remote get-url --push --all origin') {
+        return { stdout: 'https://github.com/fixture/repo.git\n' };
+      }
       return execAsync(command, args, options);
     } };
   const ran = () => existsSync(join(work, '.git/fixtures-ran'))

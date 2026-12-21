@@ -1,3 +1,4 @@
+import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity, publicGitEnvironment, publicGitIdentity } from './public-git-identity.mjs';
 import { isWorkerProcessRunning } from './remediation-worker-liveness.mjs';
 import { staleClaimMayBeReclaimed } from './remediation-job-ownership.mjs';
@@ -224,6 +225,7 @@ function isTransientDirtyMergeError(err) {
 
 async function pushDirtyMergeWithRetry({
   workspaceDir,
+  repo,
   branch,
   publication,
   execFileImpl,
@@ -242,6 +244,12 @@ async function pushDirtyMergeWithRetry({
   for (let attempt = 0; attempt < delays.length; attempt += 1) {
     if (delays[attempt] > 0) await sleep(delays[attempt]);
     try {
+      if (factoryCustodyEnabled()) {
+        if (repo) await requireFactoryCustody(repo, 'follow-up-rehead-pr');
+        const { stdout } = await execFileImpl('git',
+          ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'], { maxBuffer: 1024 * 1024 });
+        for (const url of stdout.trim().split('\n')) await requireFactoryCustody(url, 'follow-up-rehead-push');
+      }
       const result = await execFileImpl('git', args, { maxBuffer: 10 * 1024 * 1024 });
       return { pushed: true, attempts: attempt + 1, result };
     } catch (err) {
@@ -449,6 +457,7 @@ async function attemptDirtyMerge({
     try {
       const push = await pushDirtyMergeWithRetry({
         workspaceDir: worktreeDir,
+        repo,
         branch: resolvedBranch,
         publication,
         execFileImpl,
@@ -1260,7 +1269,8 @@ async function applyPreSpawnLifecycleGate({
         execFileImpl,
       });
     } catch (err) {
-      if (isDirtyMergeTransientExhaustedError(err)) {
+      const custodyHeld = err?.code === 'FACTORY_CUSTODY_HELD';
+      if (custodyHeld || isDirtyMergeTransientExhaustedError(err)) {
         const requeuedAtMs = Date.parse(nowIso);
         const retryAfter = new Date((Number.isFinite(requeuedAtMs) ? requeuedAtMs : Date.now()) + 60_000).toISOString();
         const phase = err?.dirtyTransientPhase || 'unknown';
@@ -1271,19 +1281,21 @@ async function applyPreSpawnLifecycleGate({
           || err?.dirtyPushAttempts
           || err?.dirtyWorktreeRemoveAttempts
           || null;
-        const retryReason = `DIRTY pre-spawn merge resolution hit transient ${phase} failure after ${attempts || 'unknown'} attempt(s): ${err?.message || err}`;
+        const code = custodyHeld ? 'factory-custody-held' : 'dirty-merge-transient';
+        const retryReason = custodyHeld ? `${code}: ${err.message}`
+          : `DIRTY pre-spawn merge resolution hit transient ${phase} failure after ${attempts || 'unknown'} attempt(s): ${err?.message || err}`;
         const requeued = requeueInProgressFollowUpJobForRetry({
           rootDir,
           jobPath,
           requeuedAt: nowIso,
           retryReason,
           retryMetadata: {
-            code: 'dirty-merge-transient',
+            code,
             recoverable: true,
             phase,
             attempts,
             dirtyMergeResolution: {
-              outcome: 'transient-failed',
+              outcome: custodyHeld ? 'held' : 'transient-failed',
               error: err?.message || String(err),
               phase,
               attempts,
@@ -1291,12 +1303,14 @@ async function applyPreSpawnLifecycleGate({
           },
           allowDirectWorkerRetry: true,
           retryAfterOverride: retryAfter,
+          chargeRetryBudget: !custodyHeld,
         });
         log.warn?.(
-          `[follow-up-remediation ${nowIso}] dirty-pr-transient-requeued jobId=${job?.jobId} ` +
+          `[follow-up-remediation ${nowIso}] ${custodyHeld ? 'factory-custody-held' : 'dirty-pr-transient-requeued'} jobId=${job?.jobId} ` +
           `phase=${phase} attempts=${attempts || 'unknown'} retryAfter=${retryAfter}`
         );
-        return { action: 'requeued', job: requeued.job, jobPath: requeued.jobPath, reason: 'dirty-merge-transient-failed' };
+        return { action: 'requeued', job: requeued.job, jobPath: requeued.jobPath,
+          reason: custodyHeld ? code : 'dirty-merge-transient-failed' };
       }
       const stopped = markFollowUpJobStopped({
         commentDeliveryExemption: 'interrupted-without-reconciled-reply',

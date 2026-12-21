@@ -6,7 +6,8 @@ agent-os generates from the Python `schema_v1`. The loader reads
 It checks `AGENT_OS_ROOT` and `AGENT_OS_DEPLOY_CHECKOUT` first, then the
 vendored module layout. When no checkout is found or its contract cannot be
 read or compiled, the loader uses
-[`src/generated/config.schema.json`](../src/generated/config.schema.json). It
+[`src/generated/config.schema.json`](../src/generated/config.schema.json) with
+the [generated custody section](../src/generated/factory-custody.schema.json). It
 reports the selected schema's source and SHA-256 digest to stderr and
 deduplicates repeated messages. Fallback messages include the reason. Cached
 loads watch the contract alongside the config layers.
@@ -25,9 +26,9 @@ rejection diagnostics display the normalized value being checked.
 
 To refresh the standalone schema or the environment aliases, run
 `node scripts/sync-cfg-schema.mjs <agent-os>`
-(`--check` reports drift); it vendors both generated files, the schema
-(`src/generated/config.schema.json`) and the env alias table
-(`src/generated/config.env.json`). Shared keys, enum members and environment aliases
+(`--check` reports drift). It vendors the schema, the custody section and the
+env alias table (`src/generated/config.env.json`). Use `--custody-only` to
+refresh or check just the custody section. Shared keys, enum members and environment aliases
 are added to CFG in agent-os first. This replaces CFGREADERSCOPE-01's
 read-surface mirror ([SEV2 report](postmortems/SEV2-every-new-config-key-forced-workers-to-provision-the-review-service-repo-2026-10-31.md)).
 The exported `ENV_ALIASES` table and the table returned by

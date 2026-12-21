@@ -2547,6 +2547,28 @@ live author and merge eligibility predicates, and fast-merge deferral on
 unverified evidence. Fixtures also cover repeat-write avoidance, label removal,
 invalid configuration, advisory governing-doc exclusion and failure notices.
 
+### Repository custody
+
+Repository custody holds defer review admission. If custody changes before a
+review write, the completed review remains available for exact-head delivery
+and the claim returns to `pending` without charging an attempt. AMA stays
+`ama-pending` and skips orphan and automated recovery. Hammer publication stopped
+by custody before transport reports `factory-custody-held` without recording a
+mutation. The close controller preserves the hold outcome for source publication
+and rebase, and a rebase during the CI retry records a deferral.
+A fast-merge hold preserves `fast_merge_skipped` and its authorized head. Once custody
+returns, the normal poll revalidates the authorization and current head before
+retrying. The publisher emits the repository and effective policy generation
+with the hold reason.
+
+A queue merge custody hold before transport settles the intent as
+`not-applied` and parks the entry on `factory-custody-held`, releasing the lane
+for other work. Readmission rechecks live eligibility under the same patience
+deadline. A restart can settle an intent with a pending invocation checkpoint.
+An intent whose transport may have started still requires reconciliation.
+The DIRTY remediation sweep returns held work to `pending` with a one-minute
+retry and preserves the round and transient retry budgets.
+
 <!-- smv:diagrams:start -->
 
 ### explicit-review-intent

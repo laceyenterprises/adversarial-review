@@ -1,3 +1,4 @@
+import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
@@ -674,6 +675,13 @@ export GIT_TERMINAL_PROMPT=0
         return { retried: attemptsMade > 1, pushed: false, reason: 'workflow-publication-deadline', workflowPush };
       }
       const boundedOptions = remaining == null ? options : { ...options, timeout: remaining };
+      if (factoryCustodyEnabled()) {
+        await requireFactoryCustody(repo, 'auth-recovery-pr');
+        const destination = ownerPushRoute?.url ?? (workflowPush ? `https://github.com/${repo}.git` :
+          (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'],
+            boundedOptions)).stdout.trim());
+        for (const url of destination.split('\n')) await requireFactoryCustody(url, 'auth-recovery-push');
+      }
       published = ownerPushRoute
         ? await ownerPushRoute.run(() => execFileImpl(join(agentOsRoot, 'modules/worker-pool/bin/git-safe'),
           ['-C', workspaceDir, 'push', `--force-with-lease=refs/heads/${targetBranch}:${expectedHead}`,

@@ -1,3 +1,4 @@
+import { allowFixtureCustody, localGitHubRemote } from './helpers/local-github-remote.mjs';
 import './helpers/rate-limit-state-isolation.mjs';
 // HAMCONFLICTCUSTODY-01: conflict repair never needs the PR branch's checkout slot.
 //
@@ -75,7 +76,10 @@ function custodyFixture(t) {
   const log = join(dir, 'events.log');
   const origin = join(dir, 'origin.git');
   const liveHeadFile = join(dir, 'live-head');
+  const transport = localGitHubRemote(dir, origin);
+  allowFixtureCustody(dir);
   const env = {
+    AGENT_OS_DEPLOY_CHECKOUT: dir, GIT_SSH_COMMAND: transport.ssh, GIT_SSH_VARIANT: 'simple',
     PATH: `${fakeBin}:/usr/bin:/bin`, HOME: dir, TMPDIR: run, FIXTURE_LOG: log,
     FIXTURE_ORIGIN: origin, FIXTURE_LIVE_HEAD: liveHeadFile,
     GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true',
@@ -116,6 +120,7 @@ exec git -C "$4" rebase --continue
   // One shared git directory with two linked worktrees, as on a worker host.
   git(dir, 'clone', '-q', origin, 'shared');
   const shared = join(dir, 'shared');
+  git(shared, 'remote', 'set-url', 'origin', transport.url);
   const builder = join(dir, 'builder');
   const hammer = join(dir, 'hammer');
   git(shared, 'worktree', 'add', '-q', builder, 'feature');

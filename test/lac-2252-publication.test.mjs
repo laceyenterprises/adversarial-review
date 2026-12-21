@@ -7,6 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { renderHammerProcedure } from '../src/hammer-procedure.mjs';
 import { activeHammerPublication, hammerPublicationPath } from '../src/ama/hammer-publication-ownership.mjs';
 import { hammerPhaseAttempt } from '../src/ama/hammer-phase-outcome.mjs';
+import { allowFixtureCustody, localGitHubRemote } from './helpers/local-github-remote.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const repo = 'fixture/repo';
@@ -18,7 +19,10 @@ function fixture(t, { builderEmail = 'fixture@example.invalid' } = {}) {
   const remote = join(dir, 'origin.git'), author = join(dir, 'author'), closer = join(dir, 'closer');
   const bin = join(dir, 'bin'), controller = join(dir, 'controller.json');
   mkdirSync(bin);
+  const deploy = join(dir, 'deploy');
+  allowFixtureCustody(deploy);
   const env = {
+    AGENT_OS_DEPLOY_CHECKOUT: deploy,
     PATH: `${bin}:${process.env.PATH}`, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: builderEmail,
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
@@ -43,6 +47,10 @@ function fixture(t, { builderEmail = 'fixture@example.invalid' } = {}) {
   const start = commit(author, 'original');
   git(author, 'push', '-q', 'origin', 'feature');
   git(dir, 'clone', '-qb', 'feature', remote, closer);
+  const { ssh, url } = localGitHubRemote(dir, remote);
+  git(closer, 'config', 'core.sshCommand', ssh);
+  git(closer, 'config', 'ssh.variant', 'simple');
+  git(closer, 'remote', 'set-url', 'origin', url);
   env.HAM_BASE_HEAD = start;
   const remoteHead = () => git(dir, '--git-dir', remote, 'rev-parse', 'refs/heads/feature');
   writeFileSync(join(bin, 'gh'), `#!${process.execPath}
@@ -76,7 +84,7 @@ if source "$1"; then status=0; else status=$?; fi
 printf 'exit=%s outcome=%s held=%s pushed=%s\\n' "$status" "$HAM_PHASE_OUTCOME" "$HAM_MERGE_LEASE_HELD" "$HAM_PUSHED_HEAD"
 exit "$status"
 `, '_', rendered], extra);
-  return { dir, bin, remote, author, closer, git, start, commit, remoteHead, pushLog, api, direct, phase, rebase,
+  return { dir, bin, remote, url, author, closer, git, start, commit, remoteHead, pushLog, api, direct, phase, rebase,
     advance: () => { const head = commit(author, 'concurrent-repair'); git(author, 'push', '-q', 'origin', 'feature'); return head; } };
 }
 
@@ -330,6 +338,8 @@ syncBuiltinESMExports();
 test('public rebase will only receipt porcelain success from an allowed configured destination', t => {
   for (const [helper, confirmed] of [['otherhelper', false], ['workerpush', true]]) {
     const { f, base, extra } = publicRebaseFixture(t);
+    if (!confirmed) writeFileSync(extra.AGENT_OS_CONFIG_PATH,
+      `${readFileSync(extra.AGENT_OS_CONFIG_PATH, 'utf8')}\nfactory_custody:\n  excluded_repositories: [fixture/other]\n`);
     const preload = join(f.dir, 'transport.mjs');
     const controller = join(f.dir, 'controller.json');
     const launchRequestId = 'lrq_fixture-rebase', runId = 'wrun_fixture-rebase';
@@ -352,8 +362,9 @@ syncBuiltinESMExports();
     const result = f.rebase(base, { ...extra, NODE_OPTIONS: `--import=${preload}`, HAM_HQ_ROOT: f.dir,
       HQ_LAUNCH_REQUEST_ID: launchRequestId, AGENT_OS_WORKER_LRQ_ID: launchRequestId,
       LAUNCH_REQUEST_ID: launchRequestId, HQ_WORKER_RUN_ID: runId });
-    assert.equal(result.status, 0, result.stderr);
-    const head = output(result).head;
+    assert.equal(result.status, confirmed ? 0 : 75, result.stderr);
+    const head = confirmed ? output(result).head : f.start;
+    if (!confirmed) assert.equal(output(result).phaseOutcome, 'factory-custody-held');
     assert.equal(f.remoteHead(), head);
     const receipt = join(f.dir, 'dispatch', launchRequestId, 'hammer-publications', runId,
       basename(hammerPublicationPath(f.dir, identity)));
@@ -383,6 +394,20 @@ test('a refused API publication surfaces only a valid observed SHA without claim
       assert.match(result.stderr, /HAM-CI-Validated: false/);
     } else assert.doesNotMatch(result.stderr, /HAM-Observed-Head:|HAM-CI-Validated: true/);
   }
+});
+
+test('commit publication preserves custody as a hold and releases the merge lease', () => {
+  const source = readFileSync(join(root, 'bin', 'hammer-publish.sh'), 'utf8');
+  const stop = source.slice(source.indexOf('  ham_commit_publication_stop() {'), source.indexOf('\n  HAM_API_PUBLISH_RESULT='));
+  const result = spawnSync('/bin/bash', ['-c', `${stop}
+ham_release_merge_lease() { echo lease-released; }
+ham_commit_publication_stop "$1"; status=$?
+printf '%s\\n' "$HAM_PHASE_OUTCOME"
+exit "$status"`, '_', JSON.stringify({ phaseOutcome: 'factory-custody-held', reason: 'custody-excluded' })],
+  { encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.status, 75, result.stderr);
+  assert.equal(result.stdout, 'lease-released\nfactory-custody-held\n');
+  assert.match(result.stderr, /local commits retained.*custody-excluded/);
 });
 
 test('stale A cannot replace descendant B through API fallback or a direct exact lease', t => {
@@ -427,7 +452,7 @@ test('exact replay is publishable, repeated publication is a no-op, and unreadab
   }
   f.git(f.closer, 'remote', 'set-url', 'origin', join(f.dir, 'unreadable.git'));
   assert.equal(output(f.direct(candidate, f.start)).phaseOutcome, 'source-publication-refused');
-  f.git(f.closer, 'remote', 'set-url', 'origin', f.remote);
+  f.git(f.closer, 'remote', 'set-url', 'origin', f.url);
   const published = f.direct(candidate, f.start);
   assert.equal(published.status, 0, published.stderr);
   assert.equal(output(published).route, 'published');

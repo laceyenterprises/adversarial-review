@@ -1,3 +1,4 @@
+import { allowFixtureCustody } from './helpers/local-github-remote.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -758,6 +759,7 @@ test('WFDRIFT-01: daemon persists update proof and resumes verification on the n
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   });
+  allowFixtureCustody(testEnv.AGENT_OS_DEPLOY_CHECKOUT);
   Object.assign(process.env, testEnv);
   let rereviews = 0;
   const reconcile = (currentJob) => reconcileFollowUpJob({ rootDir, job: currentJob,
@@ -854,6 +856,7 @@ test('WFDRIFT-01: ordinary auth recovery preserves the physical entitlement', as
   args.execFileImpl = async (command, argv, options) => {
     calls.push({ type: command });
     if (command === 'git') {
+      if (argv.includes('get-url')) return { stdout: 'https://github.com/laceyenterprises/repo.git\n' };
       assert.deepEqual(argv.slice(-4), ['merge-base', '--is-ancestor', oldHead, fixedHead]);
       return { stdout: '' };
     }
@@ -866,8 +869,8 @@ test('WFDRIFT-01: ordinary auth recovery preserves the physical entitlement', as
   const result = await retryGithubAuthPushOnce(args);
   assert.equal(result.pushed, true);
   assert.equal(calls.filter(call => call.type === 'bash').length, 1);
-  assert.equal(calls.filter(call => call.type === 'git').length, 1);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.filter(call => call.type === 'git').length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test('WFDRIFT-01: native Git history retains an intermediate workflow edit reverted at the tip', async (t) => {

@@ -8,7 +8,16 @@ import { routePR as routeSubjectPR } from './adapters/subject/github-pr/routing.
 
 const execFileAsync = promisify(execFile);
 let watcherConfig;
-const readWatcherConfig = () => watcherConfig ??= JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
+function readWatcherConfig() {
+  if (watcherConfig) return watcherConfig;
+  try {
+    watcherConfig = JSON.parse(readFileSync(new URL('../config.json', import.meta.url), 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    watcherConfig = {};
+  }
+  return watcherConfig;
+}
 
 const REQUIRED_PREFIXES = Object.values(TAG_PREFIXES);
 

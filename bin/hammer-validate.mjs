@@ -57,6 +57,11 @@ const head = /^[a-f0-9]{40}$/.test(localHead || '') ? localHead : undefined;
 const deferredPath = unknownValidationReceiptPath(runDir, head);
 const baselinePath = runDir && head && join(runDir, `validation-baseline-red-${head}.json`);
 const receipt = { schemaVersion: 1, head, checks: [] };
+try {
+  const slot = JSON.parse(process.env.HAM_VALIDATION_SLOT || 'null');
+  if (slot?.admission) receipt.validationSlot = slot;
+} catch { /* A standalone validator can run without the managed runtime. */ }
+const validationSlotFd = Number(process.env.HAM_VALIDATION_SLOT_FD);
 let validationUnknown = false;
 let ownsDeferral = false;
 let ownsReceipt = false;
@@ -345,6 +350,7 @@ function finishValidationReceipt(runner, runnerExit, fallbackReason, socketPathD
   // setup and socket faults retain their classified 78/75 exit status.
   const receiptStatus = ownsDeferral ? (socketPathDiagnostic ? deferral.status : runnerExit ?? deferral.status) : status;
   return writeValidationReceipt({ ...observed, status: receiptStatus,
+    ...(receipt.validationSlot && { validationSlot: receipt.validationSlot }),
     ...(validationUnknown ? { validation: 'unknown' } : {}),
     ...([NODE_PIN_UNAVAILABLE, NODE_PIN_UNDECLARED].includes(fallbackReason) ? { outcome: fallbackReason } : {}),
     ...(socketPathDiagnostic ? { outcome: SOCKET_PATH_HARNESS_FAULT, socketPathDiagnostic } : {}) });
@@ -422,6 +428,7 @@ async function validate() {
   let scratch;
   let runner, runnerExit, fallbackReason, socketPathDiagnostic;
   let baselineComparison, preexisting, canceled = false;
+  const runWithSlot = (command, args, options) => runBounded(command, args, { ...options, validationSlotFd });
   function stopForNodePin(reason, detail, runtimeUnavailable) {
     fallbackReason = reason;
     console.error(`hammer-validate: ${reason}: ${detail}`);
@@ -438,7 +445,7 @@ async function validate() {
   }
   startedClean = cleanCheckout();
   binding = conflictBinding();
-  if (canonical && !closeReceipt && head) {
+  if ((canonical || receipt.validationSlot) && !closeReceipt && head) {
     closeReceipt = join(await mkdtemp(join(runDir || tmpdir(), 'ham-validation-evidence-')), 'local-validation.json');
     console.error(`hammer-validate: local validation evidence: ${closeReceipt}`);
   }
@@ -577,7 +584,7 @@ async function validate() {
           ...(nativeReport && { AR_TEST_NATIVE_ADDON_REPORT: nativeReport, AR_TEST_NATIVE_ADDON_ROOT: process.cwd() }),
         };
         const remainingMs = Math.max(1, deadline - Date.now());
-        process.exitCode = execution ? await runBounded(execution.command, execution.args,
+        process.exitCode = execution ? await runWithSlot(execution.command, execution.args,
           { env: attemptEnv,
             timeoutMs: remainingMs, idleMs: leaseValidationIdleMs(remainingMs),
             observeOutput, stopOnTimeoutExit: canonical,
@@ -690,7 +697,7 @@ async function validate() {
             runnerExit = status;
             deferValidation(reason, status);
           },
-          runBounded });
+          runBounded: runWithSlot });
         if (validationUnknown) return;
         if (comparison && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {
           if (comparison.canContinue && baselinePath) {
@@ -720,7 +727,7 @@ async function validate() {
           checkout: gitOutput('rev-parse', '--show-toplevel'), cacheRoot: runDir,
           targetBase: (expectedHead === head && process.env.HAM_VALIDATION_TARGET_BASE) || binding?.base,
           env, node: nodePin.node || process.execPath, nodeVersion: nodePin.version || process.version,
-          deadline, runBounded });
+          deadline, runBounded: runWithSlot });
         if (comparison.declined) console.error(`hammer-validate: target-base comparison declined (${comparison.declined})`);
         if (!comparison.declined && comparison.preexistingFailures.length && !comparison.blockingFailures.length
           && cleanCheckout() && gitOutput('rev-parse', '--verify', 'HEAD') === head) {

@@ -53,6 +53,10 @@ fi
 # Functions are not inherited across the controller boundary; source again.
 # shellcheck disable=SC1091
 source "$HAM_RUN_DIR/inputs.sh" || ham_close_finish 1 dispatch-inputs-missing
+if ! declare -F ham_exec_with_validation_slot >/dev/null; then
+  # shellcheck disable=SC1091
+  source "$HAM_CLOSE_ROOT/bin/hammer-node-runtime.sh" || ham_close_finish 1 dispatch-inputs-missing
+fi
 unset HAM_CLOSE_REBASE_HEAD
 "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-controller.mjs" assert-owner || ham_close_finish 125 controller-setup-failed
 for ham_close_phase_name in hammer-verify-head hammer-publish hammer-merge; do
@@ -132,9 +136,11 @@ ham_close_validate() {
   [ "${#files[@]}" -gt 0 ] || return 0
   receipt=$(mktemp "$HAM_RUN_DIR/local-validation.XXXXXX") || receipt=
   # The validator loads service-native dependencies and pins the target battery it spawns.
-  HAM_CLOSE_VALIDATION_HEAD="$head" HAM_CLOSE_VALIDATION_RECEIPT="$receipt" \
-    HAM_CLOSE_VALIDATION_BASE="$base" HAM_CLOSE_VALIDATION_REMOTE_HEAD="$remote_head" HAM_VALIDATION_TARGET_BASE="$target_base" \
-    "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --canonical -- "${files[@]}" || status=$?
+  ( export HAM_CLOSE_VALIDATION_HEAD="$head" HAM_CLOSE_VALIDATION_RECEIPT="$receipt" \
+    HAM_CLOSE_VALIDATION_BASE="$base" HAM_CLOSE_VALIDATION_REMOTE_HEAD="$remote_head" HAM_VALIDATION_TARGET_BASE="$target_base"
+    ham_exec_with_validation_slot "$HAM_CLOSE_ROOT" \
+      "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-validate.mjs" --canonical -- "${files[@]}"
+  ) || status=$?
   if [ -s "$receipt" ]; then
     ham_close_validation_receipts+=("$receipt")
     HAM_CLOSE_VALIDATION_OUTCOME=$(jq -r --arg head "$head" --argjson status "$status" \

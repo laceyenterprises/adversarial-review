@@ -85,6 +85,7 @@ def run_attached(command, *, cwd, env, timeout, capture):
         shell=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
+        pass_fds=(9,) if os.environ.get("HAM_VALIDATION_SLOT_FD") == "9" else (),
     )
 
     def remaining():
@@ -286,8 +287,10 @@ def main():
                 previous_count = len(tests)
                 for line in lines:
                     match = re.match(rb"\s*(?:not ok \d+\s*-\s*|FAILED\s+)(.+)", line)
-                    if match and line.lstrip().startswith(b"not ok ") and re.search(
-                        rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE
+                    if (
+                        match
+                        and line.lstrip().startswith(b"not ok ")
+                        and re.search(rb"\s+#\s*(?:TODO|SKIP)\b", line, re.IGNORECASE)
                     ):
                         continue
                     if match and len(tests) < 20:
@@ -454,7 +457,9 @@ def main():
             and not row.get("diagnostics")
             and output
         ):
-            log, _, capture, _ = open_diagnostic(row, capture_failures=result.status == "fail")
+            log, _, capture, _ = open_diagnostic(
+                row, capture_failures=result.status == "fail"
+            )
             if log is not None:
                 with suppress(OSError), log:
                     capture(output.encode("utf-8", errors="replace"))

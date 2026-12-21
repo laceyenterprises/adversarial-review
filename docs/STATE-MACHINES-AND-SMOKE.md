@@ -454,6 +454,11 @@ record per hold. Offline controller, dispatch and migration fixtures exercise
 these paths. After deployment, inspect organic timeout publications, late
 failures and the startup release records.
 
+The closer waits for shared host admission before starting the suite timers
+and before taking the merge lease. The candidate and any serial base replay
+share the admission, which is recorded in local validation evidence. The
+owning controller can cancel a queued or running validation.
+
 A completed mirror battery can classify a check as `baseline-red` when its
 name, working directory and command hash match a failure on the exact target
 branch, both runs fail in the same command phases, and the failure diagnostics

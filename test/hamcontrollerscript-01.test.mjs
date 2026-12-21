@@ -2024,6 +2024,10 @@ function mergeFixture(t, { commands, predecessors = '', ciCostExit = 0, leaseExi
 log() { printf '%s\\n' "$*" >> "$FIXTURE_LOG"; }
 path="$1"; shift
 case "\${path##*/}" in
+  hammer-validation-runtime.mjs)
+    if [ -n "\${FIXTURE_SLOT_RUNTIME:-}" ]; then
+      printf '%s\\nfixture-pythonpath\\n' "$FIXTURE_SLOT_RUNTIME"
+    fi ;;
   hammer-controller.mjs) log "controller $*" ;;
   merge-lease.mjs)
     case "$1" in
@@ -2109,10 +2113,20 @@ test('the standalone publisher releases the merge lease when its local input can
 
 test('the shipped merge-agent controller merges only with --match-head-commit on the validated head', async t => {
   const f = mergeFixture(t);
+  const admission = join(f.env.HAM_RUN_DIR, 'admit');
+  writeFileSync(admission, `#!/bin/bash
+printf 'slot-wait\\n' >> "$FIXTURE_LOG"
+if /usr/bin/grep -q '^lease-acquire' "$FIXTURE_LOG"; then exit 99; fi
+export HAM_VALIDATION_SLOT='{"admission":"wait_ceiling","waitSeconds":300}'
+shift 3
+exec "$@"
+`, { mode: 0o755 });
+  f.env.FIXTURE_SLOT_RUNTIME = admission;
   const result = await f.close();
   assert.equal(result.status, 0, result.stderr);
   const events = f.events();
   const at = prefix => events.findIndex(event => event.startsWith(prefix));
+  assert.equal(at('slot-wait'), 0);
   assert.ok(at('controller assert-owner') < at('lease-acquire'));
   assert.ok(at('lease-acquire') < at('hq generated-conflicts rebase'));
   assert.ok(at('hq generated-conflicts rebase') < at('validate --pytest -- tests/test_example.py'));

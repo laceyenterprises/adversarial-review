@@ -122,6 +122,7 @@ for (const group of ['normal', 'zombie', 'live']) {
     const result = spawnSync(process.execPath, ['--import', loader, validator, '--canonical', '--', 'src/example.py'], {
       cwd: checkout, encoding: 'utf8', timeout: 15_000,
       env: { ...process.env, HAM_RUN_DIR: root, HAM_CLOSE_VALIDATION_RECEIPT: receipt,
+        HAM_VALIDATION_SLOT: '{"admission":"wait_ceiling","waitSeconds":300}',
         HAM_LOCAL_VALIDATION_CI_DEDUP: '0', HAM_HQ_ROOT: root, HAM_REPO: 'fixture/agent-os',
         HAM_CONTROLLER_RECORD: '', HQ_WORKER_RUN_ID: '', HQ_LAUNCH_REQUEST_ID: '',
         AGENT_OS_WORKER_LRQ_ID: '', LAUNCH_REQUEST_ID: '', TMPDIR: root },
@@ -136,7 +137,9 @@ for (const group of ['normal', 'zombie', 'live']) {
     assert.equal(deferral.reason, 'absolute-timeout');
     assert.equal(deferral.cleanup, group === 'live' ? 'unconfirmed' : 'finished');
     assert.equal(deferral.ciAuthoritative, true);
-    assert.equal(JSON.parse(readFileSync(receipt, 'utf8')).status, group === 'live' ? 125 : 124);
+    const evidence = JSON.parse(readFileSync(receipt, 'utf8'));
+    assert.equal(evidence.status, group === 'live' ? 125 : 124);
+    assert.deepEqual(evidence.validationSlot, { admission: 'wait_ceiling', waitSeconds: 300 });
   });
 }
 

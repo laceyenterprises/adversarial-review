@@ -48,6 +48,10 @@ done
 [ -n "${HAM_RUN_DIR:-}" ] && [ -d "$HAM_RUN_DIR" ] || { echo 'merge close: export HAM_RUN_DIR first' >&2; exit 64; }
 # Validate the commands data before any lease side effect.
 MERGE_VALIDATIONS=$("$MERGE_NODE" "$MERGE_CLOSE_ROOT/bin/close-commands.mjs" "$MERGE_COMMANDS_FILE")
+if [ -n "$MERGE_VALIDATIONS" ] && [ -z "${HAM_VALIDATION_SLOT:-}" ]; then
+  ham_exec_with_validation_slot "$MERGE_CLOSE_ROOT" "$BASH" "${BASH_SOURCE[0]}" \
+    --repo "$MERGE_REPO" --base "$MERGE_BASE" --pr "$MERGE_PR" --commands "$MERGE_COMMANDS_FILE"
+fi
 
 MERGE_PR_STATE_JSON=$(mktemp "$HAM_RUN_DIR/merge-pr-state.XXXXXX")
 MERGE_LEASE_JSON="$HAM_RUN_DIR/merge-lease-acquire.json"
@@ -108,6 +112,10 @@ while IFS= read -r merge_validation; do
 done <<EOF_MERGE_VALIDATIONS
 $MERGE_VALIDATIONS
 EOF_MERGE_VALIDATIONS
+if [ "${HAM_VALIDATION_SLOT_FD:-}" = 9 ]; then
+  exec 9>&-
+fi
+unset HAM_VALIDATION_SLOT HAM_VALIDATION_SLOT_FD
 git fetch --prune origin "$MERGE_BASE"
 CURRENT_BASE=$(git rev-parse --verify "origin/$MERGE_BASE^{commit}")
 POST_REMEDIATION_SHA=$(git rev-parse HEAD)

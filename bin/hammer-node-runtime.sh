@@ -23,4 +23,19 @@ ham_resolve_node_runtime() {
   echo 'HAM hard-blocker: node-runtime-unavailable: HAM_NODE_BIN must resolve to an absolute executable file (HAM_NODE_BIN, AGENT_OS_NODE_BIN, or PATH node)' >&2
   return 1
 }
+
+# Exec preserves the controller's direct-child identity and its gate sockets.
+ham_exec_with_validation_slot() {
+  local root="$1" runtime
+  shift
+  if [ -f "$root/bin/hammer-validation-runtime.mjs" ] \
+    && runtime=$("$HAM_NODE_BIN" "$root/bin/hammer-validation-runtime.mjs") \
+    && [[ "$runtime" == *$'\n'* ]] && command -v "${runtime%%$'\n'*}" >/dev/null; then
+    exec "${runtime%%$'\n'*}" -I "$root/bin/hammer-validation-slot.py" "${runtime#*$'\n'}" "$@"
+  fi
+  unset HAM_VALIDATION_SLOT_FD
+  export HAM_VALIDATION_SLOT='{"admission":"runtime-unavailable","waitSeconds":0}'
+  exec "$@"
+}
+
 ham_resolve_node_runtime

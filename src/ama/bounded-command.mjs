@@ -62,6 +62,7 @@ export async function runBounded(command, args, {
   cwd, env = process.env, stdout = process.stdout, stderr = process.stderr,
   observeOutput = () => {}, observeStop = () => {}, observeCleanup = () => {}, stopOnTimeoutExit = false,
   reusableControllerChannel = false, confirmDrainOnTimeout = false,
+  validationSlotFd,
   spawnImpl = spawn, killImpl = (pid, signal) => process.kill(pid, signal),
   groupSnapshot = pgid => controllerGroupSnapshot(pgid, { timeoutImpl: () => 1000 }),
 } = {}) {
@@ -95,7 +96,9 @@ export async function runBounded(command, args, {
     let finishing = false;
     let cleanupFailed = false;
     let controllerStopRequested = false;
-    const child = spawnImpl(command, args, { cwd, env, detached: !controlled, stdio: ['inherit', 'pipe', 'pipe'] });
+    const stdio = ['inherit', 'pipe', 'pipe'];
+    if (validationSlotFd === 9) stdio[9] = validationSlotFd;
+    const child = spawnImpl(command, args, { cwd, env, detached: !controlled, stdio });
     stderr.write(`run-bounded: started absolute=${timeoutMs}ms idle=${idleMs}ms\n`);
     function signalGroup(signal) {
       if (!child.pid) return;

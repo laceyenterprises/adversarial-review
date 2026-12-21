@@ -99,7 +99,7 @@ import {
  */
 const DEFAULT_BUSY_TIMEOUT_MS = 100;
 const DEFAULT_LIVE_PR_LOOKUP_TIMEOUT_MS = 15_000;
-const REVIEW_STATE_SCHEMA_VERSION = 10;
+const REVIEW_STATE_SCHEMA_VERSION = 11;
 const REVIEW_STATE_MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
 const execFileAsyncDefault = promisify(execFile);
 const REVIEW_STATE_TABLE_NAMES = new Set([
@@ -229,6 +229,7 @@ function installReviewStateSchema(db) {
       is_draft          INTEGER NOT NULL DEFAULT 0,
       merged_at         TEXT,
       closed_at         TEXT,
+      terminal_sync_pending INTEGER NOT NULL DEFAULT 0,
       linear_ticket     TEXT,
       review_status     TEXT NOT NULL DEFAULT 'posted',
       review_attempts   INTEGER NOT NULL DEFAULT 0,
@@ -264,6 +265,7 @@ function installReviewStateSchema(db) {
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN pr_state TEXT NOT NULL DEFAULT 'open'`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN merged_at TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN closed_at TEXT`);
+  addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN terminal_sync_pending INTEGER NOT NULL DEFAULT 0`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN linear_ticket TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN review_status TEXT NOT NULL DEFAULT 'posted'`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN review_attempts INTEGER NOT NULL DEFAULT 0`);
@@ -1035,24 +1037,26 @@ async function fetchLivePRLifecycle({
 // of the system (e.g. requestReviewRereview's pr_state guardrail) see a
 // consistent picture. No-op when there's no review row yet — we don't
 // fabricate one because the watcher owns row creation.
-function persistPRStateToMirror(rootDir, { repo, prNumber, prState, mergedAt, closedAt, labels, headSha = null }) {
+function persistPRStateToMirror(rootDir, { repo, prNumber, prState, mergedAt, closedAt, labels, headSha = null, db: dbOverride }) {
   if (prState !== 'merged' && prState !== 'closed' && prState !== 'open') return;
-  const db = openReviewStateDb(rootDir);
+  const db = dbOverride || openReviewStateDb(rootDir);
   try {
-    ensureReviewStateSchema(db);
+    if (!dbOverride) ensureReviewStateSchema(db);
     const existing = db
       .prepare('SELECT id, labels_json FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
       .get(repo, prNumber);
     if (!existing) return;
 
     if (prState === 'merged') {
-      db.prepare(
-        "UPDATE reviewed_prs SET pr_state = 'merged', merged_at = COALESCE(?, merged_at), labels_json = COALESCE(?, labels_json) WHERE repo = ? AND pr_number = ?"
-      ).run(mergedAt || null, Array.isArray(labels) ? JSON.stringify(labels) : null, repo, prNumber);
+      db.prepare(`UPDATE reviewed_prs
+        SET terminal_sync_pending = (pr_state = 'open' OR terminal_sync_pending = 1),
+            pr_state = 'merged', merged_at = COALESCE(?, merged_at), labels_json = COALESCE(?, labels_json)
+        WHERE repo = ? AND pr_number = ?`).run(mergedAt || null, Array.isArray(labels) ? JSON.stringify(labels) : null, repo, prNumber);
     } else if (prState === 'closed') {
-      db.prepare(
-        "UPDATE reviewed_prs SET pr_state = 'closed', closed_at = COALESCE(?, closed_at), labels_json = COALESCE(?, labels_json) WHERE repo = ? AND pr_number = ?"
-      ).run(closedAt || null, Array.isArray(labels) ? JSON.stringify(labels) : null, repo, prNumber);
+      db.prepare(`UPDATE reviewed_prs
+        SET terminal_sync_pending = (pr_state = 'open' OR terminal_sync_pending = 1),
+            pr_state = 'closed', closed_at = COALESCE(?, closed_at), labels_json = COALESCE(?, labels_json)
+        WHERE repo = ? AND pr_number = ? AND pr_state <> 'merged'`).run(closedAt || null, Array.isArray(labels) ? JSON.stringify(labels) : null, repo, prNumber);
     } else {
       // Sibling lifecycle readers must not overwrite the last held snapshot
       // before watcher discovery has committed its release intent.
@@ -1063,6 +1067,7 @@ function persistPRStateToMirror(rootDir, { repo, prNumber, prState, mergedAt, cl
       db.prepare(
         `UPDATE reviewed_prs
             SET pr_state = 'open',
+                terminal_sync_pending = 0,
                 merged_at = NULL,
                 closed_at = NULL,
                 labels_json = COALESCE(?, labels_json),
@@ -1072,7 +1077,7 @@ function persistPRStateToMirror(rootDir, { repo, prNumber, prState, mergedAt, cl
       ).run(Array.isArray(labels) ? JSON.stringify(labels) : null, repo, prNumber);
     }
   } finally {
-    db.close();
+    if (!dbOverride) db.close();
   }
 }
 

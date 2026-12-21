@@ -1,3 +1,4 @@
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { observeClosureLag } from '../src/ama/closure-lag.mjs';
 import { readAmaAuditEntry, writeAmaAuditEntry, appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import './helpers/load-aware-timeout-fixture.mjs';
@@ -1861,6 +1862,30 @@ test('drafted daemon reservation withdraws on next pass and cannot block a ready
   assert.deepEqual(readMergeLeaseWaiters(rootDir, target).map(w => w.pr), [3]);
   releaseMergeLease({ rootDir, ...held.lease, merged: true });
   assert.equal(acquireMergeLease(closer).acquired, true);
+});
+
+test('daemon mirrors a successful merge after exact-head confirmation', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'daemon-merge-mirror-'));
+  const db = openReviewStateDb(rootDir);
+  t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+  ensureReviewStateSchema(db);
+  const repo = 'fixture/repo';
+  const mergedAt = new Date(2000).toISOString();
+  const insert = db.prepare(`INSERT INTO reviewed_prs
+    (repo, pr_number, reviewed_at, reviewer, revision_ref) VALUES (?, ?, ?, 'fixture', ?)`);
+  insert.run(repo, 1, mergedAt, HEAD);
+  insert.run(repo, 2, mergedAt, HEAD);
+  for (const [prNumber, confirmed] of [[1, true], [2, false]]) {
+    const harness = makeHarness({ liveGateSequence: [greenGate(),
+      confirmed ? greenGate({ prState: 'MERGED' }) : new Error('verification unavailable')] });
+    const result = await attemptDaemonCleanMerge(baseArgs(harness, {
+      rootDir, repo, prNumber, now: () => mergedAt, writeMergeActionImpl() {},
+    }));
+    assert.equal(result.remoteMergedConfirmed, confirmed);
+  }
+  assert.deepEqual(db.prepare('SELECT pr_state, merged_at FROM reviewed_prs ORDER BY pr_number').all(), [
+    { pr_state: 'merged', merged_at: mergedAt }, { pr_state: 'open', merged_at: null },
+  ]);
 });
 
 for (const outcome of ['merged', 'already-merged', 'live-merged']) {

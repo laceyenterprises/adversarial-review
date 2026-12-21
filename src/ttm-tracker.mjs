@@ -1061,10 +1061,10 @@ function runTtmTrackerTick(db, options = {}) {
   };
 }
 
-async function runTtmTrackerWatcherTick({ db, logger = console, deliverAlertFn, ...options } = {}) {
+async function runTtmTrackerWatcherTick({ db, logger = console, deliverAlertFn, readLivePr, ...options } = {}) {
   try {
     const ttm = runTtmTrackerTick(db, options);
-    await pageTtmStuckFlags(db, ttm.flags, { deliverAlertFn, observedAt: ttm.observedAt, logger });
+    await pageTtmStuckFlags(db, ttm.flags, { deliverAlertFn, observedAt: ttm.observedAt, readLivePr, logger });
     if (ttm.sync.activated > 0 || ttm.sync.resolved > 0) {
       logger.log?.(
         `[watcher] ttm-tracker active=${ttm.sync.active} activated=${ttm.sync.activated} `

@@ -1912,6 +1912,7 @@ export async function load(url, context, nextLoad) {
                 labels_json: row.labels_json || '[]',
                 merged_at: row.merged_at || null,
                 closed_at: row.closed_at || null,
+                terminal_sync_pending: row.terminal_sync_pending || 0,
               });
             },
             prepare(sql) {
@@ -1925,7 +1926,8 @@ export async function load(url, context, nextLoad) {
                 return { get: () => ({ n: 0 }) };
               }
               if (normalized.includes("FROM reviewed_prs") && normalized.includes("pr_state = 'open'")) {
-                return { all: () => rows.filter((row) => row.pr_state === 'open').map((row) => ({ ...row })) };
+                return { all: () => rows.filter(row => row.pr_state === 'open'
+                  || (normalized.includes('terminal_sync_pending = 1') && row.terminal_sync_pending)).map(row => ({ ...row })) };
               }
               if (normalized === 'SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?') {
                 return {
@@ -1979,6 +1981,9 @@ export async function load(url, context, nextLoad) {
                     return { changes: 1 };
                   },
                 };
+              }
+              if (normalized.startsWith('UPDATE reviewed_prs SET terminal_sync_pending = 0')) {
+                return { run: (repo, prNumber) => { findRow(repo, prNumber).terminal_sync_pending = 0; } };
               }
               if (normalized.startsWith('SELECT repo, pr_number, pr_state, merged_at, closed_at FROM reviewed_prs')) {
                 return {
@@ -2189,6 +2194,10 @@ await pollOnce(octokit, {
   },
 });
 const rows = db.prepare('SELECT repo, pr_number, pr_state, merged_at, closed_at FROM reviewed_prs ORDER BY pr_number').all();
+if (${JSON.stringify(seedRow.terminal_sync_pending === 1)} && db.prepare('SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?')
+    .get(${JSON.stringify(row.repo)}, ${JSON.stringify(row.pr_number)}).terminal_sync_pending !== 0) {
+  throw new Error('terminal lifecycle obligations remain pending after successful sync');
+}
 console.log(${JSON.stringify(WATCHER_SUMMARY_MARKER)} + JSON.stringify({
   rows,
   triage: globalThis.__githubApiWatcherTriage || [],
@@ -3201,14 +3210,14 @@ test('head/state helper paginates labels beyond the first page', async () => {
   );
 });
 
-test('watcher lifecycle REST fetch preserves downstream merged-state output', () => {
+test('watcher lifecycle still finalizes a merge recorded before its poll', () => {
   const rollup = {
     ...makeExpectedRollup(),
     state: 'open',
     mergedAt: '2026-06-06T08:45:00.000Z',
     labels: [{ name: 'automerge' }],
   };
-  const summary = runWatcherScenario(rollup);
+  const summary = runWatcherScenario(rollup, { seedRow: { pr_state: 'merged', terminal_sync_pending: 1 } });
 
   assert.deepEqual(summary.rows, [{
     repo: FIXTURE_REPO,

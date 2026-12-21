@@ -1313,9 +1313,11 @@ new PR
   uses the existing progress-stalled operator page and its durable per-head receipt.
   The pager requires current review-lane ownership from the TTM resolver and
   honors a current-head non-reviewer action. It skips receipted heads before
-  reading their lane files. Without a current reviewer deadline, the latest
-  waiting or release timestamp starts the admission window for both pending
-  statuses.
+  reading their lane files. The shared pager revalidates lifecycle and head
+  before delivery, mirrors merged or closed PRs, and skips moved heads. An
+  unavailable live read preserves paging. Without a current reviewer deadline,
+  the latest waiting or release timestamp starts the admission window for both
+  pending statuses.
 - **Quota re-arm surface (`bin/quota-rearm.mjs`).** Operators can run
   `npm run quota-rearm -- --repo <slug> --pr <n>` to release a stuck
   `quota-exhausted` failed row after verifying the provider window is clear. A

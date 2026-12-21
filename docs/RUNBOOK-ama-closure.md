@@ -7186,7 +7186,9 @@ completion with no confirmed launch has no sample.
 Observations persist under the runtime root in `data/ama-closure-lag/`. Lifecycle
 sync settles hammer merges from live terminal state. The common daemon merge
 boundary records every success, including closer recovery, before
-post-merge receipt verification. Terminal diagnostic entries survive stale
+post-merge receipt verification. Once GitHub confirms a successful merge at
+the validated head, the daemon writes `reviewed_prs` during the same attempt.
+Terminal diagnostic entries survive stale
 eligibility and backlog observations; reopening requires a newer OPEN
 observation at a different known head. Before emitting or retrying an
 undelivered per-PR breach, the monitor reads that PR live once, independently of

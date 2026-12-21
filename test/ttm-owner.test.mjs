@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence } from '../src/ttm-owner.mjs';
+import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence, pageTtmStuckFlags } from '../src/ttm-owner.mjs';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
 import { runTtmTrackerWatcherTick } from '../src/ttm-tracker.mjs';
 
@@ -37,9 +37,67 @@ function fixture() {
   return db;
 }
 
+const openPr = async () => ({ prState: 'open' });
+
 function tick(db, minutes, options = {}) {
-  return runTtmTrackerWatcherTick({ db, now: () => new Date(at(minutes)), env: {},
+  return runTtmTrackerWatcherTick({ db, now: () => new Date(at(minutes)), env: {}, readLivePr: openPr,
     config: { baseBudgetMinutes: 1000, perRoundBudgetMinutes: 1000 }, logger: { log() {}, error() {} }, ...options });
+}
+
+test('a live merge suppresses a page computed from a stale open review row', async () => {
+  const db = fixture();
+  try {
+    const pages = [];
+    await tick(db, 0);
+    const result = await tick(db, 8, {
+      deliverAlertFn: async text => pages.push(text),
+      readLivePr: async () => ({ prState: 'merged', mergedAt: at(7), headSha: 'head-a' }),
+    });
+    assert.equal(result.flags[0].progressClass, 'stuck');
+    assert.deepEqual(pages, []);
+    assert.deepEqual(db.prepare('SELECT pr_state, merged_at, terminal_sync_pending FROM reviewed_prs').get(),
+      { pr_state: 'merged', merged_at: at(7), terminal_sync_pending: 1 });
+    assert.equal(db.prepare('SELECT COUNT(*) FROM ttm_stuck_pages').pluck().get(), 0);
+  } finally { db.close(); }
+});
+
+for (const { name, live, shouldPage } of [
+  { name: 'closed', live: { prState: 'closed', closedAt: at(7), headSha: 'head-b' }, shouldPage: false },
+  { name: 'still open', live: { prState: 'open', headSha: 'head-a' }, shouldPage: true },
+  { name: 'head moved', live: { prState: 'open', headSha: 'head-b' }, shouldPage: false },
+  { name: 'reader returned no evidence', live: null, shouldPage: true },
+  { name: 'reader threw', live: new Error('fixture lookup failure'), shouldPage: true },
+]) {
+  test(`stuck page revalidates a PR when ${name}`, async () => {
+    const db = fixture();
+    try {
+      const pages = [];
+      const reads = [];
+      const options = {
+        deliverAlertFn: async (_, alert) => pages.push(alert.payload),
+        readLivePr: async identity => {
+          reads.push(identity);
+          if (live instanceof Error) throw live;
+          return live;
+        },
+      };
+      await tick(db, 0, options);
+      assert.deepEqual(reads, [], 'no read before the page is due');
+      await tick(db, 8, options);
+      assert.deepEqual(reads, [{ repo: 'example/project', prNumber: 1 }]);
+      assert.deepEqual(pages.map(page => page.headSha), shouldPage ? ['head-a'] : []);
+      assert.deepEqual(db.prepare('SELECT pr_state, closed_at, revision_ref FROM reviewed_prs').get(), {
+        pr_state: live?.prState === 'closed' ? 'closed' : 'open',
+        closed_at: live?.closedAt ?? null,
+        revision_ref: 'head-a',
+      });
+      assert.equal(db.prepare('SELECT COUNT(*) FROM ttm_stuck_pages').pluck().get(), Number(shouldPage));
+      if (shouldPage || live?.prState === 'closed') {
+        await tick(db, 9, options);
+        assert.equal(reads.length, 1, 'no read for a receipted head or terminal row');
+      }
+    } finally { db.close(); }
+  });
 }
 
 test('suppressed review is ownerless after cadence plus margin and pages once per head, across restarts and resolution', async () => {
@@ -145,10 +203,9 @@ test('all existing STUCK kinds page through the same path, and failed delivery r
     await tick(db, 2, { deliverAlertFn: async text => pages.push(text) });
     assert.equal(pages.length, 1);
     // Terminal-but-unmerged uses the same generic STUCK selection too.
-    const { pageTtmStuckFlags } = await import('../src/ttm-owner.mjs');
     await pageTtmStuckFlags(db, [{ repo: 'example/project', prNumber: 2, flagKind: 'terminal_but_unmerged',
       progressClass: 'stuck', details: { headSha: 'head-c' } }],
-    { observedAt: START, deliverAlertFn: async text => pages.push(text) });
+    { observedAt: START, readLivePr: openPr, deliverAlertFn: async text => pages.push(text) });
     assert.match(pages[1], /terminal_but_unmerged/);
     assert.doesNotMatch(pages[1], /undefined/);
   } finally { db.close(); }

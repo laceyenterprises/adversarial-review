@@ -255,6 +255,7 @@ test('overdue pending review alerts use the head-scoped progress event and exclu
   const alerts = [];
   const options = {
     db, rootDir, repos: ['test/repo'], now: Date.parse('2026-01-01T00:05:00.000Z'),
+    readLivePr: async () => null,
     deliverAlert: async (_, alert) => alerts.push(alert),
   };
   await pageOverduePendingReviews(options);
@@ -292,7 +293,7 @@ test('pending pager reserves receipts for overdue reviewer-owned heads', async t
     headSha, fingerprint: 'pending', nextAction: { head: headSha, actor: 'remediator', action: 'remediate' },
   });
   const alerts = [];
-  const options = { db, rootDir, repos: [repo], deliverAlert: async (_, alert) => alerts.push(alert.payload.prNumber) };
+  const options = { db, rootDir, repos: [repo], readLivePr: async () => null, deliverAlert: async (_, alert) => alerts.push(alert.payload.prNumber) };
   const receipts = db.prepare('SELECT pr_number FROM ttm_stuck_pages ORDER BY pr_number').pluck();
   await pageOverduePendingReviews({ ...options, now: Date.parse('2026-01-01T00:05:00.000Z') });
   assert.deepEqual(alerts, [5]);
@@ -320,7 +321,7 @@ test('pending pager respects release time, quota resets and repair custody', asy
   assert.equal(reserveRepairEpoch({ rootDir, repo, prNumber: 4, headSha, ownerKey: 'repair-4',
     cause: 'conflict', now: startedAt }).ok, true);
   const alerts = [];
-  const options = { db, rootDir, repos: [repo], deliverAlert: async (_, alert) => alerts.push(alert.payload.prNumber) };
+  const options = { db, rootDir, repos: [repo], readLivePr: async () => null, deliverAlert: async (_, alert) => alerts.push(alert.payload.prNumber) };
   await pageOverduePendingReviews({ ...options, now: Date.parse(releasedAt) });
   const receipts = db.prepare('SELECT pr_number FROM ttm_stuck_pages ORDER BY pr_number').pluck();
   assert.deepEqual(alerts, []);

@@ -124,6 +124,14 @@ an unreviewed moved head still uses the 480-second first-pass bound rather than
 the 900-second re-review bound. `reviewed_at` remains the original discovery
 anchor used by TTM and latency reports.
 
+## PR lifecycle sync
+
+`reviewed_prs.terminal_sync_pending` is an integer boolean that defaults to zero
+for existing and new rows. Early terminal writes set it atomically with PR
+state. The lifecycle poll includes marked rows to queue closeout work, then
+clears the marker after persisting those obligations. A verified reopening
+clears a pending terminal observation through the lifecycle writer.
+
 ## Draft accounting
 
 `reviewed_prs.is_draft` is an integer boolean, defaulting to zero, added

@@ -182,7 +182,7 @@ export function syncTtmOwnership(db, rows, observedAt) {
   })();
 }
 
-export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt, logger = console }) {
+export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt, readLivePr, logger = console }) {
   if (typeof deliverAlertFn !== 'function') return;
   const attempted = new Set();
   for (const flag of flags.filter(flag => flag.progressClass === 'stuck')) {
@@ -192,6 +192,20 @@ export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt,
     const head = flag.details.headSha || '';
     if (db.prepare('SELECT 1 FROM ttm_stuck_pages WHERE repo = ? AND pr_number = ? AND head_sha = ?')
       .get(flag.repo, flag.prNumber, head)) continue;
+    const { repo, prNumber } = flag;
+    const { fetchLivePRLifecycle, persistPRStateToMirror } = await import('./review-state.mjs');
+    let live;
+    try {
+      live = await (readLivePr ?? fetchLivePRLifecycle)({ repo, prNumber });
+    } catch { /* A failed lookup leaves the existing page eligible. */ }
+    if (live?.prState === 'merged' || live?.prState === 'closed') {
+      try {
+        persistPRStateToMirror(null, { db, repo, prNumber, prState: live.prState,
+          mergedAt: live.mergedAt, closedAt: live.closedAt });
+      } catch (error) { logger.warn?.(`[ttm-owner] terminal PR mirror update failed: ${error.message}`); }
+      continue;
+    }
+    if (live?.prState === 'open' && head && live.headSha && live.headSha !== head) continue;
     const siblings = flags.filter(other => other.progressClass === 'stuck' && other.repo === flag.repo && other.prNumber === flag.prNumber);
     try {
       await deliverAlertFn(`Adversarial-watcher: ${flag.repo}#${flag.prNumber} head=${head || 'unknown'} STUCK: `

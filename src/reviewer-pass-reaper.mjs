@@ -751,7 +751,7 @@ async function pageOverduePendingReviews(options) {
   }
 }
 
-async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAlert, now = Date.now(), log = console }) {
+async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAlert, readLivePr, now = Date.now(), log = console }) {
   const watched = new Set(repos);
   if (watched.size === 0) return;
   ensureTtmOwnerSchema(db);
@@ -797,7 +797,7 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
       details: { headSha, deadlineAt, stallReason: `pending without a running reviewer since deadline ${deadlineAt}` } });
   }
   if (flags.length === 0) return;
-  await pageTtmStuckFlags(db, flags, { deliverAlertFn: deliverAlert, observedAt, logger: log });
+  await pageTtmStuckFlags(db, flags, { deliverAlertFn: deliverAlert, observedAt, readLivePr, logger: log });
 }
 
 export {

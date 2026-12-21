@@ -597,6 +597,13 @@ that could belong to open `reviewing` claims so the normal watcher cycle can
 settle them. A proven older-session mismatch allows pass-only abandonment.
 After admission, an overdue pending row without a running pass is visible
 through the existing progress-stalled operator alert and its durable per-head receipt.
+The shared pager reads GitHub only after a STUCK alert passes per-head dedup.
+Merged or closed PRs update the review mirror and skip delivery. An open PR
+on a different head skips the old page. An unavailable read preserves ordinary
+paging. A successful daemon merge updates the mirror when GitHub confirms the
+validated head in the same attempt. Early terminal writes stay eligible for
+lifecycle sync until the watcher persists the usual closeout obligations.
+Offline fixtures cover these cases.
 Offline coverage in `test/reviewer-timeout.test.mjs` exercises the boot and
 ceiling sweeps and pending alert eligibility.
 The fixtures verify that a fresh release, current-head suppression, a

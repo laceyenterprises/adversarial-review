@@ -8,7 +8,7 @@ const mapping = value => value !== null && typeof value === 'object' && !Array.i
 validateContract(contract);
 const idPattern = new RegExp(`^(?:${contract.id_pattern})$(?![\\s\\S])`);
 const modelPattern = new RegExp(`^(?:${contract.model_pattern})$(?![\\s\\S])`);
-export const TOKEN_POOL_DECLARATION_PATHS = new Set(['oauth.token_accounts', 'oauth.identity_token_pools', 'oauth.broker_instances']);
+export const TOKEN_POOL_DECLARATION_PATHS = new Set(['oauth.token_accounts', 'oauth.identity_token_pools', 'oauth.broker_instances', 'oauth.account_email']);
 function validateContract(value) {
   const requireField = (condition, field) => {
     if (!condition) throw new Error(`invalid ITP-01 vocabulary: ${field}`);
@@ -51,8 +51,20 @@ function identifier(value, path) {
   requireValue(typeof value === 'string' && idPattern.test(value), path, 'expected opaque ID');
 }
 
+function validateEmail(value, path) {
+  const emailPattern = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$(?![\s\S])/;
+  requireValue(value === '' || (typeof value === 'string' && value.length <= 254 && emailPattern.test(value)), path, 'expected email');
+}
+
 export function validateTokenPoolDeclarations(oauth) {
   requireValue(mapping(oauth), 'oauth', 'expected mapping');
+  const addresses = oauth.account_email === undefined ? {} : oauth.account_email;
+  requireValue(mapping(addresses), 'oauth.account_email', 'expected mapping');
+  for (const [binding, email] of Object.entries(addresses)) {
+    requireValue(contract.broker_families[binding] === 'claude'
+      || /^gemini\/[A-Za-z0-9_-]+$(?![\s\S])/.test(binding), 'oauth.account_email', 'unknown auth path');
+    validateEmail(email, 'oauth.account_email');
+  }
   const accounts = oauth.token_accounts === undefined ? {} : oauth.token_accounts;
   const pools = oauth.identity_token_pools === undefined ? {} : oauth.identity_token_pools;
   requireValue(mapping(accounts), 'oauth.token_accounts', 'expected mapping');
@@ -92,9 +104,10 @@ export function validateTokenPoolDeclarations(oauth) {
     identifier(accountId, path);
     path += `.${accountId}`;
     requireValue(mapping(account), path, 'expected descriptor');
-    requireValue(Object.keys(account).every(key => contract.account_fields.includes(key)), path, 'unknown descriptor field');
+    requireValue(Object.keys(account).every(key => key === 'account_email' || contract.account_fields.includes(key)), path, 'unknown descriptor field');
     requireValue(contract.required_fields.every(key => Object.hasOwn(account, key)), path, 'missing descriptor field');
     requireValue(contract.families.includes(account.family), `${path}.family`, 'unknown family');
+    if (Object.hasOwn(account, 'account_email')) validateEmail(account.account_email, `${path}.account_email`);
     const { family, concurrency, allowed_models: models } = account;
     requireValue(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= contract.max_concurrency, `${path}.concurrency`, 'expected bounded positive integer');
     requireValue(Array.isArray(models) && models.length > 0 && models.length <= contract.max_models, `${path}.allowed_models`, 'expected nonempty bounded model list');

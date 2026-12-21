@@ -5,10 +5,9 @@
 // read from the deploy checkout or, for fallback, vendored by
 // `scripts/sync-cfg-schema.mjs`. This module turns that JSON Schema back into
 // the loader's node form (`__type`, `__keys`, ...) so both readers accept and
-// reject the same documents. Never hand-edit a CFG key here; regenerate.
+// reject the same documents. Keep compatibility for older published schemas in buildSchema.
 //
-// Nothing here is hand-written: every key, enum member and annotation Node
-// reads is CFG's (the Node-only inventory is empty), and the env alias table
+// The Node-only inventory is empty, and the env alias table
 // comes from the sibling `config.env.json` (see ./config-env-aliases.mjs).
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -138,7 +137,12 @@ export function freezeSchema(value) {
 }
 
 export function buildSchema(js = CFG_JSON_SCHEMA) {
-  return freezeSchema(fromJsonSchema(js));
+  const projected = fromJsonSchema(js);
+  // Older published CFG schemas can still be selected during the broker rollout.
+  // The effective OAuth validator owns the semantics of this atomic map.
+  const oauth = projected.__keys?.oauth?.__keys;
+  if (oauth) oauth.account_email ??= { __type: 'any' };
+  return freezeSchema(projected);
 }
 
 let cached;

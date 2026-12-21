@@ -1,3 +1,4 @@
+import { codexReviewerAccountForGrounding, readCorporateCodexQuotaCooldown } from './codex-account-routing.mjs';
 import { createExternalContributionHandler } from './watcher-external-contributions.mjs';
 import { externalContributionsEnabled } from './watcher-title-guardrails.mjs';
 import { watcherServiceTokenForRequest, checkReviewServiceIdentityAtBoot, observeReviewServiceToken } from './github-identity-boot.mjs';
@@ -115,7 +116,7 @@ import { reconcileDuplicateFamilyLabels, runDuplicateFamilyCensusForWatcher } fr
 import { runAgyReviewerStartupChecks, warnIfAntigravityReviewerAuthUnavailable } from './watcher-agy-startup-preflight.mjs';
 import { startArgusSecurityDrainForWatcherTick } from './argus-security-drain.mjs';
 import { createCompositeOperatorSurface } from './adapters/operator/index.mjs';
-import { createPrTrustGate } from './untrusted-pr-gate.mjs';
+import { createPrTrustGate, resolveTrustedIdentityAllowlist } from './untrusted-pr-gate.mjs';
 import {
   MERGE_AGENT_DISPATCHED_LABEL,
   OPERATOR_APPROVED_LABEL,
@@ -1273,23 +1274,35 @@ async function pollOnceWithinBudget(
   }
 
   reviewerRefillContexts.clear();
+  let fleetIdentities;
+  const canReviewExternal = () => !readWatcherDrainState().active
+    && (detachedReviewerDispatchTracker.activeCounts().get('__total__') || 0) < reviewerPoolConfig.maxConcurrent;
+  async function externalReviewAccount() {
+    const grounding = await reviewerQuotaPoll.getGrounding();
+    const corporateExhausted = Boolean(readCorporateCodexQuotaCooldown(ROOT));
+    const account = codexReviewerAccountForGrounding(grounding, { corporateExhausted });
+    if (account.hold || account.pooled || (corporateExhausted && account.provider === 'codex-corp')) return null;
+    return account.provider;
+  }
   for (const { domainAdapterSet, repoPath } of domainRepoWork) {
     const domainId = domainAdapterSet.domainId;
     const domainReviewerRuntimeAdapter = domainAdapterSet.reviewerRuntimeAdapter;
     const [owner, repo] = repoPath.split('/');
     const externalEnabled = externalContributionsEnabled(config, repoPath);
+    if (externalEnabled) fleetIdentities ??= resolveTrustedIdentityAllowlist();
     if (externalEnabled && !externalContributionHandler) {
       const runtime = createReviewerRuntimeAdapterByName('cli-direct', {
         rootDir: ROOT, reviewerProcessPath: join(ROOT, 'src', 'external-advisory-reviewer.mjs'),
       });
       externalContributionHandler = createExternalContributionHandler({
         db, rootDir: ROOT, octokit, execFileImpl: execFileAsync,
-        canReview: () => !readWatcherDrainState().active,
-        async spawnReviewer({ repo, prNumber, headSha, sessionUuid, eventId }) {
-          const result = await runtime.spawnReviewer({ model: 'codex', sessionUuid, subjectContext: {
+        async spawnReviewer({ repo, prNumber, headSha, sessionUuid, eventId, codexBrokerProvider }) {
+          const pending = runtime.spawnReviewer({ model: 'codex', sessionUuid, subjectContext: {
             repo, prNumber, reviewerModel: 'codex', reviewerHeadSha: headSha,
-            botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', externalAdvisoryEventId: eventId,
+            botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN', externalAdvisoryEventId: eventId, codexBrokerProvider,
           } });
+          detachedReviewerDispatchTracker.track({ candidate: { repoPath: repo, prNumber, reviewerModel: 'codex' }, promise: pending });
+          const result = await pending;
           if (!result.ok) throw new Error(`reviewer exited with status ${result.exitCode}`);
         },
       });
@@ -1298,9 +1311,12 @@ async function pollOnceWithinBudget(
       octokit,
       repos: [repoPath],
       externalContributions: externalEnabled ? {
-        isExternal: externalContributionHandler.isExternal,
+        classifyAuthor: pr => externalContributionHandler.classifyAuthor(pr, fleetIdentities),
         // Multiple domains may discover the same PR, but the primary owns intake.
-        observe: domainId === WATCHER_PRIMARY_DOMAIN_ID ? externalContributionHandler.observe : () => {},
+        observe: domainId === WATCHER_PRIMARY_DOMAIN_ID
+          ? snapshot => externalContributionHandler.observe(snapshot, { fleetIdentities,
+            canReview: canReviewExternal, reviewAccount: externalReviewAccount })
+          : () => {},
       } : null,
       rootDir: ROOT,
       observeRepository: repository => observeRepositoryIdentity({ db, rootDir: ROOT,

@@ -76,9 +76,9 @@ function refFromPR(repoPath, pr) {
   };
 }
 
-function normalizePRSnapshot(repoPath, pr, externalContribution = false) {
+function normalizePRSnapshot(repoPath, pr, externalAuthorBlock = null) {
   const ref = refFromPR(repoPath, pr);
-  const builderClass = externalContribution ? null : builderClassFromTitle(pr?.title);
+  const builderClass = externalAuthorBlock ? null : builderClassFromTitle(pr?.title);
   const reviewRequests = pr?.reviewRequests;
   return {
     ...ref,
@@ -109,7 +109,7 @@ function normalizePRSnapshot(repoPath, pr, externalContribution = false) {
     updatedAt: pr?.updated_at || pr?.updatedAt ? String(pr.updated_at || pr.updatedAt) : undefined,
     authorRef: pr?.user?.login || pr?.author?.login ? String(pr?.user?.login || pr?.author?.login) : undefined,
     builderClass,
-    ...(externalContribution && { externalContribution: true }),
+    ...(externalAuthorBlock && { externalAuthorBlock }),
   };
 }
 
@@ -316,7 +316,7 @@ function createGitHubPRSubjectAdapter({
     const { repo, prNumber } = parseSubjectExternalId(ref.subjectExternalId);
     const cached = fresh ? null : getFreshCache(ref.subjectExternalId);
     if (cached) return cached;
-    const normalize = pr => normalizePRSnapshot(repo, pr, externalContributions?.isExternal(pr));
+    const normalize = pr => normalizePRSnapshot(repo, pr, externalContributions?.classifyAuthor(pr));
     try {
       const adapterPr = await withAdapterTelemetry('pr_view', {
         repo,
@@ -405,10 +405,11 @@ function createGitHubPRSubjectAdapter({
         const appendSnapshot = async (pr, { authoritativeAuthor = false } = {}) => {
           if (pr.base?.repo?.id) observeRepository?.(pr.base.repo);
           if (externalContributions && !authoritativeAuthor && !prTrustEvidence(repoPath, pr).authorLogin) return;
-          const external = externalContributions?.isExternal(pr);
-          const snapshot = normalizePRSnapshot(repoPath, pr, external);
-          if (external) {
-            externalSnapshots.set(snapshot.subjectExternalId, snapshot);
+          const authorBlock = externalContributions?.classifyAuthor(pr);
+          const snapshot = normalizePRSnapshot(repoPath, pr, authorBlock);
+          if (authorBlock) {
+            setCache(snapshot);
+            if (authorBlock === 'external-contribution') externalSnapshots.set(snapshot.subjectExternalId, snapshot);
             return;
           }
           if (seenSubjectExternalIds.has(snapshot.subjectExternalId)) {
@@ -509,7 +510,11 @@ function createGitHubPRSubjectAdapter({
     async fetchState(ref, options) {
       const snapshot = await fetchPRSnapshot(ref, options);
       const state = stateFromSnapshot(snapshot, { observedAt: now().toISOString() });
-      return externalContributions ? { ...state, externalContribution: snapshot.externalContribution === true } : state;
+      return externalContributions ? {
+        ...state,
+        externalContribution: snapshot.externalAuthorBlock === 'external-contribution',
+        externalAuthorBlock: snapshot.externalAuthorBlock ?? null,
+      } : state;
     },
 
     async fetchContent(ref) {

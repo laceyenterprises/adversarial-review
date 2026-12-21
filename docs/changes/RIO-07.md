@@ -18,4 +18,6 @@ for the labels and opt-in. External and advisory decisions are stored as
 
 Offline fixtures exercise discovery, title edits, restart deduplication,
 maintainer permission, exact-head event binding, advisory request caps and
-merge refusal.
+shared merge eligibility refusal. The remediation fixtures also exercise
+unverified author recovery without intake effects, the fast-merge pending
+disposition, reviewer refill holds, advisory probe pacing and quota deferral.

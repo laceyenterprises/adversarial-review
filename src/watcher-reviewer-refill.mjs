@@ -32,6 +32,7 @@ export function createDurableReviewerRefill({ db, createCandidate, scope = () =>
     ORDER BY id LIMIT ?`);
   return {
     onSettled(candidate) {
+      if (candidate.externalAuthorUnverified) return;
       const row = readRow.get(candidate.repoPath, candidate.prNumber);
       const key = `${candidate.repoPath}#${candidate.prNumber}`;
       if (!isPending(row)) {
@@ -118,6 +119,8 @@ export function createDurableReviewerCandidate(row, { subjectAdapter, context, p
       subjectExternalId: row.subject_external_id || `${row.repo}#${row.pr_number}`,
       revisionRef,
     });
+    candidate.externalAuthorUnverified = subject.externalAuthorBlock === 'external-author-unverified';
+    if (subject.externalAuthorBlock) return { refusal: subject.externalAuthorBlock };
     if (subject.externalContribution) return { refusal: 'external-contribution' };
     // A moved head follows the still-pending request under the row CAS.
     const movedHead = !subject.terminal && subject.headSha && subject.headSha !== revisionRef

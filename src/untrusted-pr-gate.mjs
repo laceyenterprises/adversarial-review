@@ -152,6 +152,7 @@ export function resolveTrustedIdentityAllowlist({
     }
   } catch (err) {
     log.warn?.(`[untrusted-pr-gate] identity registry unreadable; allowlist is empty: ${err?.message || err}`);
+    return new Set();
   }
   return logins;
 }

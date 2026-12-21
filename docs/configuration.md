@@ -88,8 +88,10 @@ grant scopes materialize `[]`, an empty grant with no ambient permission.
 The watcher's `config.json` accepts an `externalContributions` map keyed by
 GitHub repository name. Omit an entry or set it to `false` to use ordinary
 watcher intake. Match repository names case-insensitively. Configure the map
-and restart the watcher to apply it. For example, the following entry opts in
-one repository.
+and restart the watcher and every long-lived closure process that may handle
+the repository. This includes daemon merge, closer dispatch, fast merge and
+finalization. Complete these restarts before relying on the new setting. The
+following entry opts in one repository.
 
 ```json
 {
@@ -100,7 +102,10 @@ one repository.
 ```
 
 The watcher checks the PR author against configured fleet identities before
-reading the title for routing.
+reading the title for routing. A human with repository write access still routes
+as external unless listed in `roles.adversarial.operator_logins`. If the fleet
+registry is unavailable or empty, intake defers without adding a label or
+posting a welcome. Closure defers until the author can be verified.
 Outside contributions from forks and same-repository branches get the
 `external-contribution` label and one welcome comment. Maintainers own closure
 and merge for these PRs. The watcher can create `external-contribution` when
@@ -111,3 +116,9 @@ ready external PR. Each label application is tied to the head where it was
 applied. Removing and applying it again can request a second review for that
 head. Label applications above the two-request head limit are ignored. Advisory
 reviews appear as comments and cannot satisfy the fleet review or merge gate.
+The watcher spaces live advisory probes for an unchanged PR observation by 15
+minutes. A changed head or update timestamp can trigger a fresh probe sooner.
+Each reservation still requires a live head and label event plus current write
+permission. Launch also requires reviewer capacity, a verified Codex account
+with quota available, and no applicable cooldown. Advisory launches currently
+wait when Codex uses the managed token pool.

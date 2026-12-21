@@ -2510,10 +2510,15 @@ one additional advisory review for the same head. Restarts preserve event
 receipts and the PR-wide welcome receipt. Advisory output is a comment. It
 supplies no fleet review or merge evidence. Closure and durable reviewer
 refill independently refuse external subjects carried over from an earlier
-configuration. External routing does not enter the fleet review-row graph.
+configuration. Confirmed external refill refusals hold the unchanged row in
+memory. Unverified author evidence defers without that hold or a routing receipt.
+A fast-merge row stays pending when author evidence is unverified. External
+routing does not enter the fleet review-row graph.
 
-Offline fixtures verify the author decision, one welcome across a restart and
-title edit, maintainer permissions, the advisory cap and merge refusal.
+Offline fixtures exercise author routing and recovery, welcome deduplication,
+maintainer permission, advisory probe pacing and reservation limits, the shared
+live author and merge eligibility predicates, and fast-merge deferral on
+unverified evidence.
 
 <!-- smv:diagrams:start -->
 

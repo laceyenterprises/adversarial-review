@@ -999,6 +999,7 @@ async function processFastMergePR({
   logger = console,
   mergeCapabilityEnforcement = resolveMergeCapabilityEnforcementFromEnv(env),
   mergeCredentialClass = null,
+  readExternalAuthorBlock = externalContributionBlockReason,
 } = {}) {
   if (isMergeDisabledForRepository(disabledRepositories, repo)) {
     updateFastMergeTerminalState(db, { state: FAST_MERGE_BLOCKED_STATE, repo, prNumber,
@@ -1008,12 +1009,13 @@ async function processFastMergePR({
         failureReason: MERGE_DISABLED_FOR_REPOSITORY, refusalReason: MERGE_DISABLED_FOR_REPOSITORY }) });
     return { status: 'blocked', reason: MERGE_DISABLED_FOR_REPOSITORY };
   }
-  const external = await externalContributionBlockReason(repo, prNumber, { execFileImpl: execFileFromGhClient(ghClient), env });
+  const external = await readExternalAuthorBlock(repo, prNumber, { execFileImpl: execFileFromGhClient(ghClient), env });
   if (external) {
     if (external === 'external-contribution') {
       updateFastMergeTerminalState(db, { state: FAST_MERGE_BLOCKED_STATE, repo, prNumber, failureMessage: external });
+      return { status: 'blocked', reason: external };
     }
-    return { status: 'blocked', reason: external };
+    return { status: 'skipped_still_pending', reason: external };
   }
   let exactHeadSha = authorizedHeadSha;
   const firstView = await fetchFastMergePrView({ ghClient, repo, prNumber });

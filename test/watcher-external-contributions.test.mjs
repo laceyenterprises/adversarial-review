@@ -4,11 +4,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitHubPRSubjectAdapter } from '../src/adapters/subject/github-pr/index.mjs';
+import { processFastMergePR } from '../src/fast-merge-processing.mjs';
+import { createDurableReviewerCandidate, createDurableReviewerRefill } from '../src/watcher-reviewer-refill.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
-import { openReviewStateDb } from '../src/review-state.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { createPrTrustGate } from '../src/untrusted-pr-gate.mjs';
 import { createExternalContributionHandler } from '../src/watcher-external-contributions.mjs';
-import { externalContributionBlockReason, externalContributionsEnabled, isExternalContribution, routePR } from '../src/watcher-title-guardrails.mjs';
+import { externalContributionBlockReason, externalContributionsEnabled, externalAuthorBlockReason, routePR } from '../src/watcher-title-guardrails.mjs';
 
 const repo = 'example-org/example-project';
 const fleet = new Set(['build-app[bot]']);
@@ -19,6 +21,7 @@ const routeOptions = { env: {}, topPath: '/dev/null', geminiReviewerMode: 'alway
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'external-contribution-'));
   let db = openReviewStateDb(rootDir);
+  ensureReviewStateSchema(db);
   t.after(() => {
     db.close();
     rmSync(rootDir, { recursive: true, force: true });
@@ -27,9 +30,10 @@ function fixture(t) {
     user: { login: 'contributor', type: 'User' }, author_association: 'MEMBER', labels: [],
     head: { sha: head, repo: { full_name: 'contributor/example-project' } } };
   const reviews = [], labels = [], comments = [];
-  let event = null;
+  let event = null, handler, identities = fleet, time = 0, account = 'codex';
+  let liveReads = 0, timelineReads = 0;
   const gateway = { rest: {
-    pulls: { list: async () => ({ data: [pr] }), get: async () => ({ data: pr }) },
+    pulls: { list: async () => ({ data: [pr] }), get: async () => { liveReads++; return { data: pr }; } },
     repos: { getCollaboratorPermissionLevel: async ({ username }) => ({ data: { permission: username === 'maintainer' ? 'write' : 'read' } }) },
     issues: {
       getLabel: async () => ({}),
@@ -41,31 +45,42 @@ function fixture(t) {
   } };
   const unexpectedExec = async () => { throw new Error('unexpected GitHub subprocess'); };
   function adapter(config = enabled) {
-    const externalContributions = externalContributionsEnabled(config, repo) ? createExternalContributionHandler({
-      db, rootDir, octokit: gateway, execFileImpl: unexpectedExec, fleetIdentities: fleet,
+    if (externalContributionsEnabled(config, repo)) handler ??= createExternalContributionHandler({
+      db, rootDir, octokit: gateway, execFileImpl: unexpectedExec, resolveFleetIdentities: () => identities, now: () => time,
       spawnReviewer: async request => { reviews.push(request); return { ok: true, verdict: 'settled-success' }; },
-      canReview: () => true, fetchLabelEvent: async () => event,
-    }) : null;
+      fetchLabelEvent: async () => { timelineReads++; return event; },
+    });
+    const externalContributions = externalContributionsEnabled(config, repo) ? {
+      classifyAuthor: handler.classifyAuthor,
+      observe: snapshot => handler.observe(snapshot, { canReview: () => true, reviewAccount: async () => account }),
+    } : null;
     return createGitHubPRSubjectAdapter({ octokit: gateway, repos: [repo], rootDir, env: {},
       execFileImpl: unexpectedExec, externalContributions, prTrustGate: createPrTrustGate({ allowlist: fleet }) });
   }
-  return { pr, adapter, labels, comments, reviews, query: () => db.prepare('SELECT * FROM external_contribution_routes').all(),
+  return { pr, adapter, labels, comments, reviews, get db() { return db; },
+    reads: () => [liveReads, timelineReads],
+    advance: ms => { time += ms; },
+    setIdentities: value => { identities = value; },
+    setAccount: value => { account = value; },
+    query: () => db.prepare('SELECT * FROM external_contribution_routes').all(),
     restart({ lostDeliveryReceipt = false } = {}) {
       if (lostDeliveryReceipt) db.exec('DELETE FROM comment_deliveries');
       db.close();
+      handler = null;
       db = openReviewStateDb(rootDir);
     },
     request(actor, id, headSha = pr.head.sha) {
       if (!pr.labels.some(label => label.name === 'agent-review')) pr.labels.push({ name: 'agent-review' });
       event = { id, actor, actorType: 'User', headSha };
+      pr.updated_at = String(id);
     },
   };
 }
 
 test('only configured fleet identities get fleet routing on an opted-in repository', () => {
-  assert.equal(isExternalContribution({ author: { login: 'app/build-app' } }, fleet), false);
-  assert.equal(isExternalContribution({ user: { login: 'build-app', type: 'User' } }, fleet), true);
-  assert.equal(isExternalContribution({ user: { login: 'dependabot[bot]', type: 'Bot' } }, fleet), true);
+  assert.equal(externalAuthorBlockReason({ author: { login: 'app/build-app' } }, fleet), null);
+  assert.equal(externalAuthorBlockReason({ user: { login: 'build-app', type: 'User' } }, fleet), 'external-contribution');
+  assert.equal(externalAuthorBlockReason({ user: { login: 'dependabot[bot]', type: 'Bot' } }, fleet), 'external-contribution');
 });
 
 test('fleet authors still use the malformed title guardrail with the setting on', async t => {
@@ -143,4 +158,87 @@ test('only a maintainer can request advisory review, with two distinct applicati
   assert.deepEqual(evaluateMergeEligibility(clean), { eligible: true, reasons: [] });
   assert.deepEqual(evaluateMergeEligibility({ ...clean, externalContributionBlock: block }),
     { eligible: false, reasons: ['external-contribution'] });
+});
+
+test('missing fleet identity evidence defers intake and fast merge until the registry recovers', async t => {
+  const f = fixture(t);
+  f.pr.user = { login: 'build-app[bot]', type: 'Bot' };
+  f.pr.head.repo.full_name = repo;
+  f.setIdentities(new Set());
+  assert.deepEqual(await f.adapter().discoverSubjects(), []);
+  assert.deepEqual(f.labels, []);
+  assert.deepEqual(f.comments, []);
+  assert.deepEqual(f.query(), []);
+  const ref = { subjectExternalId: `${repo}#12` };
+  assert.equal((await f.adapter().fetchState(ref)).externalAuthorBlock, 'external-author-unverified');
+
+  f.db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, review_status)
+    VALUES (?, 12, '2026-12-21', 'codex', 'fast_merge_skipped', 'fast_merge_skipped')`).run(repo);
+  const result = await processFastMergePR({
+    db: f.db, repo, prNumber: 12, authorizedHeadSha: head, env: {},
+    ghClient: async () => assert.fail('Fast merge must defer before transport'),
+    readExternalAuthorBlock: (repository, prNumber) => externalContributionBlockReason(repository, prNumber, {
+      config: enabled, fleetIdentities: new Set(), env: {}, repoCredentialResolved: true,
+      execFileImpl: async () => ({ stdout: JSON.stringify({ user: f.pr.user }) }),
+    }),
+  });
+  assert.deepEqual(result, { status: 'skipped_still_pending', reason: 'external-author-unverified' });
+  const row = f.db.prepare('SELECT pr_state, review_status, failure_message FROM reviewed_prs').get();
+  assert.deepEqual(row, { pr_state: 'fast_merge_skipped', review_status: 'fast_merge_skipped', failure_message: null });
+
+  f.setIdentities(fleet);
+  assert.equal((await f.adapter().discoverSubjects()).length, 1);
+  assert.equal((await f.adapter().fetchState(ref)).externalAuthorBlock, null);
+});
+
+test('an unchanged head and label observation skips both advisory reads until the probe interval expires', async t => {
+  const f = fixture(t);
+  f.request('maintainer', 'first');
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.reads(), [1, 1]);
+  f.advance(5 * 60_000);
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.reads(), [1, 1]);
+  f.advance(10 * 60_000);
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.reads(), [2, 2]);
+  assert.equal(f.reviews.length, 1);
+  f.request('maintainer', 'second');
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.reads(), [3, 3]);
+  assert.deepEqual(f.reviews.map(review => review.eventId), ['first', 'second']);
+});
+
+test('quota deferral preserves the label event and per-head budget', async t => {
+  const f = fixture(t);
+  f.setAccount(null);
+  f.request('maintainer', 'first');
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.reviews, []);
+  assert.deepEqual(f.query().map(row => row.routing), ['external']);
+  f.setAccount('codex-corp');
+  f.advance(15 * 60_000);
+  await f.adapter().discoverSubjects();
+  assert.equal(f.reviews[0].codexBrokerProvider, 'codex-corp');
+  assert.deepEqual(f.query().map(row => row.routing), ['external', 'advisory']);
+});
+
+test('durable refill holds a confirmed external row and retries an unverified author', async t => {
+  const f = fixture(t);
+  f.db.prepare(`INSERT INTO reviewed_prs (repo, pr_number, revision_ref, reviewed_at, reviewer, review_status)
+    VALUES (?, 12, ?, '2026-12-21', 'codex', 'pending')`).run(repo, head);
+  const refill = createDurableReviewerRefill({ db: f.db, createCandidate: row => createDurableReviewerCandidate(row, {
+    subjectAdapter: { fetchState: ref => f.adapter().fetchState(ref) },
+    context: { hasPriorPostedReview: () => false },
+    processSubject: () => assert.fail('The author refusal must precede fleet admission'),
+  }) });
+  f.setIdentities(new Set());
+  const [unverified] = refill.refill([]);
+  assert.equal((await unverified.run()).reason, 'external-author-unverified');
+  refill.onSettled(unverified);
+  f.setIdentities(fleet);
+  const [external] = refill.refill([]);
+  assert.equal((await external.run()).reason, 'external-contribution');
+  refill.onSettled(external);
+  assert.deepEqual(refill.refill([]), []);
 });

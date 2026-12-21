@@ -33,16 +33,17 @@ function externalContributionsEnabled(config, repository) {
   );
 }
 
-function isExternalContribution(pr, fleetIdentities) {
+function externalAuthorBlockReason(pr, fleetIdentities) {
   const { authorLogin } = prTrustEvidence(null, pr);
-  return !fleetIdentities.has(authorLogin);
+  if (!authorLogin || !fleetIdentities.size) return 'external-author-unverified';
+  return fleetIdentities.has(authorLogin) ? null : 'external-contribution';
 }
 
 // Used by independent closure paths that can encounter pre-existing review rows.
-function externalContributionBlocksAutomation(repo, pr, { config, fleetIdentities } = {}) {
+function externalContributionBlockForPr(repo, pr, { config, fleetIdentities } = {}) {
   config ??= readWatcherConfig();
-  return externalContributionsEnabled(config, repo)
-    && isExternalContribution(pr, fleetIdentities ?? resolveTrustedIdentityAllowlist());
+  if (!externalContributionsEnabled(config, repo)) return null;
+  return externalAuthorBlockReason(pr, fleetIdentities ?? resolveTrustedIdentityAllowlist());
 }
 
 async function externalContributionBlockReason(repo, prNumber, {
@@ -56,8 +57,7 @@ async function externalContributionBlockReason(repo, prNumber, {
     const { stdout } = await meteredExecFile(execFileImpl, 'gh', ['api', `repos/${repo}/pulls/${Number(prNumber)}`, '--jq', '{user}'], {
       timeout: timeoutMs, maxBuffer: 64 * 1024, env, signal, repoCredentialResolved,
     });
-    return externalContributionBlocksAutomation(repo, JSON.parse(stdout), { config, fleetIdentities })
-      ? 'external-contribution' : null;
+    return externalContributionBlockForPr(repo, JSON.parse(stdout), { config, fleetIdentities });
   } catch {
     return 'external-author-unverified';
   }
@@ -101,8 +101,8 @@ export {
   REQUIRED_PREFIXES,
   buildMalformedTitleFailureComment,
   externalContributionBlockReason,
-  externalContributionBlocksAutomation,
+  externalAuthorBlockReason,
+  externalContributionBlockForPr,
   externalContributionsEnabled,
-  isExternalContribution,
   routePR,
 };

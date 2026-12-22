@@ -63,7 +63,7 @@ export function validateTokenPoolDeclarations(oauth) {
   for (const [binding, email] of Object.entries(addresses)) {
     requireValue(contract.broker_families[binding] === 'claude'
       || /^gemini\/[A-Za-z0-9_-]+$(?![\s\S])/.test(binding), 'oauth.account_email', 'unknown auth path');
-    validateEmail(email, 'oauth.account_email');
+    validateEmail(email, `oauth.account_email.${binding}`);
   }
   const accounts = oauth.token_accounts === undefined ? {} : oauth.token_accounts;
   const pools = oauth.identity_token_pools === undefined ? {} : oauth.identity_token_pools;
@@ -104,6 +104,7 @@ export function validateTokenPoolDeclarations(oauth) {
     identifier(accountId, path);
     path += `.${accountId}`;
     requireValue(mapping(account), path, 'expected descriptor');
+    // Temporary Node rollout allowance pending publication by the ITP owner.
     requireValue(Object.keys(account).every(key => key === 'account_email' || contract.account_fields.includes(key)), path, 'unknown descriptor field');
     requireValue(contract.required_fields.every(key => Object.hasOwn(account, key)), path, 'missing descriptor field');
     requireValue(contract.families.includes(account.family), `${path}.family`, 'unknown family');

@@ -5,9 +5,9 @@
 // read from the deploy checkout or, for fallback, vendored by
 // `scripts/sync-cfg-schema.mjs`. This module turns that JSON Schema back into
 // the loader's node form (`__type`, `__keys`, ...) so both readers accept and
-// reject the same documents. Keep compatibility for older published schemas in buildSchema.
+// reject the same documents. Never hand-edit a bundled CFG key here; regenerate.
 //
-// The Node-only inventory is empty, and the env alias table
+// The bundled Node-only inventory is empty, and the env alias table
 // comes from the sibling `config.env.json` (see ./config-env-aliases.mjs).
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -137,12 +137,7 @@ export function freezeSchema(value) {
 }
 
 export function buildSchema(js = CFG_JSON_SCHEMA) {
-  const projected = fromJsonSchema(js);
-  // Older published CFG schemas can still be selected during the broker rollout.
-  // The effective OAuth validator owns the semantics of this atomic map.
-  const oauth = projected.__keys?.oauth?.__keys;
-  if (oauth) oauth.account_email ??= { __type: 'any' };
-  return freezeSchema(projected);
+  return freezeSchema(fromJsonSchema(js));
 }
 
 let cached;
@@ -179,12 +174,16 @@ export function schemaForConfig(path) {
       failure = 'invalid schema';
       const digest = createHash('sha256').update(bytes).digest('hex');
       if (compiledContract?.digest !== digest) {
-        const schema = buildSchema(JSON.parse(bytes));
+        const schema = fromJsonSchema(JSON.parse(bytes));
         if (!schema.__strict || !schema.__keys?.version?.__enum?.includes(SCHEMA_VERSION)
           || !osgArmFields(schema)) {
           throw new Error('invalid config contract shape');
         }
-        compiledContract = { schema, digest };
+        // Temporary deploy-checkout exception for older CFG contracts. The
+        // effective OAuth validator checks the map and redacts address values.
+        const oauth = schema.__keys?.oauth?.__keys;
+        if (oauth) oauth.account_email ??= { __type: 'any' };
+        compiledContract = { schema: freezeSchema(schema), digest };
       }
       logSchemaOnce(`schema source=contract sha256=${digest} path=${JSON.stringify(path)}`);
       return compiledContract.schema;

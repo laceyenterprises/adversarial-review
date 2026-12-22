@@ -357,8 +357,8 @@ test('execGhWithRetry preserves Node timeout metadata for a silent subprocess', 
   });
 });
 
-for (const remoteMerged of [true, false]) {
-  test(`silent watcher merge timeout rechecks live state (merged=${remoteMerged})`, async t => {
+for (const [remoteMerged, abort] of [[true, false], [false, false], [true, true], [false, true]]) {
+  test(`watcher merge timeout rechecks live state (merged=${remoteMerged}, abort=${abort})`, async t => {
     const rootDir = mkdtempSync(join(tmpdir(), 'daemon-merge-timeout-'));
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const h = makeHarness();
@@ -375,6 +375,10 @@ for (const remoteMerged of [true, false]) {
       execFileImpl: async (_file, args) => {
         calls.push('merge');
         if (++mergeCalls > 1) assert.equal(calls.at(-2), 'live-open');
+        if (abort && mergeCalls > 1) return { stdout: '', stderr: '' };
+        if (abort) throw Object.assign(new Error('The operation was aborted'), {
+          name: 'AbortError', killed: true, signal: 'SIGTERM',
+        });
         const message = `Command failed: gh ${args.join(' ')}\n`;
         throw Object.assign(new Error(message), { killed: true, signal: 'SIGTERM', code: null, stderr: '', stdout: '' });
       },
@@ -387,10 +391,10 @@ for (const remoteMerged of [true, false]) {
         },
       })),
     });
-    assert.equal(result.merged, remoteMerged);
+    assert.equal(result.merged, remoteMerged || abort);
     assert.deepEqual(calls.slice(0, 3), ['live-open', 'merge', remoteMerged ? 'live-merged' : 'live-open']);
     assert.equal(mergeCalls, remoteMerged ? 1 : 2);
-    if (!remoteMerged) {
+    if (!remoteMerged && !abort) {
       assert.equal(result.reason, 'merge-retry-budget-exhausted');
       assert.deepEqual(h.auditStore.get(`o/r#7@${HEAD}`).attempts.at(-1).mergeDiagnostics,
         { exitCode: null, signal: 'SIGTERM', stderr: '', stdout: '' });
@@ -1060,6 +1064,48 @@ test('unexpected exception after lease acquisition still releases lease', async 
   assert.equal(h.calls.acquire, 1);
   assert.equal(h.calls.release, 1, 'lease released by outer finally');
   assert.equal(h.calls.merge, 0);
+});
+
+test('a merge subprocess abort leaves the same head eligible for another attempt', async () => {
+  const abort = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  const h = makeHarness({ mergeResults: [abort, { exitCode: 0 }] });
+  const first = await attemptDaemonCleanMerge(baseArgs(h, { retryCap: 1 }));
+  const next = await attemptDaemonCleanMerge(baseArgs(h));
+  assert.deepEqual(
+    [classifyDaemonMergeError(abort), first.reason, first.permanent, next.disposition, next.reason],
+    ['retryable', 'merge-retry-budget-exhausted', false, DAEMON_MERGE_DISPOSITION.MERGED, 'merged'],
+  );
+});
+
+test('aborting the held lease during a merge yields without another click or permanent failure', async () => {
+  const h = makeHarness();
+  const controller = new AbortController();
+  const result = await attemptDaemonCleanMerge(baseArgs(h, {
+    signal: controller.signal,
+    runMergeImpl: async () => {
+      h.calls.merge += 1;
+      controller.abort();
+      throw controller.signal.reason;
+    },
+  }));
+  assert.deepEqual([result.disposition, result.reason, result.permanent],
+    [DAEMON_MERGE_DISPOSITION.DEFERRED, 'operation-aborted', false]);
+  assert.equal(h.calls.merge, 1);
+  assert.deepEqual(h.calls.sleeps, []);
+  assert.equal(h.calls.auditAppends.length, 0);
+  assert.deepEqual(h.releaseOutcome, { merged: false, terminal: false, yielded: true, reason: 'operation-aborted' });
+  assert.equal((await attemptDaemonCleanMerge(baseArgs(h))).merged, true);
+});
+
+test('only an abort diagnostic releases a legacy unclassified audit bar', async () => {
+  const h = makeHarness({ mergeResults: [new Error('unknown merge failure'), { exitCode: 0 }] });
+  const result = await attemptDaemonCleanMerge(baseArgs(h));
+  assert.deepEqual([result.reason, result.permanent], ['unclassified-merge-failure', true]);
+  assert.equal((await attemptDaemonCleanMerge(baseArgs(h))).reason, 'prior-daemon-terminal-failure');
+
+  const last = h.auditStore.get(`o/r#7@${HEAD}`).attempts.at(-1);
+  last.mergeDiagnostics.stderr = 'The operation was aborted';
+  assert.equal((await attemptDaemonCleanMerge(baseArgs(h))).merged, true);
 });
 
 test('retryable failures exhaust the bounded budget → fail closed (non-permanent), one audit', async () => {

@@ -1794,6 +1794,12 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 
 ## MSM two-path merge authority (current)
 
+The daemon yields its lease when the owner signal cancels a merge call.
+A subprocess abort under a live lease retries within the existing cap, after
+rereading the exact head and checking whether GitHub already merged it.
+An abort diagnostic in a legacy unclassified daemon audit allows another
+attempt on the same head.
+
 When a daemon or closer merge subprocess is killed or signaled without output,
 the bounded merge loop re-reads the live PR before retrying. A merge already
 completed at the validated head settles as merged. Historical daemon refusals

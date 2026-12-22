@@ -6363,7 +6363,14 @@ function runRescueDescendantFixture({ additionalPass = '', verify, clearRevision
 
 test('A descendant without its own publication or verdict gets one verdict-only review', () => {
   runRescueDescendantFixture({
-    additionalPass: `assert.equal(deliveredCount(), 0);`,
+    additionalPass: `
+      assert.equal(deliveredCount(), 0);
+      const insertPass = db.prepare(\`INSERT INTO reviewer_passes(repo,pr_number,attempt_number,reviewer_class,
+        pass_kind,started_at,ended_at,status,head_sha,gh_comment_id,body_md,body_captured_at)
+        VALUES (?,101,50,'claude',?,?,?,'completed',?,?,?,?)\`);
+      insertPass.run(repo, 'first-pass', completedAt, completedAt, reviewed, 'RV_prior', body, completedAt);
+      insertPass.run(repo, 'remediation', completedAt, completedAt, reviewed, 'IC_remediation', 'Remediator reply', completedAt);
+    `,
     verify: `
       assert.equal(row().rereview_reason, 'system-exhausted-head-verdict:' + rescue);
       assert.equal(row().revision_ref, rescue);
@@ -6371,6 +6378,7 @@ test('A descendant without its own publication or verdict gets one verdict-only 
       assert.equal(spawns().length, 1);
       const { subjectContext } = spawns()[0];
       assert.equal(subjectContext.reviewerHeadSha, rescue);
+      assert.equal(subjectContext.primaryReversalReview?.previousReview, body);
       assert.equal(subjectContext.verdictOnly, true);
       assert.equal(subjectContext.reviewAttemptNumber, 5);
       assert.equal(subjectContext.maxRemediationRounds, 2);

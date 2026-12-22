@@ -4530,7 +4530,8 @@ async function runReviewSubjectPhases(entry, ctx) {
               ? { headSha: reviewerHeadSha, reviewedHead: priorHead, unavailable: true } : null);
             if (reversalReview?.reviewedHead) {
               const prior = db.prepare(`SELECT body_md FROM reviewer_passes WHERE repo = ? AND pr_number = ?
-                AND head_sha = ? AND status = 'completed' AND gh_comment_id IS NOT NULL
+                AND head_sha = ? AND pass_kind IN ('first-pass', 'rereview')
+                AND status = 'completed' AND gh_comment_id IS NOT NULL
                 ORDER BY attempt_number DESC LIMIT 1`).get(repoPath, prNumber, reversalReview.reviewedHead);
               if (prior?.body_md) reversalReview = { ...reversalReview, previousReview: prior.body_md.slice(0, 12000) };
             }

@@ -109,9 +109,12 @@ test('HAMCLOSE-03 legacy hammer handoff authorizes only one exact-head review at
   updateAmaCloserLease({ ...identity, status: 'handed-to-review' }); // Legacy receipt fixture.
   const reviewRow = { rereview_requested_at: '2026-10-12T06:15:00Z', revision_ref: headSha, rereview_reason: `system-orphan-head-review:${headSha}` };
   assert.equal(hammerHandoffReviewBypass({ ...identity, db, row: reviewRow }), true);
-  db.prepare(`INSERT INTO reviewer_passes(pass_id,repo,pr_number,attempt_number,reviewer_class,pass_kind,
-    started_at,status,head_sha) VALUES (7,?,8143,7,'gemini','rereview',?,'running',?)`)
-    .run(repo, new Date(Date.now() + 1000).toISOString(), headSha);
+  const startedAt = new Date(Date.now() + 1000).toISOString();
+  const insertPass = db.prepare(`INSERT INTO reviewer_passes(repo,pr_number,attempt_number,reviewer_class,pass_kind,
+    started_at,status,head_sha) VALUES (?,8143,7,'gemini',?,?,'running',?)`);
+  insertPass.run(repo, 'remediation', startedAt, headSha);
+  assert.equal(hammerHandoffReviewBypass({ ...identity, db, row: reviewRow }), true);
+  insertPass.run(repo, 'rereview', startedAt, headSha);
   assert.equal(hammerHandoffReviewBypass({ ...identity, db, row: reviewRow }), false);
 });
 

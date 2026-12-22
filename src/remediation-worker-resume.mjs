@@ -17,10 +17,11 @@ function requeueForWorkspaceResume({ rootDir, jobPath, job, requeuedAt, retryRea
   return { action: 'requeued', reason: 'worker-killed-resume', job: requeued.job, jobPath: requeued.jobPath };
 }
 
-function requeueRemediationCustodyHold({ rootDir, jobPath, requeuedAt, evidence }) {
+function requeueRemediationCustodyHold({ rootDir, jobPath, requeuedAt, evidence, custodyRecheck = false }) {
+  const observedAt = Number.isFinite(Date.parse(requeuedAt)) ? requeuedAt : new Date().toISOString();
   const requeued = requeueInProgressFollowUpJobForRetry({
-    rootDir, jobPath, requeuedAt, allowDirectWorkerRetry: true, chargeRetryBudget: false,
-    retryAfterOverride: new Date(Date.parse(requeuedAt) + 60_000).toISOString(),
+    rootDir, jobPath, requeuedAt: observedAt, allowDirectWorkerRetry: true, chargeRetryBudget: false,
+    custodyRecheck,
     retryReason: 'Factory custody deferred remediation publication.',
     retryMetadata: { ...evidence, code: FACTORY_CUSTODY_HOLD },
   });

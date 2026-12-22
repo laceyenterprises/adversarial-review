@@ -9,6 +9,7 @@ import { meteredExecFile, meteredExecFileSync } from '../src/metered-gh.mjs';
 import { hammerNetworkCall } from '../src/ama/hammer-api-network.mjs';
 import { publishHammerTree } from '../src/ama/hammer-api-publish.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
+import { maybeDispatchAmaCloser } from '../src/ama/dispatch-closer.mjs';
 import { postExactHeadReview } from '../src/reviewer-exact-head-post.mjs';
 import { clearPendingReviewsForSelf } from '../src/reviewer-pre-write.mjs';
 
@@ -382,6 +383,28 @@ test('AMA holds skip orphan and automated recovery before any accounting', async
   });
   assert.equal(result.outcome, 'ama-pending');
   assert.equal(dispatches, 1);
+});
+
+test('AMA custody admission defers an eligible closer before launch', async t => {
+  const { dir } = custodyConfig(t);
+  const previous = process.env.AGENT_OS_DEPLOY_CHECKOUT;
+  process.env.AGENT_OS_DEPLOY_CHECKOUT = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.AGENT_OS_DEPLOY_CHECKOUT;
+    else process.env.AGENT_OS_DEPLOY_CHECKOUT = previous;
+  });
+  const bin = join(dir, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
+  const result = await maybeDispatchAmaCloser({
+    cfg: { enabled: true },
+    dispatchContext: { rootDir: dir, repo: 'example/pilot', prNumber: 7 },
+    prMetadata: { prState: 'open', headSha: 'b'.repeat(40), mergeableState: 'CLEAN' },
+    execFileImpl: () => assert.fail('custody admission must precede closer launch'),
+  });
+  assert.equal(result.reason, 'factory-custody-held');
+  assert.equal(result.dispatched, false);
+  assert.equal(result.skipMergeAgent, true);
 });
 
 test('hammer custody holds are raised before recording mutation or running transport', async t => {

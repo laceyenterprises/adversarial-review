@@ -2606,9 +2606,11 @@ deadline. A restart can settle an intent with a pending invocation checkpoint.
 An intent whose transport may have started still requires reconciliation,
 including a hammer retry blocked by custody after an earlier write attempt.
 Remediation publication, auth recovery and OSS readiness return held jobs to
-`pending` and retain local commits. The DIRTY remediation sweep checks custody
-before fetching or attempting the trial merge and backs off from one minute to
-30 minutes. These holds preserve both the round and transient retry budgets.
+`pending` and retain local commits. Repeated publication custody checks double
+the delay from one minute to a 30-minute cap and update the latest receipt
+without writing worker-pass or round ledger entries. The DIRTY remediation
+sweep uses the same delay range and checks custody before fetching or attempting
+the trial merge. These holds preserve both the round and transient retry budgets.
 
 <!-- smv:diagrams:start -->
 

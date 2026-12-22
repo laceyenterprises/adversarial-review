@@ -48,7 +48,8 @@ done
 [ -n "${HAM_RUN_DIR:-}" ] && [ -d "$HAM_RUN_DIR" ] || { echo 'merge close: export HAM_RUN_DIR first' >&2; exit 64; }
 [ ! -e "$HAM_RUN_DIR/close-result.json" ] || rm -f "$HAM_RUN_DIR/close-result.json"
 # Capture custody scope alongside the existing validation-plan read. The
-# controller needs no policy subprocess or push-URL lookup for an empty scope.
+# controller re-reads config before writes. An empty scope skips the HQ policy
+# subprocess and push-URL lookup.
 # JSON null carries unknown custody through the push and merge checks.
 MERGE_CLOSE_INPUT=$("$MERGE_NODE" --input-type=module - "$MERGE_CLOSE_ROOT" "$MERGE_COMMANDS_FILE" <<'NODE'
 import { readFileSync } from 'node:fs';

@@ -14,6 +14,8 @@ import { publishRemediation, runRemediationPublicationCommand } from '../src/rem
 import { findingNamedPaths, formatScopeAdmissions, readRemediationJobFindingPaths, readScopeDisclosure, observeRemediationScope, scopePublicationCandidate } from '../src/remediation-scope.mjs';
 import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github-pr-comments/pr-comments.mjs';
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
+import { requeueRemediationCustodyHold } from '../src/remediation-worker-resume.mjs';
+import { openReviewStateDb } from '../src/review-state.mjs';
 import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
 import { preserveUnpushedCommit, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
@@ -179,6 +181,23 @@ test('publisher CLI reports a custody hold and reconciliation refunds the round 
   assert.equal(reconciled.job.remediationPlan.currentRound, 0);
   assert.equal(reconciled.job.remediationPlan.transientRetries, spawned.job.remediationPlan.transientRetries);
   assert.equal(reconciled.job.remediationPlan.retryHistory.at(-1).retryMetadata.localCommit, candidate);
+  const plan = reconciled.job.remediationPlan;
+  const firstHold = plan.retryHistory.at(-1);
+  const db = openReviewStateDb(f.root);
+  t.after(() => db.close());
+  const passes = db.prepare("SELECT status, ended_at FROM reviewer_passes WHERE pass_kind = 'remediation'");
+  const originalPasses = passes.all();
+  assert.equal(originalPasses.length, 1);
+  assert.equal(originalPasses[0].status, 'cancelled');
+  const recheck = claimNextFollowUpJob({ rootDir: f.root, claimedAt: plan.retryAfter });
+  const repeated = requeueRemediationCustodyHold({ rootDir: f.root, jobPath: recheck.jobPath,
+    requeuedAt: plan.retryAfter, custodyRecheck: true, evidence: firstHold.retryMetadata });
+  const repeatedPlan = repeated.job.remediationPlan;
+  assert.equal(Date.parse(repeatedPlan.retryAfter) - Date.parse(plan.retryAfter), 120_000);
+  assert.equal(repeatedPlan.retryHistory.length, plan.retryHistory.length);
+  assert.deepEqual(repeatedPlan.retryHistory.at(-1).worker, firstHold.worker);
+  assert.deepEqual(repeatedPlan.retryHistory.at(-1).retryMetadata, firstHold.retryMetadata);
+  assert.deepEqual(passes.all(), originalPasses);
   assert.equal(f.git('rev-parse', 'HEAD'), candidate);
   assert.equal(f.git('--git-dir', f.remote, 'rev-parse', 'refs/heads/topic'), f.previousHead);
 });

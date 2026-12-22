@@ -8787,11 +8787,13 @@ for (const custodyHeld of [false, true]) test(`consumeNextFollowUpJob ${
 
       const commands = [];
       let committed = false;
+      let observedAt = '2026-04-21T10:00:00.000Z';
       const consume = () => consumeNextFollowUpJob({
           guardStackedBaseImpl: async () => null,
           rootDir,
           promptTemplate: 'You are a remediation worker.',
-          now: () => '2026-04-21T10:00:00.000Z',
+          now: () => observedAt,
+          resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open' }),
           execFileImpl: async (command, args, options = {}) => {
             commands.push([command, ...args]);
             if (command === 'git' && args[0] === 'clone') {
@@ -8870,6 +8872,28 @@ for (const custodyHeld of [false, true]) test(`consumeNextFollowUpJob ${
         assert.equal(result.job.remediationPlan.retryHistory.at(-1).retryMetadata.localCommit, 'abc123');
         assert.equal(committed, true);
         assert.equal(commands.some(entry => entry[0] === 'git' && ['push', 'reset', 'clean'].includes(entry[3])), false);
+        assert.equal(requests.find(entry => entry.url === '/v1/dispatch'), undefined);
+        const initialCommandCount = commands.length;
+        let held = result;
+        for (const [index, minutes] of [1, 2, 4, 8, 16, 30, 30].entries()) {
+          if (index > 0) {
+            observedAt = held.job.remediationPlan.retryAfter;
+            held = await consume();
+            assert.equal(held.reason, 'factory-custody-held');
+          }
+          const plan = held.job.remediationPlan;
+          assert.equal(Date.parse(plan.retryAfter) - Date.parse(observedAt), minutes * 60_000);
+          assert.equal(plan.retryHistory.length, 1);
+          assert.equal(plan.retryHistory[0].retryMetadata.ossReadiness.commitSha, 'abc123');
+          assert.equal(plan.currentRound, 0);
+          assert.equal(plan.transientRetries, created.job.remediationPlan.transientRetries);
+          if (minutes === 1) {
+            observedAt = new Date(Date.parse(plan.retryAfter) - 1).toISOString();
+            assert.equal((await consume()).consumed, false);
+            assert.equal(readFollowUpJob(held.jobPath).remediationPlan.retryAfter, plan.retryAfter);
+          }
+        }
+        assert.equal(commands.length, initialCommandCount);
         assert.equal(requests.find(entry => entry.url === '/v1/dispatch'), undefined);
         return;
       }

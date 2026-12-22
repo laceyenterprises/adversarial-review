@@ -3244,7 +3244,7 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
       const hold = await factoryCustodyHold(claimed.job.repo, 'remediation-publication-resume');
       if (hold) {
         const requeued = requeueRemediationCustodyHold({ rootDir, jobPath: claimed.jobPath, requeuedAt: now(),
-          evidence: { ...heldPublication, factoryCustody: JSON.parse(hold) } });
+          custodyRecheck: true, evidence: { ...heldPublication, factoryCustody: JSON.parse(hold) } });
         delayedPendingPaths?.add?.(requeued.jobPath);
         return { consumed: false, ...requeued };
       }

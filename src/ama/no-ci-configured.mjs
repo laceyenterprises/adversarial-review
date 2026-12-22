@@ -19,7 +19,15 @@ async function readNoCiConfiguration({ repo, base, head, get, scanConfigFiles = 
     get(`repos/${repo}/rules/branches/${encodeURIComponent(base)}`, { paginate: true }),
     ...(branch.protected ? [get(`repos/${repo}/branches/${encodeURIComponent(base)}/protection`)] : []),
   ]);
-  const failures = reads.filter((read) => read.status === 'rejected');
+  const protectionRead = branch.protected ? reads.at(-1) : undefined;
+  // Rulesets also set branch.protected. Only GitHub's explicit absence response
+  // establishes that the classic protection endpoint has nothing to check.
+  const classicProtectionAbsent = protectionRead?.status === 'rejected'
+    && /^(?:gh: )?Branch not protected \(HTTP 404\)$/.test(
+      String(protectionRead.reason?.stderr || protectionRead.reason?.message || '').trim(),
+    );
+  const failures = reads.filter((read) => read.status === 'rejected'
+    && !(read === protectionRead && classicProtectionAbsent));
   if (failures.length) {
     // A permanent refusal should not be hidden by an unrelated transient read.
     throw (failures.find((read) => !isTransientGhError(read.reason)) || failures[0]).reason;
@@ -49,7 +57,7 @@ async function readNoCiConfiguration({ repo, base, head, get, scanConfigFiles = 
   const rules = pages.flat();
   if (!Array.isArray(rules) || rules.some((rule) => !rule?.type)) throw new Error('branch rules unavailable');
   if (rules.some((rule) => rule.type === 'required_status_checks' || rule.type === 'workflows')) return null;
-  if (branch.protected) {
+  if (branch.protected && !classicProtectionAbsent) {
     if (!protection || typeof protection !== 'object' || Array.isArray(protection)) throw new Error('protection unavailable');
     if (protection.required_status_checks != null) return null;
     if (typeof protection.url !== 'string') throw new Error('protection state unavailable');

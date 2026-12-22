@@ -230,13 +230,14 @@ export function validateOAuthDeclarations(oauth, trace = null, source = null) {
   try {
     validateTokenPoolDeclarations(oauth);
   } catch (error) {
-    // Never copy trace values: descriptors and bindings must remain redacted.
-    const declarationSources = Object.fromEntries([...TOKEN_POOL_DECLARATION_PATHS].map(key => {
+    // Only copy source metadata so address values stay redacted.
+    const key = error.message.split(':', 1)[0];
+    const mapKey = [...TOKEN_POOL_DECLARATION_PATHS].find(path => key === path || key.startsWith(`${path}.`));
+    const paths = [...TOKEN_POOL_DECLARATION_PATHS].filter(path => path !== 'oauth.account_email' || mapKey === path);
+    const declarationSources = Object.fromEntries(paths.map(key => {
       const winner = trace?.[key]?.at(-1);
       return [key, { source: winner?.source ?? source, path: winner?.path ?? source }];
     }));
-    const key = error.message.split(':', 1)[0];
-    const mapKey = [...TOKEN_POOL_DECLARATION_PATHS].find(path => key === path || key.startsWith(`${path}.`));
     const winner = declarationSources[mapKey];
     const origins = Object.entries(declarationSources)
       .filter(([, origin]) => origin.path || origin.source)

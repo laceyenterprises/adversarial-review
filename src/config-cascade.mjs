@@ -74,6 +74,7 @@ function buildCodeDefaults(schema) {
   // have an observable empty-map default, so retain it in the resolved config.
   for (const dotted of [
     'oauth.broker_instances',
+    ...(schema.__keys?.oauth?.__keys?.account_email ? ['oauth.account_email'] : []),
     'oauth.token_accounts',
     'oauth.identity_token_pools',
     'worker_pool.dispatch.codex_exec_timeout_by_worker_class',

@@ -11,6 +11,19 @@ account order. Personal-first declarations for hammer/Codex remediators and
 corporate-first declarations for other in-scope Codex/Claude roles are operator
 conventions; this loader does not validate account order or change runtime routing.
 
+The Node reader accepts optional `account_email` on token-account descriptors
+and an `oauth.account_email` map for `claude-code`, `claude-code-corp`, and
+`gemini/<seat>` bindings. Gemini seat names use ASCII letters, digits,
+underscores, and hyphens. An empty string leaves that binding without an
+expected email. The map defaults to empty when supported and replaces the
+previous layer's map as a whole. Errors omit email values and identify a
+recognized binding when its address is invalid.
+
+During rollout, Node supplies the map key for older deploy-checkout CFG schemas.
+The bundled schema projects only published CFG keys. The descriptor field is a
+temporary Node allowance while the owner vocabulary and Python validator still
+reject it. Shared configuration should use these fields after the CFG owner
+publishes support and compatible readers are deployed.
 
 GRK-03 extends these declarations with family `grok` and canonical roles `grok`,
 `grok-reviewer`, `remediator-grok`, and `hammer-grok`. Grok accounts additionally
@@ -34,7 +47,7 @@ lexical and performs no credential or filesystem I/O; provisioning must also
 prevent filesystem aliases such as symlinks from sharing custody. One account
 may bind an instance; multiple distinct instances may use the same Grok provider
 type. At most 64 instances are accepted. Descriptor errors omit binding values.
-All three maps replace prior layers as a whole and validate together after the
+All four maps replace prior layers as a whole and validate together after the
 cascade, including non-strict local overrides. Shell loading exposes them only
 through the JSON reader, never flattened environment variables.
 
@@ -63,17 +76,19 @@ nullable string keys preserve compatibility with existing shared YAML.
 `test/fixtures/identity-token-pools.v1.json` are published copies of the
 agent-os-config vocabulary and shared vectors. Keep them byte-identical to
 that owner on publication. Standalone Node config loading remains offline and
-needs no Python or superproject checkout. Both maps replace whole prior-layer
-maps; an empty map clears declarations. Final effective config validates
+needs no Python or superproject checkout. An empty map clears its
+declarations. Final effective config validates
 references after all layers without changing role/vault or signing authority.
 Public `validateSchema` validates declaration semantics within its single input
 document; cascade loading defers them until the final effective configuration,
 so references can span layers. Declaration errors report the winning source
-for the failing map and both maps' source/path metadata in `declarationSources`,
-without copying account or binding values into diagnostics.
+for the failing map and related source/path metadata in `declarationSources`,
+without copying address values into diagnostics.
 
 Both `loadConfig` and `loadConfigRuntime` deliberately fail closed on invalid
-declarations, including unknown roles or descriptor fields. Generic runtime
+declarations, including unknown roles, unknown descriptor fields, and invalid
+email metadata in the effective configuration. Routing reads can therefore
+fail on an invalid address even when their consumer does not use it. Generic runtime
 unknown-key tolerance does not apply inside these atomic maps. Deploy updated
 Node vocabulary and validation before publishing Python-owner vocabulary changes
 or enabling new declarations in shared/local configuration; otherwise Node

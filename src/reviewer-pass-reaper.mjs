@@ -776,13 +776,14 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
           WHERE pass.repo = pr.repo AND pass.pr_number = pr.pr_number
             AND pass.status = 'running' AND pass.ended_at IS NULL
        )`).all();
+  const hasPassSinceRereview = db.prepare(`SELECT 1 FROM reviewer_passes
+    WHERE repo = ? AND pr_number = ? AND pass_kind IN ('first-pass', 'rereview')
+      AND julianday(started_at) >= julianday(?) LIMIT 1`);
   for (const row of rows) {
     const { repo, pr_number: prNumber, head_sha: headSha } = row;
     if (!headSha || !watched.has(repo)) continue;
     // The tracker owns the CI and reviewer deadlines for this unanswered request.
-    if (currentRereviewCiAdmission(row) && !db.prepare(`SELECT 1 FROM reviewer_passes
-      WHERE repo = ? AND pr_number = ? AND pass_kind IN ('first-pass', 'rereview')
-        AND julianday(started_at) >= julianday(?) LIMIT 1`).get(repo, prNumber, row.rereview_requested_at)) continue;
+    if (currentRereviewCiAdmission(row) && !hasPassSinceRereview.get(repo, prNumber, row.rereview_requested_at)) continue;
     const lane = readNoProgressLane(rootDir, { repo, prNumber }, { logger: log });
     const selected = lane?.nextAction;
     if (selected?.head === headSha && (selected.actor !== 'reviewer' || selected.action !== 'review')) continue;

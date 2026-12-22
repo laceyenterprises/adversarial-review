@@ -75,15 +75,18 @@ export function recordTtmRereviewCiAdmission(db, { repo, prNumber, headSha, requ
     .get(repo, prNumber, headSha, requestedAt);
   if (!row) return;
   const previous = currentRereviewCiAdmission(row);
+  if (previous?.releasedAt) return;
   const waiting = !admission.proceed && (
-    admission.reason === 'ci-settlement-pending' || admission.reason === 'ci-settlement-unknown' || admission.delivery
+    admission.reason === 'ci-settlement-pending' || admission.reason === 'ci-settlement-unknown'
+    || admission.reason === 'ci-infrastructure' || admission.delivery
   );
-  const wasWaiting = Boolean(previous && !previous.releasedAt);
-  if (Boolean(waiting) === wasWaiting) return;
+  if (waiting ? previous : !previous && !admission.proceed) return;
+  // Admission without a prior hold preserves the request's progress clock.
+  const releasedAt = waiting ? null : previous ? observedAt : requestedAt;
   db.prepare(`UPDATE reviewed_prs SET rereview_ci_admission_json = ? WHERE repo = ? AND pr_number = ?
-    AND revision_ref = ? AND rereview_requested_at = ?`)
-    .run(JSON.stringify({ headSha, requestedAt, releasedAt: waiting ? null : observedAt }),
-      repo, prNumber, headSha, requestedAt);
+    AND revision_ref = ? AND rereview_requested_at = ? AND rereview_ci_admission_json IS ?`)
+    .run(JSON.stringify({ headSha, requestedAt, releasedAt }),
+      repo, prNumber, headSha, requestedAt, row.rereview_ci_admission_json);
 }
 
 const CLEAN_VERDICTS = new Set(['approved', 'comment-only']);

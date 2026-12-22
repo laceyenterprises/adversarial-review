@@ -616,8 +616,9 @@ that could belong to open `reviewing` claims so the normal watcher cycle can
 settle them. A proven older-session mismatch allows pass-only abandonment.
 After admission, an overdue pending row without a running pass is visible
 through the existing progress-stalled operator alert and its durable per-head receipt.
-The offline TTM replay covers a normal current-head CI wait, a CI wait beyond
-60 minutes, and a reviewer stall after the watcher observes the hold end.
+The offline TTM replay covers current-head infrastructure recovery, a CI wait
+beyond 60 minutes, and reviewer stall timing when later CI observations follow
+either initial admission or the first hold release.
 The shared pager reads GitHub only after a STUCK alert passes per-head dedup.
 Both paging scans share two live reads per watcher tick, with a load-scaled
 ten-second base deadline per read. Excess flags wait for later ticks. Merged

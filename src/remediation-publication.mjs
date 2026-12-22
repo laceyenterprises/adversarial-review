@@ -1,4 +1,4 @@
-import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
+import { FACTORY_CUSTODY_HOLD, factoryCustodyEnabled, factoryCustodyExclusions, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
@@ -44,6 +44,7 @@ const REFUSAL_FINDINGS = new Map([
   [PUBLICATION_AUTH_REJECTED, 'GitHub rejected the guarded publisher credentials.'],
   [OWNER_AUTH_HOLD, 'The guarded publisher could not prove an authorized GitHub owner route.'],
   [CREDENTIAL_REFRESH_UNAVAILABLE, 'The guarded publisher could not refresh its GitHub credential through the broker.'],
+  [FACTORY_CUSTODY_HOLD, 'Repository custody deferred publication. The local commit was retained.'],
   [PUBLICATION_STALE_LEASE, 'The guarded publisher lease did not match the remote PR head.'],
   ['remediation-empties-pr-diff', 'The guarded publisher refused to empty the PR diff or restore every originally changed file to base.'],
   ['public-identity-refused', 'The guarded publisher found an outgoing commit without configured bot attribution.'],
@@ -96,6 +97,14 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   if (typeof repo !== 'string' || !repo.trim()) throw unproven();
   if (((typeof branch !== 'string' || !branch.trim()) && !prNumber)
     || (expectedCandidate && !SHA.test(expectedCandidate))) throw unproven();
+  let custodyScope = factoryCustodyExclusions(env);
+  if (custodyScope === null) {
+    try { await requireFactoryCustody(repo, 'remediation-pr-publication', { env, exclusions: custodyScope, signal }); }
+    catch (error) {
+      if (error.code === 'FACTORY_CUSTODY_HELD') error.code = FACTORY_CUSTODY_HOLD;
+      throw error;
+    }
+  }
   const git = async (args, overlay) => (await execFileImpl('git', ['--no-replace-objects', '-C', workspaceDir, ...args],
     { env: overlay ? { ...env, ...overlay } : env, timeout: loadAwareTimeoutMs(30_000), maxBuffer: 16 * 1024 * 1024 })).stdout.replace(/\n$/, '');
   let candidate = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
@@ -288,12 +297,16 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
         }
       }
       try {
-        if (factoryCustodyEnabled()) {
-          await requireFactoryCustody(repo, 'remediation-pr-publication');
+        custodyScope = factoryCustodyExclusions(env, custodyScope);
+        if (factoryCustodyEnabled(custodyScope)) {
+          await requireFactoryCustody(repo, 'remediation-pr-publication', { env, exclusions: custodyScope, signal });
           const destination = !managedPin && pushRoute?.url ? pushRoute.url :
             (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'],
               { env: activeEnv, timeout: loadAwareTimeoutMs(15_000), maxBuffer: 1024 * 1024 })).stdout.trim();
-          for (const url of destination.split('\n')) await requireFactoryCustody(url, 'remediation-push');
+          for (const url of destination.split('\n')) {
+            custodyScope = factoryCustodyExclusions(env, custodyScope);
+            await requireFactoryCustody(url, 'remediation-push', { env, exclusions: custodyScope, signal });
+          }
         }
         await execFileImpl(command, [...(managedPin ? ['--no-replace-objects'] : []), '-C', workspaceDir, 'push',
           `--force-with-lease=${remoteRef}:${expectedRemoteSha}`, managedPin ? 'origin' : pushRoute?.url ?? 'origin',
@@ -307,6 +320,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
           maxBuffer: 4 * 1024 * 1024,
         });
       } catch (error) {
+        if (error.code === 'FACTORY_CUSTODY_HELD') throw Object.assign(error, { code: FACTORY_CUSTODY_HOLD });
         pushError = error;
         if (managedPin && !error.killed && !error.signal && !error.abandoned
           && !transportRetryRefused()
@@ -356,7 +370,8 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
   try {
     try { await attemptPush(); }
     catch (error) {
-      const cannotRetry = error.budgetDeferred || error.code === 'remediation-publication-unproven' || error.code === PUBLICATION_HEAD_MOVED
+      const cannotRetry = error.budgetDeferred || error.code === FACTORY_CUSTODY_HOLD
+        || error.code === 'remediation-publication-unproven' || error.code === PUBLICATION_HEAD_MOVED
         || transportRetryRefused() || pushStaleLease()
         || credentialRefreshUnavailable(error) || credentialRefreshNeedsBrokerEvidence(error)
         || diagnostic?.authRefusal !== 'authentication' || diagnostic.credentialRetried;
@@ -368,6 +383,7 @@ export async function publishRemediation({ workspaceDir = process.cwd(), baseBra
       await attemptPush();
     }
   } catch (error) {
+    if (error.code === FACTORY_CUSTODY_HOLD) throw error;
     const withDiagnostic = refusal => Object.assign(refusal, { pushDiagnostic: diagnostic });
     const retryRefused = transportRetryRefused();
     if (!retryRefused && error.code !== 'remediation-publication-unproven' && pushStaleLease()) {

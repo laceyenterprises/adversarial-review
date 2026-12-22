@@ -2595,16 +2595,23 @@ mutation. The close controller preserves the hold outcome for source publication
 and rebase, and a rebase during the CI retry records a deferral.
 A fast-merge hold preserves `fast_merge_skipped` and its authorized head. Once custody
 returns, the normal poll revalidates the authorization and current head before
-retrying. The publisher emits the repository and effective policy generation
-with the hold reason.
+retrying. An unreadable custody list triggers a bounded config reread and then
+requires a repository-specific policy decision at custody boundaries. Hold
+evidence records the surface, repository, reason and any policy generation.
 
 A queue merge custody hold before transport settles the intent as
 `not-applied` and parks the entry on `factory-custody-held`, releasing the lane
 for other work. Readmission rechecks live eligibility under the same patience
 deadline. A restart can settle an intent with a pending invocation checkpoint.
-An intent whose transport may have started still requires reconciliation.
-The DIRTY remediation sweep returns held work to `pending` with a one-minute
-retry and preserves the round and transient retry budgets.
+An intent whose transport may have started still requires reconciliation,
+including a hammer retry blocked by custody after an earlier write attempt.
+Remediation publication, auth recovery and OSS readiness return held jobs to
+`pending` with available checkout or rescue evidence. Publication records
+`commitRetentionUnproven` if it cannot confirm a recoverable copy. Repeated
+unspawned publication and DIRTY holds double the delay from one minute to a
+30-minute cap and update the latest receipt without writing worker-pass or
+round ledger entries. The DIRTY sweep checks custody before fetching or
+attempting the trial merge. These holds preserve both the round and transient retry budgets.
 
 <!-- smv:diagrams:start -->
 
@@ -2717,7 +2724,7 @@ stateDiagram-v2
     s1 --> s3: follow-up-job.07 worker failure
     s1 --> s4: follow-up-job.08 lifecycle, budget, terminal subject refusal before spawn, committed-unpublished or incomplete final fix-all stop
     s1 --> s5: follow-up-job.09 operator cancellation
-    s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after queue lock contention or a failed pending rename, honoring matching terminal receipts
+    s1 --> s0: follow-up-job.10 transient retry, credential-broker readiness deferral or proven credential-only publication failure, unpublished infrastructure-only CI recovery, factory custody hold with available local work evidence or unproven retention recorded, orchestration-mode refusal hold or retryable fallback for a subject-refused primary without round charge, including sweep recovery after queue lock contention or a failed pending rename, honoring matching terminal receipts
     s2 --> s0: follow-up-job.11 next round unless a completed final remediation owns closure
     s3 --> s0: follow-up-job.12 explicit retrigger, all-infrastructure CI stop with successful current-head replacement checks, or ended execution failure with remaining ordinary round budget and no live owner; automatic recovery preserves spent rounds and backoff
     s4 --> s0: follow-up-job.13 allowlisted explicit retrigger or live satisfied required-label event with unchanged round cap; branch-unresolved resets lookup attempts; all-infrastructure CI stops except max-rounds recover on successful current-head replacements; ended unpublished/no-progress/execution stops automatically requeue once per head/spent round within ordinary budget, preserving retained work; explicit worker-authenticated recovery may attempt publication first; STRICTSETTLED-01 settled-clean release recovery remains once per PR head; explicit KB source retrigger refunds the unspawned claim

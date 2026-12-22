@@ -131,20 +131,13 @@ for (const outcome of ['rewrite', 'forward', 'rejected', 'storage-failed', 'unkn
     const options = { workspaceDir: f.root, repo: 'example/repo', baseBranch: 'main', branch: 'topic/sample', previousHead: oldHead,
       expectedRemoteSha: oldHead, env: f.env, execFileImpl: execute, pushCommand: 'fixture-push' };
     if (['remote-unavailable', 'invalid-remote'].includes(outcome)) {
-      const configDir = mkdtempSync(join(tmpdir(), 'holderproof-custody-'));
-      const configPath = join(configDir, 'config.yaml');
+      const configPath = join(f.root, 'config.yaml');
       writeFileSync(configPath, 'version: 1\nfactory_custody:\n  excluded_repositories: [example/other]\n');
-      const priorConfig = process.env.AGENT_OS_CONFIG_PATH;
-      process.env.AGENT_OS_CONFIG_PATH = configPath;
-      t.after(() => {
-        if (priorConfig === undefined) delete process.env.AGENT_OS_CONFIG_PATH;
-        else process.env.AGENT_OS_CONFIG_PATH = priorConfig;
-        rmSync(configDir, { recursive: true, force: true });
-      });
+      options.env = { ...f.env, AGENT_OS_CONFIG_PATH: configPath };
       await assert.rejects(publishRemediation(options), outcome === 'invalid-remote'
-        ? { code: 'FACTORY_CUSTODY_HELD' } : /remote unavailable/);
+        ? { code: 'factory-custody-held' } : /remote unavailable/);
       assert.equal(calls.some(args => args.includes('push')), false);
-      assert.equal(readdirSync(f.root).length, 0);
+      assert.deepEqual(readdirSync(f.root), ['config.yaml']);
       return;
     }
     if (outcome === 'rejected') {

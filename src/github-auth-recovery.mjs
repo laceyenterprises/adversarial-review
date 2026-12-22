@@ -1,4 +1,4 @@
-import { factoryCustodyEnabled, requireFactoryCustody } from './factory-custody.mjs';
+import { FACTORY_CUSTODY_HOLD, factoryCustodyEnabled, factoryCustodyExclusions, requireFactoryCustody } from './factory-custody.mjs';
 import { assertPublicPushIdentity } from './public-git-identity.mjs';
 import { isPublicHygieneRepo } from './public-hygiene.mjs';
 import { recordWorkspaceRewrite } from './branch-rewrite-receipt.mjs';
@@ -376,7 +376,11 @@ async function retryGithubAuthPushOnce({
 }) {
   const readScopeFindingPaths = () => findingNamedPaths(scopeReviewBody);
   let routedOwner, ownerReadRoute, metadata;
+  let scope = factoryCustodyExclusions(env);
   try {
+    if (scope === null && !pendingNativePublication) {
+      await requireFactoryCustody(repo, 'auth-recovery-pr', { env, exclusions: scope });
+    }
     routedOwner = remediationOwner(repo);
     if (routedOwner && !requiresWorkflowPush) {
       if (!FULL_SHA_PATTERN.test(String(commitSha || ''))) {
@@ -398,6 +402,9 @@ async function retryGithubAuthPushOnce({
       branch = metadata.branch;
     }
   } catch (error) {
+    if (error.code === 'FACTORY_CUSTODY_HELD' || error.code === FACTORY_CUSTODY_HOLD) {
+      return { retried: false, pushed: false, reason: FACTORY_CUSTODY_HOLD, attempts: 0, factoryCustody: error.factoryCustody };
+    }
     return { retried: false, pushed: false, reason: error.code || 'owner-publication-refused',
       ...(error.code === OWNER_AUTH_HOLD && { owner: error.owner, capability: error.capability }) };
   }
@@ -675,12 +682,16 @@ export GIT_TERMINAL_PROMPT=0
         return { retried: attemptsMade > 1, pushed: false, reason: 'workflow-publication-deadline', workflowPush };
       }
       const boundedOptions = remaining == null ? options : { ...options, timeout: remaining };
-      if (factoryCustodyEnabled()) {
-        await requireFactoryCustody(repo, 'auth-recovery-pr');
+      scope = factoryCustodyExclusions(env, scope);
+      if (factoryCustodyEnabled(scope)) {
+        await requireFactoryCustody(repo, 'auth-recovery-pr', { env, exclusions: scope });
         const destination = ownerPushRoute?.url ?? (workflowPush ? `https://github.com/${repo}.git` :
           (await execFileImpl('git', ['-C', workspaceDir, 'remote', 'get-url', '--push', '--all', 'origin'],
             boundedOptions)).stdout.trim());
-        for (const url of destination.split('\n')) await requireFactoryCustody(url, 'auth-recovery-push');
+        for (const url of destination.split('\n')) {
+          scope = factoryCustodyExclusions(env, scope);
+          await requireFactoryCustody(url, 'auth-recovery-push', { env, exclusions: scope });
+        }
       }
       published = ownerPushRoute
         ? await ownerPushRoute.run(() => execFileImpl(join(agentOsRoot, 'modules/worker-pool/bin/git-safe'),
@@ -689,6 +700,8 @@ export GIT_TERMINAL_PROMPT=0
         : await execFileImpl('bash', ['-c', script], boundedOptions);
     } catch (err) {
       if (err.code === OWNER_AUTH_HOLD) return { retried: false, pushed: false, reason: err.code, owner: err.owner, capability: err.capability };
+      if (err.code === 'FACTORY_CUSTODY_HELD') return { retried: attempt > 0, pushed: false, reason: FACTORY_CUSTODY_HOLD,
+        attempts: attempt, factoryCustody: err.factoryCustody };
       pushError = err;
     }
     if (workflowPush) {

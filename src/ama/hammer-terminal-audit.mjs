@@ -179,7 +179,7 @@ export function recordHammerEarlyFailure(reason, {
     return null;
   };
   if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !builderEvidenceAdded && !repairAfterGateCap
-    && !(authoritativeFence && prior.outcome === 'deferred' && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
+    && !(authoritativeFence && prior.reason !== reason && prior.outcome === 'deferred' && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (rebaseRedrive) return priorRepairHandoff(latest) ? existing : preservedRefusal(prior);
     if (final === true && prior.outcome === 'failed-without-merge') {
       recordPhaseAndFinal();

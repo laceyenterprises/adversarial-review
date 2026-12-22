@@ -230,12 +230,20 @@ export function isSilentDaemonMergeInterruption(error) {
     && !mergeErrorText(error.message).trim());
 }
 
+export function isDaemonMergeAbort(error) {
+  return error?.aborted === true || error?.name === 'AbortError'
+    || (error?.exitCode ?? error?.code) === 'ABORT_ERR'
+    || [typeof error === 'string' ? error : error?.message, error?.stderr, error?.stdout]
+      .some(value => /\bThe operation was aborted\b/i.test(mergeErrorText(value)));
+}
+
 export function daemonMergeFailure(error) {
   const stderr = mergeErrorText(error?.stderr);
   return {
     exitCode: error?.code ?? null,
     signal: error?.signal ?? null,
     killed: error?.killed === true,
+    ...(isDaemonMergeAbort(error) ? { aborted: true } : {}),
     stderr: stderr.trim() ? stderr : mergeErrorText(error?.message),
     stdout: mergeErrorText(error?.stdout),
     githubRateLimitKind: error?.githubRateLimitKind || rateLimitErrorObservation({ ...error, stderr })?.kind,
@@ -268,7 +276,7 @@ export function classifyDaemonMergeError(text) {
     return 'permanent';
   }
   // ham_merge_error_retryable
-  if (isSilentDaemonMergeInterruption(text)) return 'retryable';
+  if (isDaemonMergeAbort(text) || isSilentDaemonMergeInterruption(text)) return 'retryable';
   if (
     /connection (?:reset|closed)|ECONNRESET|TLS handshake timeout|timeout|timed out|ETIMEDOUT|DNS|ENOTFOUND|EAI_AGAIN|EIO|Input\/output error|EAGAIN|resource temporarily unavailable|socket|HTTP 5[0-9][0-9]|502|503|504|temporar(y|ily)|try again|service unavailable|gateway/i.test(
       haystack,
@@ -361,6 +369,7 @@ function priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, va
   const attempts = Array.isArray(doc.attempts) ? doc.attempts : [];
   const last = attempts[attempts.length - 1];
   const diagnostics = last?.mergeDiagnostics;
+  if (last?.reason === 'unclassified-merge-failure' && isDaemonMergeAbort(diagnostics)) return false;
   if (last?.reason === 'permanent-merge-rejection' && MERGE_COMMAND_ECHO.test(diagnostics?.stderr ?? '')
     && classifyDaemonMergeError({ stdout: diagnostics.stdout }) !== 'permanent') return false;
   // A terminal recorded explicitly non-permanent (a gate miss read alongside a
@@ -1193,6 +1202,12 @@ async function attemptDaemonCleanMergeInner({
     if (cls === 'already-merged') {
       merged = true;
       break;
+    }
+    // Cancellation belongs to the lease owner. Only a live owner can retry a
+    // subprocess abort, and it must re-read the PR before another merge call.
+    if (signal?.aborted) {
+      return { ...notTaken('operation-aborted', { attempts, leaseAcquired: true, auditWritten: true }),
+        disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, permanent: false };
     }
     if (cls === 'permanent') {
       terminal = {

@@ -202,6 +202,7 @@ import {
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
   execDaemonMergeCommand,
   isDaemonMergeReviewAllowed,
+  isDaemonMergeAbort,
   isSilentDaemonMergeInterruption,
   sameFullReviewHead,
 } from './daemon-merge.mjs';
@@ -1345,7 +1346,7 @@ async function runGhPrMergeWithTransientRetry({
     } catch (err) {
       lastFailure = daemonMergeFailure(err);
       // The outer merge loop checks live state before retrying an ambiguous click.
-      if (isSilentDaemonMergeInterruption(lastFailure)) return lastFailure;
+      if (isDaemonMergeAbort(lastFailure) || isSilentDaemonMergeInterruption(lastFailure)) return lastFailure;
       const cls = classifyDaemonMergeError(lastFailure);
       if (cls !== 'retryable' || attempt >= AMA_CLOSER_MERGE_RETRY_CAP) {
         return lastFailure;

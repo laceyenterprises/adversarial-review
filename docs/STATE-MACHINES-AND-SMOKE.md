@@ -383,6 +383,11 @@ Cancellation before daemon waiter registration withdraws matching
 entry-time snapshots via `expectedWaiter`, preserving concurrent refreshes.
 In-lease cancellation without a release outcome records `operation-aborted`
 and yields; ordinary exceptions and explicit outcomes retain their reasons.
+During the merge call, lease cancellation defers with `operation-aborted` and
+yields the lease. A subprocess abort under a live lease uses the existing retry
+cap and refreshes GitHub state before another click. Legacy unclassified audits
+that record the abort diagnostic allow same-head admission. Focused offline
+fixtures verify each case, including a merge that reached GitHub before abort.
 Focused offline fixtures in `test/ama-daemon-merge.test.mjs` cover already-aborted
 entry, preflight cancellation, same-timestamp refreshes, FIFO progress and
 release reasons. Existing states, transitions and clean smoke promises remain

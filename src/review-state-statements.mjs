@@ -536,6 +536,7 @@ export const SQL_COUNT_OPEN_AWAITING_REREVIEW =
   "  WHERE reviewer_passes.repo = reviewed_prs.repo " +
   "    AND reviewer_passes.pr_number = reviewed_prs.pr_number " +
   "    AND reviewer_passes.head_sha = reviewed_prs.revision_ref " +
+  "    AND reviewer_passes.pass_kind IN ('first-pass', 'rereview') " +
   "    AND reviewer_passes.status = 'completed' " +
   "    AND reviewer_passes.gh_comment_id IS NOT NULL " +
   "    AND reviewer_passes.gh_comment_id <> ''" +

@@ -24,6 +24,11 @@ reviewer's one same-head reconciliation reservation is documented in
 closer review attempt. Its primary identity is `(repo, pr_number,
 attempt_number, pass_kind)`. `worker_run_id` links a dispatched reviewer to the
 session-ledger `worker_runs.run_id` when that attribution is available.
+The live remediation launcher copies the job’s pinned input PR revision to
+`head_sha` when the worker starts. A failed or cancelled round retains the same
+head. Older rows and jobs requeued after a stale-head stop without a replacement
+revision may have a null remediation head. Review-only lookups restrict
+`pass_kind` to `first-pass` and `rereview` when using a pass as review evidence.
 
 Runtime/post settlement writes a terminal pass outcome and available runtime
 token counters before delivery handoff or asynchronous token lookup. Missing

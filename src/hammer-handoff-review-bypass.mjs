@@ -12,6 +12,7 @@ export function hammerHandoffReviewBypass({ db, rootDir, repo, prNumber, headSha
   // quota-error retry loop. A delivered same-head review also survives a later
   // lease transfer; a new lease timestamp cannot authorize reviewing it twice.
   return !db.prepare(`SELECT 1 FROM reviewer_passes WHERE repo=? AND pr_number=?
-    AND head_sha=? AND (julianday(started_at)>=julianday(?) OR
-      (status='completed' AND pass_kind IN ('first-pass','rereview') AND ${DELIVERED_REVIEW_SQL})) LIMIT 1`).get(repo, prNumber, headSha, lease.updatedAt);
+    AND head_sha=? AND pass_kind IN ('first-pass','rereview')
+    AND (julianday(started_at)>=julianday(?) OR
+      (status='completed' AND ${DELIVERED_REVIEW_SQL})) LIMIT 1`).get(repo, prNumber, headSha, lease.updatedAt);
 }

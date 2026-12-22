@@ -3386,6 +3386,7 @@ function recordRemediationPassStartedSafe({ rootDir, job, worker = {}, spawnedAt
       workerRunId: worker.workerRunId || worker.runId || null,
       workspacePath: worker.workspaceDir || job.workspaceDir || null,
       startedAt: spawnedAt,
+      headSha: job.revisionRef || null,
       metadata: {
         jobId: job.jobId || null,
         launchRequestId: workerLaunchRequestId(job, worker),

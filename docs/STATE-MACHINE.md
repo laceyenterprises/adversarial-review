@@ -351,7 +351,10 @@ bounded `pending-upstream` recovery path; stored same-head failures are eligible
 for bounded infrastructure recovery. Reviewers size and try raw diffs first,
 summarise base-declared generated paths and verified pure moves after a typed
 size refusal, then use deterministic chunks. Diffs below 64 KiB skip
-summarisation I/O. Only a typed size refusal at the final chunk stage becomes
+summarisation I/O. Chunk reviews reserve room for the rubric and framing, then
+give repeated supporting context at most half of the remaining prompt space.
+Oversized context carries an omission marker in every chunk. Only a typed size
+refusal at the final chunk stage becomes
 `reviewer-chunk-budget-exceeded` (exit 77); earlier unhandled preflights retain
 exit 76. Manifest disclosure sits inside Summary and passes final reply
 validation. The review-row graph, source projection hashes and existing smoke

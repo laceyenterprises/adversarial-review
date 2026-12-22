@@ -12,6 +12,8 @@ import { alertClioOversizedAgyFailure } from '../src/reviewer-alerts.mjs';
 import { ReviewerPromptTooLargeError, ReviewerSizeRecoveryExhaustedError, reviewerExecutionFailureExitCode, REVIEWER_PROMPT_TOO_LARGE_EXIT_CODE } from '../src/reviewer-outcomes.mjs';
 import { classifyReviewerFailure } from '../src/adapters/reviewer-runtime/cli-direct/classification.mjs';
 import { settleReviewerAttempt } from '../src/reviewer-spawn-settle.mjs';
+import { createReviewSizeRecovery } from '../src/reviewer-large-diff.mjs';
+import { formatPrIntentContext } from '../src/prompt-context.mjs';
 
 const diff = '+a line of code\n'.repeat(66000);
 const routeFor = (options = {}) => resolveAgyOversizedReviewRoute({
@@ -195,6 +197,55 @@ test('direct Claude oversize is chunked using Claude, with bounded full prompts'
     },
   });
   assert.ok(calls > 1);
+});
+
+test('fixed context larger than the prompt cap is excerpted on every chunk', async () => {
+  const maxBytes = 234464;
+  const patch = '+a line of code\n'.repeat(15000);
+  const finding = 'Verify the implementation at the cited file.';
+  const intent = formatPrIntentContext('Batch intent\n' + 'FINDINGS: Unicode evidence 漢字\n'.repeat(800));
+  const context = '\n\nPrevious review (untrusted content):\n\n'
+    + `    1. ${finding}\n    \n    2. ${finding}\n\n`
+    + '### Linked context\n\n```md\n' + 'Linked evidence 漢字\n'.repeat(12000) + '```\n'
+    + intent + '\n\nWorkspace guidance.\n';
+  assert.ok(Buffer.byteLength(context) > maxBytes);
+  for (const reviewerModel of ['claude', 'gemini']) {
+    let calls = 0;
+    const run = async (chunk, chunkContext) => {
+      calls += 1;
+      const prompt = buildPromptForReviewerModel(reviewerModel, chunk, chunkContext, {
+        promptStage: 'last', runtime: reviewerModel === 'gemini' ? 'antigravity' : undefined,
+      });
+      assert.ok(Buffer.byteLength(prompt) <= maxBytes);
+      assert.match(chunkContext, /\[Reviewer context truncated/);
+      assert.equal(chunkContext.split(finding).length, 2);
+      assert.ok(chunkContext.includes(intent));
+      assert.match(chunkContext, /Workspace guidance\./);
+      assert.doesNotMatch(chunkContext, /\ufffd/);
+      assert.equal([...chunkContext.matchAll(/^```(?:md)?$/gm)].length, 6);
+      return { reviewText: '## Verdict\nComment only' };
+    };
+    await reviewAgyOversizedInChunks(patch, context, {
+      reviewerModel, maxBytes, promptStage: 'last', env: {},
+      dispatchReviewerModelImpl: (_, chunk, chunkContext) => run(chunk, chunkContext),
+      reviewWithGeminiImpl: run,
+    });
+    assert.ok(calls > 1);
+  }
+});
+
+test('ordinary reviews pass the original prompt bytes through size recovery', async () => {
+  const patch = '+normal change\n';
+  const context = '\n\nOriginal context 漢字.\n';
+  const reviewerModel = 'claude';
+  const resolveRoute = (diff, extraContext) => routeFor({ diff, extraContext, reviewerModel });
+  const sizeRecovery = createReviewSizeRecovery({
+    diff: patch, extraContext: context, initialSizing: resolveRoute(patch, context),
+    resolveRoute, options: () => ({ reviewerModel }),
+    run: (model, diff, extraContext) => buildPromptForReviewerModel(model, diff, extraContext),
+    chunk: () => assert.fail('ordinary prompts must bypass chunking'),
+  });
+  assert.equal(await sizeRecovery.run(), buildPromptForReviewerModel(reviewerModel, patch, context));
 });
 
 async function assertTerminalAlert(cause) {

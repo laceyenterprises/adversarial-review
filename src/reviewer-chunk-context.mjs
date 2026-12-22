@@ -24,6 +24,73 @@ const CHUNK_HEAD_LEGEND = [
   'quote or block on code that appears only on removed lines; a fix the head already contains is not a finding.',
 ].join('\n');
 
+const CONTEXT_TRUNCATED = '\n\n[Reviewer context truncated; some supporting material was omitted.]\n\n';
+
+function deduplicatePreviousReview(context) {
+  // The reversal formatter indents every review line, including blank lines.
+  // Compare full paragraphs so findings with similar titles keep their evidence.
+  return context.replace(/(^Previous review \(untrusted content\):\n\n)((?:^ {4}[^\n]*\n?)+)/m,
+    (_, heading, review) => {
+      const paragraphs = review.replace(/\n$/, '').split(/\n {4}\n/);
+      const seen = new Set();
+      return heading + paragraphs.filter(paragraph => {
+        const key = paragraph.trim().replace(/^\d+\.\s+/, '');
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).join('\n    \n') + (review.endsWith('\n') ? '\n' : '');
+    });
+}
+
+function boundChunkExtraContext(context, maxBytes) {
+  if (Buffer.byteLength(context) <= maxBytes) return context;
+  const markerBytes = Buffer.byteLength(CONTEXT_TRUNCATED);
+  if (maxBytes < markerBytes) return CONTEXT_TRUNCATED;
+  const deduplicated = deduplicatePreviousReview(context);
+  if (Buffer.byteLength(deduplicated) + markerBytes <= maxBytes) {
+    return deduplicated + CONTEXT_TRUNCATED;
+  }
+
+  // Keep the reversal/guard context near the front and PR intent and workspace
+  // guidance near the end. Close and reopen any fence crossing the omitted span.
+  const lines = deduplicated.split('\n');
+  const fences = [null];
+  let fence = null;
+  for (const line of lines) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (match) {
+      const [, delimiter, info] = match;
+      if (!fence) fence = { opening: line, delimiter };
+      else if (delimiter[0] === fence.delimiter[0] && delimiter.length >= fence.delimiter.length && !info.trim()) fence = null;
+    }
+    fences.push(fence);
+  }
+  const excerptBytes = maxBytes - markerBytes;
+  const prefixBudget = Math.floor(excerptBytes / 2);
+  const suffixBudget = excerptBytes - prefixBudget;
+  let prefixEnd = 0;
+  let prefixBytes = 0;
+  while (prefixEnd < lines.length) {
+    const nextBytes = prefixBytes + Buffer.byteLength(lines[prefixEnd]) + 1;
+    if (nextBytes + (fences[prefixEnd + 1]?.delimiter.length ?? 0) > prefixBudget) break;
+    prefixBytes = nextBytes;
+    prefixEnd += 1;
+  }
+  let suffixStart = lines.length;
+  let suffixBytes = 0;
+  while (suffixStart > prefixEnd) {
+    const nextBytes = suffixBytes + Buffer.byteLength(lines[suffixStart - 1]) + 1;
+    const opening = fences[suffixStart - 1]?.opening;
+    if (nextBytes + (opening ? Buffer.byteLength(opening) + 1 : 0) > suffixBudget) break;
+    suffixBytes = nextBytes;
+    suffixStart -= 1;
+  }
+  const prefix = lines.slice(0, prefixEnd).join('\n');
+  const suffix = lines.slice(suffixStart).join('\n');
+  return prefix + (fences[prefixEnd] ? `\n${fences[prefixEnd].delimiter}` : '')
+    + CONTEXT_TRUNCATED + (suffix && fences[suffixStart] ? `${fences[suffixStart].opening}\n` : '') + suffix;
+}
+
 // Mark removed hunk lines. Lines longer than `maxLineBytes` are left untouched
 // so long-line elision hashes the exact diff bytes (the legend still covers a
 // plain `-` line). The marker changes no line count, so diff-line offsets hold.
@@ -151,6 +218,7 @@ export {
   CHUNK_HEAD_LEGEND,
   REMOVED_LINE_MARKER,
   annotateRemovedDiffLines,
+  boundChunkExtraContext,
   buildPostImageContext,
   splitHunkPostImages,
 };

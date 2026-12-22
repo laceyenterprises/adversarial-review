@@ -14,6 +14,7 @@ import { classifyReviewerFailure } from '../src/adapters/reviewer-runtime/cli-di
 import { settleReviewerAttempt } from '../src/reviewer-spawn-settle.mjs';
 import { createReviewSizeRecovery } from '../src/reviewer-large-diff.mjs';
 import { formatPrIntentContext } from '../src/prompt-context.mjs';
+import { boundChunkExtraContext } from '../src/reviewer-chunk-context.mjs';
 
 const diff = '+a line of code\n'.repeat(66000);
 const routeFor = (options = {}) => resolveAgyOversizedReviewRoute({
@@ -199,13 +200,43 @@ test('direct Claude oversize is chunked using Claude, with bounded full prompts'
   assert.ok(calls > 1);
 });
 
+test('context truncation keeps line-leading inline code outside fenced blocks', () => {
+  const inline = '```a`b```\n';
+  const context = inline + '~~~md\n' + 'Evidence\n'.repeat(100) + '~~~\nWorkspace guidance.';
+  const excerpt = boundChunkExtraContext(context, 250);
+  assert.ok(excerpt.startsWith(inline + '~~~md\n'));
+  assert.match(excerpt, /\n~~~\n\n\[Reviewer context truncated[^\n]*\n\n~~~md\n/);
+  assert.ok(excerpt.endsWith('~~~\nWorkspace guidance.'));
+  assert.equal(excerpt.split('```').length, 3);
+});
+
+test('tiny context budgets never exceed the cap', () => {
+  const context = 'Supporting context '.repeat(20);
+  const marker = '\n\n[Reviewer context truncated; some supporting material was omitted.]\n\n';
+  const markerBytes = Buffer.byteLength(marker);
+  for (const maxBytes of [0, 1, markerBytes - 1]) {
+    assert.equal(boundChunkExtraContext(context, maxBytes), '');
+  }
+  assert.equal(boundChunkExtraContext('漢', 3), '漢');
+  assert.equal(boundChunkExtraContext(context, markerBytes), marker);
+});
+
+test('an oversized single line keeps UTF-8-safe excerpts from both ends', () => {
+  const context = 'Start ' + '漢'.repeat(200) + ' end';
+  const excerpt = boundChunkExtraContext(context, 180);
+  assert.match(excerpt, /^Start 漢+\n\n\[Reviewer context truncated[^\n]*\n\n漢+ end$/);
+  assert.ok(Buffer.byteLength(excerpt) <= 180);
+});
+
 test('fixed context larger than the prompt cap is excerpted on every chunk', async () => {
   const maxBytes = 234464;
   const patch = '+a line of code\n'.repeat(15000);
   const finding = 'Verify the implementation at the cited file.';
   const intent = formatPrIntentContext('Batch intent\n' + 'FINDINGS: Unicode evidence 漢字\n'.repeat(800));
   const context = '\n\nPrevious review (untrusted content):\n\n'
-    + `    1. ${finding}\n    \n    2. ${finding}\n\n`
+    + `    ## Blocking issues\r\n    \r\n    - None.\r\n    \r\n`
+    + `    ## Non-blocking issues\r\n    \r\n    - None.\r\n    \r\n`
+    + `    1. ${finding}\r\n    \r\n    2. ${finding}\r\n\n`
     + '### Linked context\n\n```md\n' + 'Linked evidence 漢字\n'.repeat(12000) + '```\n'
     + intent + '\n\nWorkspace guidance.\n';
   assert.ok(Buffer.byteLength(context) > maxBytes);
@@ -216,9 +247,10 @@ test('fixed context larger than the prompt cap is excerpted on every chunk', asy
       const prompt = buildPromptForReviewerModel(reviewerModel, chunk, chunkContext, {
         promptStage: 'last', runtime: reviewerModel === 'gemini' ? 'antigravity' : undefined,
       });
-      assert.ok(Buffer.byteLength(prompt) <= maxBytes);
+      assert.ok(Buffer.byteLength(__test__.withSnapshotBoundaryPrompt(prompt)) <= maxBytes);
       assert.match(chunkContext, /\[Reviewer context truncated/);
       assert.equal(chunkContext.split(finding).length, 2);
+      assert.equal(chunkContext.split('- None.').length, 3);
       assert.ok(chunkContext.includes(intent));
       assert.match(chunkContext, /Workspace guidance\./);
       assert.doesNotMatch(chunkContext, /\ufffd/);

@@ -3920,6 +3920,7 @@ function sumChunkTokenUsage(chunkUsages) {
 }
 
 const __test__ = {
+  withSnapshotBoundaryPrompt,
   AGY_ARGV_MAX_BYTES,
   AGY_CLI,
   AGY_KEYCHAIN_ACCOUNT,

@@ -25,16 +25,19 @@ const CHUNK_HEAD_LEGEND = [
 ].join('\n');
 
 const CONTEXT_TRUNCATED = '\n\n[Reviewer context truncated; some supporting material was omitted.]\n\n';
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
 
 function deduplicatePreviousReview(context) {
   // The reversal formatter indents every review line, including blank lines.
   // Compare full paragraphs so findings with similar titles keep their evidence.
-  return context.replace(/(^Previous review \(untrusted content\):\n\n)((?:^ {4}[^\n]*\n?)+)/m,
+  return context.replace(/(^Previous review \(untrusted content\):\r?\n\r?\n)((?:^ {4}[^\n]*\n?)+)/m,
     (_, heading, review) => {
-      const paragraphs = review.replace(/\n$/, '').split(/\n {4}\n/);
+      const paragraphs = review.replace(/\r?\n$/, '').split(/\r?\n {4}\r?\n/);
       const seen = new Set();
       return heading + paragraphs.filter(paragraph => {
-        const key = paragraph.trim().replace(/^\d+\.\s+/, '');
+        const key = paragraph.replaceAll('\r\n', '\n').trim().replace(/^\d+\.\s+/, '');
+        // Preserve brief section bodies and standalone Markdown structure.
+        if (key.length < 32 || FENCE_LINE.test(key) || /^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/.test(key)) return true;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -42,10 +45,20 @@ function deduplicatePreviousReview(context) {
     });
 }
 
+function excerptBoundaryLine(line, budget, fromEnd) {
+  // Slicing a fence line can change whether Markdown treats it as a delimiter.
+  if (budget <= 0 || FENCE_LINE.test(line)) return '';
+  const bytes = Buffer.from(line);
+  let boundary = fromEnd ? Math.max(0, bytes.length - budget) : Math.min(budget, bytes.length);
+  while ((bytes[boundary] & 0xc0) === 0x80) boundary += fromEnd ? 1 : -1;
+  const excerpt = fromEnd ? bytes.toString('utf8', boundary) : bytes.toString('utf8', 0, boundary);
+  return FENCE_LINE.test(excerpt) ? '' : excerpt;
+}
+
 function boundChunkExtraContext(context, maxBytes) {
   if (Buffer.byteLength(context) <= maxBytes) return context;
   const markerBytes = Buffer.byteLength(CONTEXT_TRUNCATED);
-  if (maxBytes < markerBytes) return CONTEXT_TRUNCATED;
+  if (maxBytes < markerBytes) return '';
   const deduplicated = deduplicatePreviousReview(context);
   if (Buffer.byteLength(deduplicated) + markerBytes <= maxBytes) {
     return deduplicated + CONTEXT_TRUNCATED;
@@ -57,11 +70,14 @@ function boundChunkExtraContext(context, maxBytes) {
   const fences = [null];
   let fence = null;
   for (const line of lines) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const match = FENCE_LINE.exec(line);
     if (match) {
       const [, delimiter, info] = match;
-      if (!fence) fence = { opening: line, delimiter };
-      else if (delimiter[0] === fence.delimiter[0] && delimiter.length >= fence.delimiter.length && !info.trim()) fence = null;
+      if (!fence) {
+        if (delimiter[0] !== '`' || !info.includes('`')) fence = { opening: line, delimiter };
+      } else if (delimiter[0] === fence.delimiter[0] && delimiter.length >= fence.delimiter.length && !info.trim()) {
+        fence = null;
+      }
     }
     fences.push(fence);
   }
@@ -85,8 +101,12 @@ function boundChunkExtraContext(context, maxBytes) {
     suffixBytes = nextBytes;
     suffixStart -= 1;
   }
-  const prefix = lines.slice(0, prefixEnd).join('\n');
-  const suffix = lines.slice(suffixStart).join('\n');
+  let prefix = lines.slice(0, prefixEnd).join('\n');
+  let suffix = lines.slice(suffixStart).join('\n');
+  if (prefixEnd === 0) prefix = excerptBoundaryLine(lines[0], prefixBudget, false);
+  if (suffixStart === lines.length && !fences[lines.length - 1]) {
+    suffix = excerptBoundaryLine(lines.at(-1), suffixBudget, true);
+  }
   return prefix + (fences[prefixEnd] ? `\n${fences[prefixEnd].delimiter}` : '')
     + CONTEXT_TRUNCATED + (suffix && fences[suffixStart] ? `${fences[suffixStart].opening}\n` : '') + suffix;
 }

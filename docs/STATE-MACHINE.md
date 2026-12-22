@@ -353,8 +353,9 @@ summarise base-declared generated paths and verified pure moves after a typed
 size refusal, then use deterministic chunks. Diffs below 64 KiB skip
 summarisation I/O. Chunk reviews reserve room for the rubric and framing, then
 give repeated supporting context at most half of the remaining prompt space.
-Oversized context carries an omission marker in every chunk. Only a typed size
-refusal at the final chunk stage becomes
+Oversized context carries an omission marker in every chunk when the context
+budget can fit it. Smaller budgets omit oversized context entirely. Only a
+typed size refusal at the final chunk stage becomes
 `reviewer-chunk-budget-exceeded` (exit 77); earlier unhandled preflights retain
 exit 76. Manifest disclosure sits inside Summary and passes final reply
 validation. The review-row graph, source projection hashes and existing smoke

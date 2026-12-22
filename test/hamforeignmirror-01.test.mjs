@@ -205,7 +205,7 @@ const manifest = 'scripts/ci-mirror/checks.json';
 const mirror = 'scripts/ci-mirror/run-ci-mirror.py';
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-function rebaseFixture(t, { prManifest = false, changedRunner = false, rebase = true } = {}) {
+function rebaseFixture(t, { prManifest = false, changedRunner = false, rebase = true, currentPin = false } = {}) {
   const root = scratch(t);
   const runtime = managedRuntime(root);
   const dir = checkout(root, { binding: false });
@@ -253,6 +253,7 @@ print(root)
     assert.notEqual(head, source);
     writeFileSync(join(root, 'conflict-repair-publish.env'), `source=${source}\nhead=${head}\nbranch=candidate\nbase=${base}\n`);
   }
+  if (currentPin) writeFileSync(pin, JSON.stringify({ ...original, manifest: digest(join(dir, manifest)) }));
   if (changedRunner) writeFileSync(join(runtime, mirror), '# changed runner\n');
   const result = validate(root, dir, runtime, {
     HAM_CLOSE_VALIDATION_HEAD: git(dir, 'rev-parse', 'HEAD'),
@@ -266,20 +267,22 @@ print(root)
 test('hammer-validate refreshes a base-side manifest change after its rebase and validates the new head', t => {
   const { result, original, pinned, current, actions } = rebaseFixture(t);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(actions, ['refresh-declared-manifest', 'resolve']);
+  assert.deepEqual(actions, ['resolve', 'refresh-declared-manifest', 'resolve']);
   assert.notEqual(current, original.manifest);
   assert.deepEqual(pinned, { ...original, manifest: current });
   assert.deepEqual(evidence(result).checks.map(check => check.result), ['pass', 'pass']);
 });
 
 for (const [name, options, action] of [
-  ['the PR changes the manifest', { prManifest: true }, 'resolve'],
-  ['the runner changed', { changedRunner: true }, 'refresh-declared-manifest'],
-  ['the closer did not rebase', { rebase: false }, 'resolve'],
+  ['the PR changes the manifest', { prManifest: true }, ['resolve']],
+  ['the runner changed', { changedRunner: true }, ['resolve', 'refresh-declared-manifest', 'resolve']],
+  ['the closer did not rebase', { rebase: false }, ['resolve']],
 ]) {
   test(`hammer-validate keeps the old pins when ${name}`, t => {
     const { result, original, pinned, actions } = rebaseFixture(t, options);
-    assert.deepEqual(actions, [action]);
+    assert.deepEqual(actions, action);
+    if (options.prManifest) assert.match(result.stderr, /binding refresh skipped: checkout declaration differs/);
+    if (options.changedRunner) assert.match(result.stderr, /binding refresh failed; retrying strict resolution/);
     assert.deepEqual(pinned, original);
     assert.match(result.stderr, /foreign CI mirror runner\/manifest binding changed/);
     assert.match(result.stderr, /canonical-validation-deferred: canonical-mirror-environment-unavailable/);
@@ -370,4 +373,10 @@ test('hammer-validate with no declaration and no runner keeps today\'s environme
   assert.doesNotMatch(result.stderr, /managed CI mirror unavailable/);
   assert.match(result.stderr, /canonical-validation-deferred: canonical-mirror-environment-unavailable/);
   assert.equal(existsSync(join(runtime, 'scripts/ci-mirror/call.json')), false);
+});
+
+test('managed mirror with a current pin runs only strict resolve after rebase', t => {
+  const { result, actions } = rebaseFixture(t, { currentPin: true });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(actions, ['resolve']);
 });

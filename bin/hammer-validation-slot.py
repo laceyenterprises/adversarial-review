@@ -50,7 +50,7 @@ if __name__ == "__main__":
     env = os.environ.copy()
     env.pop("HAM_VALIDATION_SLOT_FD", None)
     env.pop("HAM_VALIDATION_SLOT_ID", None)
-    sys.path[:0] = paths.split(os.pathsep)
+    sys.path[:0] = [path for path in paths.split(os.pathsep) if path]
     with ExitStack() as stack:
         try:
             admitted_env = admission_environment(stack, env)

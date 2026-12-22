@@ -1813,3 +1813,29 @@ test('boot identity pages reuse durable receipts across restarts within a 30 min
   assert.notEqual(later.id, first.id);
   assert.equal(observed.length, 9);
 });
+
+test('node test worker rejects an inherited canonical script and accepts an explicit fixture', t => {
+  const { env, rootDir } = makeEnv();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const inherited = join(rootDir, 'inherited.mjs');
+  const explicit = join(rootDir, 'explicit.mjs');
+  const fixture = join(rootDir, 'check.test.mjs');
+  const capture = join(rootDir, 'explicit.json');
+  writeFileSync(inherited, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(inherited + '.ran')}, 'ran');`);
+  writeFileSync(explicit, CANONICAL_ALERT_STUB);
+  writeFileSync(fixture, `
+    import assert from 'node:assert/strict';
+    import { deliverAlert, drainPendingAlerts } from ${JSON.stringify(new URL('../src/alert-delivery.mjs', import.meta.url).href)};
+    const refusal = { code: 'alert-test-transport-required' };
+    await assert.rejects(deliverAlert('synthetic'), refusal);
+    await assert.rejects(drainPendingAlerts(), refusal);
+    process.env.AGENT_OS_ALERT_DELIVERY_SCRIPT = ${JSON.stringify(explicit)};
+    await deliverAlert('synthetic');
+    assert.equal((await drainPendingAlerts()).drained, 1);
+  `);
+  const result = spawnSync(process.execPath, ['--test', fixture], { encoding: 'utf8', timeout: 15_000,
+    env: { ...env, AGENT_OS_ALERT_DELIVERY_SCRIPT: inherited, STUB_OUT: capture } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(existsSync(inherited + '.ran'), false);
+  assert.match(readFileSync(capture, 'utf8'), /synthetic/);
+});

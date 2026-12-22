@@ -640,6 +640,18 @@ worker_pool:
     }] });
     assert.equal(refused.status, 0, refused.stderr);
     assert.ok(JSON.parse(refused.stdout).reasons.includes('stale-review-head'), refused.stdout);
+
+    const sameSecond = { submittedAt: '2026-06-13T12:01:00Z', commit: { oid: HAM_SHA }, author: CLAUDE_REVIEWER };
+    const blocking = { ...sameSecond, state: 'CHANGES_REQUESTED', body: BLOCKING_COMMENT_BODY };
+    const settled = { ...sameSecond, state: 'COMMENTED', body: SETTLED_COMMENT_BODY };
+    for (const tied of [[blocking, settled], [settled, blocking]]) {
+      const result = runAmaCheck(tmp, { ...options, reviews: [{
+        state: 'COMMENTED', body: SETTLED_COMMENT_BODY, author: AUTHORITATIVE_REVIEWER,
+        submittedAt: '2026-06-13T12:00:00Z', commit: { oid: HEAD_SHA },
+      }, ...tied] });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(JSON.parse(result.stdout).reasons.includes('stale-review-head'), result.stdout);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

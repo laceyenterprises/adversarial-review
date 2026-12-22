@@ -543,6 +543,8 @@ test('a command echo cannot classify a merge failure or mask a real refusal', as
   assert.equal(classifyDaemonMergeError(message), 'unclassified');
   assert.equal(classifyDaemonMergeError({ stdout: message }), 'unclassified');
   assert.equal(classifyDaemonMergeError({ message, killed: true, signal: 'SIGTERM' }), 'retryable');
+  assert.equal(classifyDaemonMergeError(Object.assign(new Error('unexpected interruption diagnostic'),
+    { signal: 'SIGTERM' })), 'unclassified');
   for (const stderr of ['permission denied', 'branch protection rules not satisfied', 'merge conflict', 'head changed']) {
     assert.equal(classifyDaemonMergeError({ message, signal: 'SIGTERM', stderr }), 'permanent');
   }

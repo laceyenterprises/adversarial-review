@@ -191,3 +191,24 @@ test('both shipped controllers wait outside the merge lease', () => {
   const hammer = readFileSync(new URL('../bin/hammer-close-controller.sh', import.meta.url), 'utf8');
   assert.match(hammer, /ham_release_merge_lease --yield local-validation[\s\S]*ham_close_validate "\$ham_close_saved_head"/);
 });
+
+test('shell fallback clears both inherited validation slot markers', () => {
+  const script = new URL('../bin/hammer-node-runtime.sh', import.meta.url).pathname;
+  const result = spawnSync('/bin/bash', ['-c', 'source "$1" && ham_exec_with_validation_slot "$2" "$3" -e "$4"',
+    'fixture', script, '/nonexistent/fixture/runtime', process.execPath,
+    'console.log([process.env.HAM_VALIDATION_SLOT_FD, process.env.HAM_VALIDATION_SLOT_ID].join(","))'], {
+    env: { ...process.env, HAM_NODE_BIN: process.execPath, HAM_VALIDATION_SLOT_FD: '9', HAM_VALIDATION_SLOT_ID: 'stale' },
+    encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), ',');
+});
+
+test('the isolated validation shim drops empty import roots', t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, 'agent_os_config/__init__.py'),
+    'import sys\nassert all(sys.path)\nclass AgentOSConfigError(Exception): pass\n');
+  const result = f.run(printSlot, { runtime: `:${f.root}:` });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).admission, 'acquired');
+});

@@ -23,7 +23,7 @@ import { DISPUTE_REVIEW_REASON } from '../remediation-dispute-handoff.mjs';
 import { readQueueJobRecord } from './queue-job-record-cache.mjs';
 import { sharedProcessIdentity } from './process-identity-memo.mjs';
 import { readWorkerObservation } from '../dispatch-read-client.mjs';
-import { pendingRepairEpoch, reconcileRepairOwner, repairReservationOwnsPr, REPAIR_OWNER_OBSERVE_MS } from '../repair-epochs.mjs';
+import { reclaimExpiredRepairOwner, reconcileRepairOwner, repairEpochMayExpire, repairEpochObservation, repairReservationOwnsPr, REPAIR_OWNER_OBSERVE_MS } from '../repair-epochs.mjs';
 
 // Only immutable terminal ledger results are cached; bound fleet memory usage.
 const terminalLaunches = new Map();
@@ -345,6 +345,7 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
   ownershipOperation = fn => fn({}), ownershipTimeoutMs = loadAwareTimeoutMs(5000),
   onOwnershipObserved = null, ownershipTime = undefined,
   readRepairHead = () => candidate?.headSha, reconcileRepairOwnerImpl = reconcileRepairOwner,
+  reclaimExpiredRepairOwnerImpl = reclaimExpiredRepairOwner,
   logger = console, signal, now = new Date().toISOString(), env = process.env,
   fsImpl = { existsSync, mkdirSync, openSync, closeSync }, DatabaseImpl = Database, flockSyncImpl = fsExt.flockSync }) {
   const held = isOperatorHeld(labels);
@@ -363,22 +364,40 @@ async function recoverOrphanWithStore({ rootDir, repo, prNumber, headSha, candid
     const hasTransitionPage = db.prepare('SELECT 1 FROM transition_pages WHERE head=? AND transition=?');
     let selected = result?.nextAction;
     if (!held && selected?.action === 'hammer' && (selected.actor === 'hammer' || reconcileCloser)) {
-      const epoch = pendingRepairEpoch(rootDir, { repo, prNumber });
+      const { repairEpoch: epoch, repairEpochUnreadable } = repairEpochObservation(rootDir, { repo, prNumber });
+      const pending = { outcome: 'ama-pending', repairOwned: true, amaClosureResult: { ...result, skipMergeAgent: true } };
+      if (repairEpochUnreadable) {
+        logger?.warn?.(`Repair ownership observation deferred for ${repo}#${prNumber}: repair ledger unreadable`);
+        return pending;
+      }
       if (repairReservationOwnsPr(epoch, headSha)) {
-        const age = Date.parse(now) - Date.parse(epoch.ownerObservedAt);
-        if (!(age >= 0 && age < REPAIR_OWNER_OBSERVE_MS)) {
+        db.exec('CREATE TABLE IF NOT EXISTS repair_observation (id INTEGER PRIMARY KEY CHECK (id=1), epoch TEXT, head TEXT, attempted_at TEXT)');
+        const attempt = db.prepare('SELECT attempted_at FROM repair_observation WHERE id=1 AND epoch=? AND head=?').get(epoch.id, headSha);
+        const nowMs = Date.parse(now);
+        const observedAge = nowMs - Date.parse(epoch.ownerObservedAt);
+        const attemptAge = nowMs - Date.parse(attempt?.attempted_at);
+        const recentlyObserved = observedAge >= 0 && observedAge < REPAIR_OWNER_OBSERVE_MS;
+        const recentlyAttempted = attemptAge >= 0 && attemptAge < REPAIR_OWNER_OBSERVE_MS;
+        let reclaimed;
+        if (!recentlyObserved && !recentlyAttempted) {
+          db.prepare('INSERT OR REPLACE INTO repair_observation VALUES (1,?,?,?)').run(epoch.id, headSha, now);
           try {
             signal?.throwIfAborted();
             const currentHead = await readRepairHead();
             signal?.throwIfAborted();
-            if (currentHead) await reconcileRepairOwnerImpl({ rootDir, repo, prNumber,
-              headSha: currentHead, now: Date.parse(now), logger });
+            const deadlineMs = Date.parse(selected.deadline?.at);
+            if (currentHead?.toLowerCase() === headSha.toLowerCase() && repairEpochMayExpire(epoch, currentHead, nowMs, deadlineMs)) {
+              reclaimed = await reclaimExpiredRepairOwnerImpl({ rootDir, repo, prNumber, headSha: currentHead,
+                epochId: epoch.id, now: nowMs, deadlineMs, logger });
+            }
+            if (currentHead && !reclaimed) await reconcileRepairOwnerImpl({ rootDir, repo, prNumber,
+              headSha: currentHead, now: nowMs, logger });
           } catch {
             signal?.throwIfAborted();
             logger?.warn?.(`Repair ownership observation deferred for ${repo}#${prNumber}`);
           }
         }
-        return { outcome: 'ama-pending', repairOwned: true, amaClosureResult: { ...result, skipMergeAgent: true } };
+        if (!reclaimed) return pending;
       }
     }
     let overdue = overdueNextAction(selected, headSha, now, env);

@@ -226,7 +226,8 @@ export async function execDaemonMergeCommand(execFileImpl, file, args, ...option
 
 export function isSilentDaemonMergeInterruption(error) {
   return Boolean((error?.killed || error?.signal) &&
-    !mergeErrorText(error.stderr).trim() && !mergeErrorText(error.stdout).trim());
+    !mergeErrorText(error.stderr).trim() && !mergeErrorText(error.stdout).trim()
+    && !mergeErrorText(error.message).trim());
 }
 
 export function daemonMergeFailure(error) {

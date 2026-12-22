@@ -33,7 +33,7 @@ ham_exec_with_validation_slot() {
     && [[ "$runtime" == *$'\n'* ]] && command -v "${runtime%%$'\n'*}" >/dev/null; then
     exec "${runtime%%$'\n'*}" -I "$root/bin/hammer-validation-slot.py" "${runtime#*$'\n'}" "$@"
   fi
-  unset HAM_VALIDATION_SLOT_FD
+  unset HAM_VALIDATION_SLOT_FD HAM_VALIDATION_SLOT_ID
   export HAM_VALIDATION_SLOT='{"admission":"runtime-unavailable","waitSeconds":0}'
   exec "$@"
 }

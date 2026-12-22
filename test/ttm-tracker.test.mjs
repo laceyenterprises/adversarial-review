@@ -7,6 +7,7 @@ import path from 'node:path';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import {
+  derivePrTtmTimeline,
   evaluateTtmFromDb,
   runTtmTrackerTick,
 } from '../src/ttm-tracker.mjs';
@@ -169,8 +170,8 @@ test('TTM timeline aggregation does not bulk-select historical review bodies', (
 
 test('terminal stall gives live ownership a bounded grace period and reports the evidence', () => {
   const db = openDb(tempRoot());
-  const evaluate = (now, readOwnerEvidence) => evaluateTtmFromDb(db, {
-    now, readOwnerEvidence,
+  const evaluate = (now, readOwnerEvidence, config) => evaluateTtmFromDb(db, {
+    now, readOwnerEvidence, config,
   }).flags.find(flag => flag.flagKind === 'terminal_but_unmerged');
   const liveCloser = () => ({ closers: [{ live: true }] });
   try {
@@ -185,6 +186,9 @@ test('terminal stall gives live ownership a bounded grace period and reports the
     const owned = evaluate('2026-08-09T18:06:00Z', liveCloser);
     assert.equal(owned.terminalUnmergedMinutes, 61);
     assert.equal(owned.details.terminalUnmergedThresholdMinutes, 60);
+    const slowLane = { terminalUnmergedMinutes: 90 };
+    assert.equal(evaluate('2026-08-09T18:06:00Z', liveCloser, slowLane), undefined);
+    assert.equal(evaluate('2026-08-09T18:36:00Z', liveCloser, slowLane).details.terminalUnmergedThresholdMinutes, 90);
     assert.deepEqual(owned.details.ownership, {
       owner: 'live-closer', reason: 'non-terminal closer or remediator',
     });
@@ -279,10 +283,20 @@ test('a closer audit starts the terminal clock at certification of its own head'
     certify(NEW_HEAD, NEW_HEAD, '2026-08-09T17:55:00Z');
     assert.deepEqual(evaluate(NOW).flags, []);
     certify(NEW_HEAD, NEW_HEAD, '2026-08-09T18:04:00Z');
+    const row = db.prepare('SELECT * FROM reviewed_prs WHERE pr_number = 36').get();
+    const passes = db.prepare('SELECT * FROM reviewer_passes WHERE pr_number = 36').all();
+    assert.equal(derivePrTtmTimeline(row, passes, { hqRoot }).terminalSince, '2026-08-09T17:55:00.000Z');
     const result = evaluate('2026-08-09T18:06:00Z');
     assert.equal(result.rollup.terminalButUnmergedOpenCount, 1);
     assert.deepEqual(result.flags.map(flag => [flag.flagKind, flag.details.headSha, flag.terminalUnmergedMinutes]),
       [['terminal_but_unmerged', NEW_HEAD, 11]]);
+    insertPass(db, { prNumber: 36, headSha: NEW_HEAD, startedAt: '2026-08-09T18:01:00Z',
+      endedAt: '2026-08-09T18:05:00Z', verdict: 'request-changes', attemptNumber: 2 });
+    const rejected = evaluate('2026-08-09T18:06:00Z');
+    const rejectingPasses = db.prepare('SELECT * FROM reviewer_passes WHERE pr_number = 36').all();
+    assert.equal(derivePrTtmTimeline(row, rejectingPasses, {}).latestVerdict, 'request-changes');
+    assert.equal(rejected.timelines[0].latestVerdict, 'request-changes');
+    assert.equal(rejected.rollup.terminalButUnmergedOpenCount, 0);
   } finally {
     db.close();
   }

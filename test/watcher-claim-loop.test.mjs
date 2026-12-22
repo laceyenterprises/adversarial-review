@@ -5153,6 +5153,10 @@ for (const stale of ['none', 'release-order', 'head-moved', 'closed', 'merged', 
             assert.equal(Boolean(globalThis.__seatIdleSettlementDone), false,
               'the next reviewer starts while the prior accounting is blocked');
           ` : ''}
+          ${['closed', 'merged'].includes(stale) ? `
+            const mirrored = db.prepare('SELECT pr_state, terminal_sync_pending FROM reviewed_prs WHERE pr_number = 202').get();
+            assert.deepEqual(mirrored, { pr_state: ${JSON.stringify(stale)}, terminal_sync_pending: 1 });
+          ` : ''}
           releaseSettlement();
           releasePoll(); await runningPoll;
           for (let turn = 0; turn < 5; turn++) {
@@ -6893,10 +6897,16 @@ test('REVIEWSETTLETOKENWAIT-01: a slow ledger miss costs one read per settle ins
       // Require the readers to overlap without racing the real ledger deadline.
       globalThis.setTimeout = (callback, delay, ...args) =>
         args[0]?.description === 'ledger-read-deferred' ? undefined : setRealTimeout(callback, delay, ...args);
+      let overlapDeadline;
       export async function readReviewerEvidenceInWorker({ launchRequestId }) {
         const reads = globalThis.__ledgerReads ??= [];
+        overlapDeadline ??= setRealTimeout(() => overlappingReads.resolve(), 3000);
         reads.push(launchRequestId);
-        if (new Set(reads).size === 2) overlappingReads.resolve();
+        if (new Set(reads).size === 2 && globalThis.__ledgerReadsCompleted === undefined) {
+          globalThis.__ledgerReadsOverlapped = true;
+          clearTimeout(overlapDeadline);
+          overlappingReads.resolve();
+        }
         await overlappingReads.promise;
         globalThis.__ledgerReadsCompleted = (globalThis.__ledgerReadsCompleted || 0) + 1;
         return null;
@@ -6908,6 +6918,7 @@ test('REVIEWSETTLETOKENWAIT-01: a slow ledger miss costs one read per settle ins
       afterFirstPoll: `
         const spawns = globalThis.__watcherClaimLoopReviewerSpawns;
         assert.ok(spawns.length >= 2, 'fixture must settle overlapping reviews');
+        assert.equal(globalThis.__ledgerReadsOverlapped, true, 'distinct ledger reads must overlap');
         assert.deepEqual(globalThis.__ledgerReads.toSorted(),
           spawns.map(({ subjectContext }) => 'lrq-fixture-' + subjectContext.prNumber).sort(),
           'each settle reads its own ledger record once');

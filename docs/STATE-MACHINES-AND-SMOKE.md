@@ -3,7 +3,9 @@
 ### TTM stall paging
 
 A merge-eligible terminal head becomes STUCK past 10 minutes by default when
-unowned or ownership evidence is unreadable, and past 60 minutes when owned.
+unowned or ownership evidence is unreadable. Owned heads use the greater of
+60 minutes and the configured unowned threshold. A closer audit can start
+the terminal clock only after any completed same-head review.
 Flag details record the ownership evidence and applied threshold. The existing
 live PR check suppresses merged, closed and superseded-head pages. Offline
 fixtures verify the grace periods, per-head outbox receipts and per-PR
@@ -92,11 +94,14 @@ plist. A subsequent inconclusive read clears the disabled-lookup diagnostic.
 ### Closure recovery and repair successors
 
 When a pending repair epoch owns the PR, orphan Hammer recovery observes that
-epoch on the existing 30-second cadence and skips dispatch preflight. The
-final dispatch guard still catches custody acquired during preflight. Repair
-reconciliation on a recovery-owned pass uses the current head observed by
-recovery and waits for the next pass if the current head is unknown. Offline
-watchdog and watcher claim-loop fixtures cover both paths.
+epoch at most every 30 seconds, including when a read fails or intent locking
+is busy. It checks expiry against the verified open head and resumes recovery
+if it reclaims a stopped owner. An unreadable repair ledger defers the PR and
+logs a warning. A decision-held epoch stays in repair custody. The repair-owner
+pager escalates aged reservations without confirmed execution. Recovery uses
+the dispatch read's open head when available, and the discovery head on passes
+that never started a candidate read. An attempted but unavailable read defers
+repair reconciliation. Watchdog and watcher claim-loop fixtures cover these paths.
 
 CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to
 `close-unconfirmed` when GitHub does not acknowledge the close. Recovery keeps
@@ -612,9 +617,9 @@ settle them. A proven older-session mismatch allows pass-only abandonment.
 After admission, an overdue pending row without a running pass is visible
 through the existing progress-stalled operator alert and its durable per-head receipt.
 The shared pager reads GitHub only after a STUCK alert passes per-head dedup.
-Each scan starts at most two reads with a ten-second deadline each. Excess
-flags wait for later scans. Merged or closed PRs update the review mirror and
-skip delivery. An open PR on a different head skips the old page and defers
+Both paging scans share two live reads per watcher tick, with a load-scaled
+ten-second base deadline per read. Excess flags wait for later ticks. Merged
+or closed PRs update the review mirror and skip delivery. An open PR on a different head skips the old page and defers
 rechecking that head for 15 minutes. An unavailable read preserves ordinary
 paging. The daemon updates the mirror for any merge GitHub confirms at the
 validated head, including a merge performed elsewhere. Early terminal writes, including a closed
@@ -2568,9 +2573,11 @@ outside author's PR leaves discovery with an `external` route. A current-head
 one additional advisory review for the same head. Restarts preserve event
 receipts and the PR-wide welcome receipt. Advisory output is a comment. It
 supplies no fleet review or merge evidence and cannot select governing docs.
-Launch failure retains the reservation and uses the same delivery key for a
-best-effort failure notice. The external label is attempted at first PR intake.
-Known head receipts skip repeat writes. Closure and durable reviewer
+Launch failure retains the reservation. Its best-effort failure notice carries
+the head and event identity so recovery only reuses the corresponding
+comment. The first route receipt follows a successful initial label write or
+verification that the label is already present. Transient label errors leave
+intake eligible to retry. Known head receipts skip repeat writes. Closure and durable reviewer
 refill independently refuse external subjects carried over from an earlier
 configuration. Confirmed external refill refusals hold the unchanged row in
 memory. Unverified author evidence defers without that hold or a routing receipt.

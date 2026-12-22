@@ -3237,14 +3237,15 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   let codexModelResolution = null;
   const jobEnv = { ...process.env };
   const preparationStartedMs = Date.now(); let envPreparationMs = 0; let workspacePreparationMs = 0;
-  const heldPublication = claimed.job.remediationPlan?.retryHistory?.at(-1)?.retryMetadata;
+  const lastRetry = claimed.job.remediationPlan?.retryHistory?.at(-1);
+  const heldPublication = lastRetry?.round === claimed.job.remediationPlan?.currentRound ? lastRetry?.retryMetadata : null;
 
   try {
     if (heldPublication?.code === FACTORY_CUSTODY_HOLD && !heldPublication.dirtyMergeResolution) {
       const hold = await factoryCustodyHold(claimed.job.repo, 'remediation-publication-resume');
       if (hold) {
         const requeued = requeueRemediationCustodyHold({ rootDir, jobPath: claimed.jobPath, requeuedAt: now(),
-          custodyRecheck: true, evidence: { ...heldPublication, factoryCustody: JSON.parse(hold) } });
+          custodyRecheck: true, evidence: { factoryCustody: JSON.parse(hold) } });
         delayedPendingPaths?.add?.(requeued.jobPath);
         return { consumed: false, ...requeued };
       }

@@ -232,9 +232,11 @@ emits a once-per-process ignored warning. A domain enables non-blocking
 remediation only with `strictNonBlockingRemediation: true`. The security domain
 sets it explicitly.
 
-The closer fixes or disproves findings marked `demoted from blocking` in the
-final review's Head grounding field. The edit-plan helper allows cited repairs
-under non-strict policy and rejects deferral for those cards. The closer
+The closer prompt requires a fix or disproof for findings marked `demoted from
+blocking` in the final review's Head grounding field. The edit-plan helper
+allows cited repairs under non-strict policy and rejects explicit deferral for
+cards stamped with the cited review head. The closure predicate separately
+evaluates the verdict and applicable blocking and non-blocking counts. The closer
 records each disproof with the finding title, current head and evidence in the
 audit, outside the remediated and deferred counts. If nothing needs committing
 and the verdict is inconsistent, the closer stops with
@@ -8422,7 +8424,11 @@ proof, identity or head evidence stops with `source-publication-refused`.
 Credential refresh failures retain `git-credential-refresh-failed`.
 Before checking remediation scope, either publisher fetches the pinned
 reviewed commit by SHA from origin if it is missing locally. If origin
-cannot supply it, the refusal names the reviewed SHA.
+cannot supply it, the refusal names the reviewed SHA. For fork PRs, the base
+repository still needs to serve that exact object. After a force-push, the
+current pull-request ref points at the replacement and cannot recover it.
+A controller that needs the reviewed SHA to derive validation paths can
+stop before either publisher runs.
 For divergent histories, a missing or malformed `HAM_BASE_HEAD` is unavailable
 source evidence; a valid captured SHA different from the live source is
 `head-changed`. Exact local rebase proofs require the whole replay with no

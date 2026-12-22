@@ -1315,6 +1315,9 @@ new PR
   eligible for normal admission and head dedup.
   After review admission, an overdue, open pending row without a running pass
   uses the existing progress-stalled operator page and its durable per-head receipt.
+  A recorded CI hold grants the matching re-review request up to 60 minutes
+  from the request before it can page with a CI wait reason. Observing the
+  hold end starts the reviewer progress clock.
   The pager requires current review-lane ownership from the TTM resolver and
   honors a current-head non-reviewer action. It skips receipted heads before
   reading their lane files. The shared pager revalidates lifecycle and head

@@ -2034,7 +2034,7 @@
     "src/posted-review-row.mjs": "ae3be33e5c3812b6d421eae1fa19311767e966681da0f8a997ae93127a1f3a07",
     "src/review-state-db.mjs": "6d67417ccb4594a504d6bcbd2a6d60a3a34b453f2fc18b5aeb0f5c45cdc43de7",
     "src/review-state-statements.mjs": "7cadd6d02fceff1bebfe10781d6d03086a26ce02c4e8f78e4486e4b8c124b7da",
-    "src/review-state.mjs": "7cf997f97cf03b67b49f57cc65decd20d9eb24ab72781384d6e13ab84ce8a1f5",
+    "src/review-state.mjs": "6d825c53bf023fa4a0a7917e991de90e559a8c6eeefd49121106f6201a1b4e56",
     "src/reviewer-ci-admission.mjs": "b24995f796ae6af2e665d93a30c954b1c78fc59ce62e88074cfb69b965837bdf",
     "src/reviewer-reattach.mjs": "8dae43abf2bd4c891f57194eb7ca0dbc97accd8712fbf783948c9160a9d1b61a",
     "src/reviewer.mjs": "10b8e5b50611cebbcffabc5e5709ffcbf33ed856f469c2a946ed14d72c775e88",

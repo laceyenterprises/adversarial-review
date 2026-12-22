@@ -25,6 +25,7 @@ import { calculateReviewerCeilingSeconds, resolveReviewerCeilingConfig, resolveR
 import { NEXT_ACTION_DEADLINE_MS } from './pr-next-action.mjs';
 import { readNoProgressLane } from './watcher-no-progress-lane.mjs';
 import { attachTtmOwnership, ensureTtmOwnerSchema, pageTtmStuckFlags } from './ttm-owner.mjs';
+import { currentRereviewCiAdmission } from './ttm-tracker.mjs';
 import {
   resolveHandoffConfig,
   signalFollowUpDaemonWake,
@@ -760,7 +761,8 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
   const rows = db.prepare(`
     SELECT repo, pr_number, COALESCE(NULLIF(revision_ref, ''), reviewer_head_sha) AS head_sha,
            reviewer_head_sha, pr_state, review_status, labels_json, quota_reset_at_utc,
-           head_wait_started_at, rereview_requested_at, last_attempted_at, reviewed_at, failed_at
+           head_wait_started_at, rereview_requested_at, last_attempted_at, reviewed_at, failed_at,
+           revision_ref, rereview_ci_admission_json
       FROM reviewed_prs AS pr
      WHERE pr_state = 'open' AND merged_at IS NULL AND is_draft = 0
        AND review_status IN ('pending', 'pending-upstream')
@@ -777,6 +779,10 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
   for (const row of rows) {
     const { repo, pr_number: prNumber, head_sha: headSha } = row;
     if (!headSha || !watched.has(repo)) continue;
+    // The tracker owns the CI and reviewer deadlines for this unanswered request.
+    if (currentRereviewCiAdmission(row) && !db.prepare(`SELECT 1 FROM reviewer_passes
+      WHERE repo = ? AND pr_number = ? AND pass_kind IN ('first-pass', 'rereview')
+        AND julianday(started_at) >= julianday(?) LIMIT 1`).get(repo, prNumber, row.rereview_requested_at)) continue;
     const lane = readNoProgressLane(rootDir, { repo, prNumber }, { logger: log });
     const selected = lane?.nextAction;
     if (selected?.head === headSha && (selected.actor !== 'reviewer' || selected.action !== 'review')) continue;

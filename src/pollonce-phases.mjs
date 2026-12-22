@@ -276,6 +276,7 @@ import { invalidationReasonForGrounding } from './context/hot-path-cache.mjs';
 import {
   guardRereviewCiBeforeReviewer,
 } from './reviewer-ci-admission.mjs';
+import { recordTtmRereviewCiAdmission } from './ttm-tracker.mjs';
 import {
   createAfhReviewerGroundingCache,
   describeAfhReviewerFallback,
@@ -3722,12 +3723,21 @@ async function runReviewSubjectPhases(entry, ctx) {
           botTokenEnv: route.botTokenEnv, currentHeadSha: subject?.headSha || null,
           respawnAgeSeconds: resolvePendingDraftRespawnAgeSeconds(), now: new Date() }),
         hcp: () => getHcpHealthzForTick(),
-        ci: () => {
+        ci: async () => {
           const { ciPassKind, reviewKind } = preflightInputs();
-          return guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
-            passKind: ciPassKind, reviewKind, reviewerHeadSha: subject?.headSha || null,
+          const headSha = subject?.headSha || null;
+          const requestedAt = ciPassKind === 'rereview' ? stmtGetReviewRow.get(repoPath, prNumber)?.rereview_requested_at : null;
+          const admission = await guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
+            passKind: ciPassKind, reviewKind, reviewerHeadSha: headSha,
             baseBranch: subject?.baseRefName || subject?.baseBranch,
             execFileImpl: execFileAsync, env: process.env, log: console, cfg: domainAdapterSet?.domainConfig });
+          try {
+            recordTtmRereviewCiAdmission(db, { repo: repoPath, prNumber, headSha, requestedAt,
+              admission, observedAt: new Date().toISOString() });
+          } catch (error) {
+            console.warn(`[watcher] Could not record re-review CI evidence for ${repoPath}#${prNumber}: ${error.message}`);
+          }
+          return admission;
         },
         fatigue: () => preflightInputs().passKind === 'rereview'
           ? computeVocabularyFatigueFindingForPR({ repoPath, prNumber, headSha: subject?.headSha,

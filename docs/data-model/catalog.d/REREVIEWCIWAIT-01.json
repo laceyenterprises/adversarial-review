@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "reviewer-passes",
+      "title": "Reviewer Passes",
+      "path": "docs/data-model/reviewer-passes.md",
+      "store": "data/reviews.db: reviewer_passes, reviewed_prs",
+      "schemaSurface": "src/review-state.mjs",
+      "rereviewCiAdmission": "Nullable rereview_ci_admission_json stores headSha, requestedAt and releasedAt. A null releasedAt records a CI hold for the matching head and request."
+    }
+  ]
+}

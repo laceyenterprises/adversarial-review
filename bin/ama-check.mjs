@@ -147,15 +147,16 @@ function exactHeadReviewsClear(reviews, headSha) {
     if (!family) continue;
     const submitted = Date.parse(reviewSubmittedAt(review));
     if (!Number.isFinite(submitted)) return false;
-    if (!latest.has(family) || submitted >= latest.get(family).submitted) latest.set(family, { review, submitted });
-  }
-  return [...latest.values()].every(({ review }) => {
     const verdict = normalizedStructuredVerdict(review.body);
     const { blockingFindingState, blockingFindingCount } = classifyBlockersFromReviewBody(review.body, verdict);
-    return String(review.state).toUpperCase() !== 'CHANGES_REQUESTED'
+    const clear = String(review.state).toUpperCase() !== 'CHANGES_REQUESTED'
       && ['approved', 'comment-only'].includes(verdict)
       && blockingFindingState === 'known' && blockingFindingCount === 0;
-  });
+    const previous = latest.get(family);
+    if (!previous || submitted > previous.submitted) latest.set(family, { submitted, clear });
+    else if (submitted === previous.submitted) previous.clear &&= clear;
+  }
+  return [...latest.values()].every(({ clear }) => clear);
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

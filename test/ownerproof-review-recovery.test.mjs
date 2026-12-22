@@ -165,3 +165,27 @@ for (const scenario of ['fresh', 'old-head', 'terminal', 'disabled', 'draft']) t
       deadline: { at: scenario === 'fresh' ? '2026-10-27T10:29:00Z' : deadlineDecision.deadline.at } } }),
     fetchCandidateImpl: () => assert.fail('no GitHub read'), recoverImpl: () => assert.fail('no recovery') });
 });
+
+test('exhausted recovery keeps the discovery head when no live read was started', async () => {
+  const result = await recoverOverdueOwnership({ rootDir: '/fixture', repo: 'example/repo', prNumber: 1,
+    enabled: true, now: '2026-10-27T10:30:00Z', env: {},
+    subject: { headSha: 'live', labels: [] },
+    readLaneImpl: () => ({ headSha: 'live', nextAction: deadlineDecision }),
+    recoverImpl: async () => ({ outcome: 'recovery-exhausted' }),
+    fetchCandidateImpl: () => assert.fail('exhausted recovery never dispatched'),
+  });
+  assert.equal(result.observedHeadSha, 'live');
+});
+
+for (const state of ['OPEN', 'CLOSED', 'MERGED']) test(`repair observation reads only the open head (${state})`, async () => {
+  await recoverOverdueOwnership({ rootDir: '/fixture', repo: 'example/repo', prNumber: 1,
+    enabled: true, now: '2026-10-27T10:30:00Z', env: {},
+    subject: { headSha: 'live', labels: [] },
+    readLaneImpl: () => ({ headSha: 'live', nextAction: deadlineDecision }),
+    fetchHeadImpl: async () => ({ state, headRefOid: 'actual' }),
+    recoverImpl: async ({ readRepairHead }) => {
+      assert.equal(await readRepairHead(), state === 'OPEN' ? 'actual' : null);
+      return { outcome: 'ama-pending', repairOwned: true };
+    },
+  });
+});

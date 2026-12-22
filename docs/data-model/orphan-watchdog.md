@@ -79,6 +79,13 @@ legacy reservation column if absent. Old tick and uncertainty columns remain
 readable but no longer control recovery. The independent closer-head recovery seam remains retired. Ordinary ownerless
 recovery uses the shared two-attempt budget; execution of an explicit
 `rereview-exact-head` decision uses the existing per-head `rereview` reservation.
+`repair_observation(id, epoch, head, attempted_at)` holds the most recent
+repair-owner observation attempt under the PR's watchdog lock. The single row
+throttles live head reads to 30 seconds for a matching reservation and head,
+including attempts whose head read or ownership reconciliation did not finish.
+Expiry reclaim uses the live open head and can release the PR back to ordinary
+recovery when the recorded owner has stopped.
+
 `closer_reconciliation(head, decision, reconciledAt)` records each discovery-side
 closer result under the same PR lock. `decision` contains the selected row,
 action, actor, reason, queue and deadline. A matching decision on the same head

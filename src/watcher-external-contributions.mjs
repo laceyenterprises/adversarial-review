@@ -59,10 +59,6 @@ export function createExternalContributionHandler({
     WHERE repo = ? AND pr_number = ? AND head_sha = ? AND event_id = ''`);
   const hasPrReceipt = db.prepare(`SELECT 1 FROM external_contribution_routes
     WHERE repo = ? AND pr_number = ? AND routing = 'external' LIMIT 1`);
-  const recordRoute = db.transaction((repo, prNumber, headSha) => {
-    const firstIntake = !hasPrReceipt.get(repo, prNumber);
-    return Boolean(record.run(repo, prNumber, headSha).changes) && firstIntake;
-  });
   const count = db.prepare(`SELECT COUNT(*) AS used FROM external_contribution_routes
     WHERE repo = ? AND pr_number = ? AND head_sha = ? AND routing = 'advisory'`);
   const reserve = db.prepare(`INSERT OR IGNORE INTO external_contribution_routes
@@ -95,16 +91,9 @@ export function createExternalContributionHandler({
     const issue = { owner, repo: repoName, issue_number: prNumber };
     const receiptHead = headSha || '';
     const receiptKey = `${repo.toLowerCase()}#${prNumber}@${receiptHead}`;
-    let firstIntake = false;
     try {
-      if (!recordedHeads.has(receiptKey)) {
-        if (!hasHeadReceipt.get(repo, prNumber, receiptHead)) {
-          firstIntake = recordRoute.immediate(repo, prNumber, receiptHead);
-        }
-        recordedHeads.add(receiptKey);
-        if (recordedHeads.size > MAX_ROUTE_RECEIPTS) recordedHeads.delete(recordedHeads.values().next().value);
-      }
-      if (firstIntake && !hasLabel(labels, EXTERNAL_CONTRIBUTION_LABEL)) {
+      if (!recordedHeads.has(receiptKey) && !hasPrReceipt.get(repo, prNumber)
+        && !hasLabel(labels, EXTERNAL_CONTRIBUTION_LABEL)) {
         const issues = octokit.rest.issues;
         try {
           await issues.getLabel({ owner, repo: repoName, name: EXTERNAL_CONTRIBUTION_LABEL });
@@ -118,6 +107,11 @@ export function createExternalContributionHandler({
           }
         }
         await issues.addLabels({ ...issue, labels: [EXTERNAL_CONTRIBUTION_LABEL] });
+      }
+      if (!recordedHeads.has(receiptKey)) {
+        if (!hasHeadReceipt.get(repo, prNumber, receiptHead)) record.run(repo, prNumber, receiptHead);
+        recordedHeads.add(receiptKey);
+        if (recordedHeads.size > MAX_ROUTE_RECEIPTS) recordedHeads.delete(recordedHeads.values().next().value);
       }
       const key = buildDeliveryKey({ repo, prNumber, revisionRef: 'external-contribution', round: 0,
         kind: 'operator-notice', noticeRef: 'external-welcome' });
@@ -153,7 +147,7 @@ export function createExternalContributionHandler({
             || !hasLabel(current.labels ?? [], EXTERNAL_REVIEW_REQUEST_LABEL)) return;
           const key = buildDeliveryKey({ repo, prNumber, revisionRef: headSha, round: 0,
             kind: 'operator-notice', noticeRef: `external-advisory-${eventId}` });
-          await comments.postOperatorNotice(null, `${EXTERNAL_ADVISORY_HEADER}\n\nThe advisory review could not complete. This request counts toward the two-request limit for this head.`, key);
+          await comments.postOperatorNotice(null, `${EXTERNAL_ADVISORY_HEADER}\n\nThe advisory review could not complete. This request counts toward the two-request limit for this head.\n\n<!-- ${key.noticeRef}@${headSha} -->`, key);
         } catch (noticeError) {
           logger.warn?.(`[watcher] External advisory failure notice could not be delivered for ${repo}#${prNumber}, event ${eventId}: ${noticeError.message}`);
         }

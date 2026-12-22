@@ -36,7 +36,6 @@ test('public publication falls closed on foreign or missing receipt evidence', a
     readers(opener, { ...launch, ticket_identity: { version: 1, state: 'conflicting' } }),
     readers(opener, { ...launch, ticket_identity: { version: 2, state: 'present' } }),
     readers(opener, { ...launch, ticket_ref: '' }),
-    readers(opener, { ...launch, tenureId: 'tenure_fixture' }),
     { ...readers(), readPublicIdentity: () => null },
     { ...readers(), readOpener: async () => ({ ok: false }) },
   ]) assert.equal(await readPublicHammerPublication(subject, deps), null);

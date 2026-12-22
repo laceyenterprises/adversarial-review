@@ -161,6 +161,9 @@ if (command === 'gh') {
       if (args[2] === local) process.stdout.write('      - run: npm run lint\\n');
     } else process.stdout.write('a');
   }
+  else if (key === 'rev-parse' && args.includes('--quiet') && args.at(-1) === before + '^{commit}') {
+    process.stdout.write(before + '\\n');
+  }
   else if (key === 'rev-parse') process.stdout.write(args.includes('--is-shallow-repository') ? 'false\\n'
     : args.at(-1).endsWith('^{tree}') ? (args.at(-1) === before + '^{tree}' ? 'previous-tree\\n' : 'tree\\n') : local + '\\n');
   else if (key === 'diff' || (key === 'log' && args.includes('--name-only'))) {
@@ -200,7 +203,10 @@ if (command === 'gh') {
   ]) delete fixtureEnv[name];
   const invoke = (args, env = {}, preloads = []) => exec(process.execPath,
     ['--import', networkClockFixture, ...preloads.flatMap(path => ['--import', path]), ...args], {
-    env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile }, timeout: 20000,
+    env: { ...fixtureEnv, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', ...env, HAM_TEST_NETWORK_DELAYS: delaysFile },
+    // This outer fixture watchdog covers a chain of local commands and CI reads.
+    // The operation deadlines and virtual transport retry clock run inside the CLI.
+    timeout: 60_000,
   });
   const owned = async (args, env) => JSON.parse((await invoke([ownedCli, subject.repo, String(subject.prNumber), ...args], env)).stdout);
   return {

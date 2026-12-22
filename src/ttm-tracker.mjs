@@ -259,7 +259,7 @@ function normalizeReviewPass(row) {
   };
 }
 
-function readCertifiedHeadTime(hqRoot, row, headSha, nowMs) {
+function readCertifiedHeadTime(hqRoot, row, headSha, nowMs, latestReviewMs) {
   if (!hqRoot || !headSha) return null;
   try {
     const entry = readAmaAuditEntry(hqRoot, row.repo, row.pr_number, headSha);
@@ -267,7 +267,8 @@ function readCertifiedHeadTime(hqRoot, row, headSha, nowMs) {
     for (const attempt of entry?.attempts ?? []) {
       if (!isHamTerminalRemediationValidatedAttempt(attempt, headSha)) continue;
       const ms = toMs(attempt.startedAt);
-      if (ms !== null && ms <= nowMs && (certifiedMs === null || ms < certifiedMs)) certifiedMs = ms;
+      if (ms !== null && (nowMs === null || ms <= nowMs)
+        && (latestReviewMs === null || ms > latestReviewMs) && (certifiedMs === null || ms < certifiedMs)) certifiedMs = ms;
     }
     return certifiedMs;
   } catch {
@@ -337,7 +338,7 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     .filter(Boolean)
     .sort();
   const completedWithEnd = completedPasses
-    .filter((pass) => toMs(pass.endedAt) !== null && toMs(pass.endedAt) <= nowMs)
+    .filter((pass) => toMs(pass.endedAt) !== null && (nowMs === null || toMs(pass.endedAt) <= nowMs))
     .sort((a, b) => toMs(b.endedAt) - toMs(a.endedAt));
   const currentReview = headSha ? completedWithEnd.find((pass) => pass.headSha === headSha) : null;
   const openUnmerged = prState === 'open' && !mergedAt;
@@ -357,12 +358,13 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
   const reviewedClean = CLEAN_VERDICTS.has(currentReview?.verdict)
     || (Boolean(currentReview) && !currentReview.verdict && postedMs !== null);
   const reviewedEligible = reviewedClean && mergeEligibility.mergeEligible;
-  const certifiedMs = openUnmerged && !reviewedEligible ? readCertifiedHeadTime(hqRoot, row, headSha, nowMs) : null;
+  const currentReviewMs = toMs(currentReview?.endedAt);
+  const certifiedMs = openUnmerged && !reviewedEligible
+    ? readCertifiedHeadTime(hqRoot, row, headSha, nowMs, currentReviewMs) : null;
   const terminalClean = reviewedEligible || certifiedMs !== null;
   const terminalSince = terminalClean ? isoFromMs(Math.max(
     toMs(row.head_wait_started_at) ?? -Infinity,
-    toMs(currentReview?.endedAt) ?? -Infinity,
-    reviewedEligible ? postedMs ?? -Infinity : certifiedMs,
+    reviewedEligible ? Math.max(currentReviewMs ?? -Infinity, postedMs ?? -Infinity) : certifiedMs,
   )) : null;
 
   // Progress evidence, independent of the TTM budget. ANY pass counts here,
@@ -521,7 +523,7 @@ function evaluateTtmTimelines(rows, { observedAt, config, budgetBlind = false })
 
     // ── STUCK: not progressing. None of these read the budget. ────────────
     const terminalUnmergedThresholdMinutes = row.ownership?.owner
-      ? TTM_OWNED_TERMINAL_UNMERGED_MINUTES : config.terminalUnmergedMinutes;
+      ? Math.max(TTM_OWNED_TERMINAL_UNMERGED_MINUTES, config.terminalUnmergedMinutes) : config.terminalUnmergedMinutes;
     if (
       row.terminalClean
       && row.terminalUnmergedMinutes !== null
@@ -1064,10 +1066,10 @@ function runTtmTrackerTick(db, options = {}) {
   };
 }
 
-async function runTtmTrackerWatcherTick({ db, logger = console, deliverAlertFn, readLivePr, ...options } = {}) {
+async function runTtmTrackerWatcherTick({ db, logger = console, deliverAlertFn, readLivePr, stuckPageReadBudget, ...options } = {}) {
   try {
     const ttm = runTtmTrackerTick(db, options);
-    await pageTtmStuckFlags(db, ttm.flags, { deliverAlertFn, observedAt: ttm.observedAt, readLivePr, logger });
+    await pageTtmStuckFlags(db, ttm.flags, { deliverAlertFn, observedAt: ttm.observedAt, readLivePr, stuckPageReadBudget, logger });
     if (ttm.sync.activated > 0 || ttm.sync.resolved > 0) {
       logger.log?.(
         `[watcher] ttm-tracker active=${ttm.sync.active} activated=${ttm.sync.activated} `

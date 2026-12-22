@@ -170,7 +170,7 @@ export async function factoryCustodyHold(target, surface, { env = process.env, r
   entry.proof = read().then(decision => {
     entry.generation = decision.generation;
     entry.allowed = Boolean(decision.allowed);
-    entry.expires = decision.allowed || unknown ? performance.now() + admissionTtlMs : 0;
+    entry.expires = performance.now() + admissionTtlMs;
     return decision;
   });
   admissions.set(key, entry);

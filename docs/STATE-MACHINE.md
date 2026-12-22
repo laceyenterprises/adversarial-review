@@ -1314,9 +1314,10 @@ new PR
   The pager requires current review-lane ownership from the TTM resolver and
   honors a current-head non-reviewer action. It skips receipted heads before
   reading their lane files. The shared pager revalidates lifecycle and head
-  before delivery, mirrors merged or closed PRs, and skips moved heads. Each
-  scan starts at most two lookups with a ten-second deadline per read. Excess
-  candidates wait for later scans, and a moved head is rechecked after 15
+  before delivery, mirrors merged or closed PRs, and skips moved heads. Both
+  watcher scans share two lookups per tick, with a load-scaled ten-second
+  base deadline per lookup. Excess candidates wait for later ticks. A moved
+  head is rechecked after 15
   minutes if the mirror still shows the old head. An unavailable live read
   preserves paging. Without a current reviewer deadline,
   the latest waiting or release timestamp starts the admission window for both

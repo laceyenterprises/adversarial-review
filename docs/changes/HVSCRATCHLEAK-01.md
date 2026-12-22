@@ -49,10 +49,11 @@ Unix socket path budget for both default and explicitly supplied bases.
 The validation reaper runs after results are recorded and scratch cleanup is
 attempted. It holds the marker lock through the pass. After listing and sorting
 names, discovery and removal each check a five-second elapsed budget between
-entries. The cursor resumes from the completed portion of the pass. A failed
+entries. Each recursive removal also has a five-second process deadline. The cursor resumes from the completed portion of the pass. A failed
 or incomplete three-second census receives one 15-second retry. If the retry is
 unreadable or the sweep throws, the previous cursor is retained and the hourly
-cooldown still applies. Every removal requires a complete process census and
+cooldown still applies. An unreadable census or aborted sweep emits a diagnostic
+without printing process output. Every removal requires a complete process census and
 a second check of owner, link, age, device and inode.
 
 ## Verification

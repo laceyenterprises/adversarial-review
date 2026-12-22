@@ -138,12 +138,14 @@ import { readWatcherDrainMarker } from './watcher-drain-state.mjs';
 import { createWatcherReviewerQuotaPollFactory } from './watcher-reviewer-quota.mjs';
 import { domainPipelineGeminiSeatCount } from './reviewer-spawn-settle.mjs';
 import { createWatcherDiscoveryBatchDrain, createWatcherDispatchPriority, reconcileWatcherPriorityDiscoveryPending } from './watcher-dispatch-priority.mjs';
+import { createTtmStuckPageReadBudget } from './ttm-owner.mjs';
 import { pageOverduePendingReviews, reapRunningPassTimeouts } from './reviewer-pass-reaper.mjs';
 import {
   ensureReviewStateSchema,
   listPendingMergeCloseouts,
   openReviewStateDb,
   requestReviewRereview,
+  persistPRStateToMirror,
 } from './review-state.mjs';
 import { acquireDaemonSingleton } from './daemon-singleton.mjs';
 // ARC-18: review-state-db.mjs shares the db handle/statements across pollOnce and review/merge helpers.
@@ -167,8 +169,6 @@ import {
   stmtMarkReviewCycleCapPaused,
   stmtListFailedOrphanAutoReclaimCandidates,
   stmtAutoReclaimFailedOrphan,
-  stmtMarkMerged,
-  stmtMarkClosed,
   latestPostedReviewAtMs,
   countHeldOpenPrs, oldestOpenPrAwaitingFirstPassReviewAtMs, countOpenPrsAwaitingFirstPassReview, countOpenPrsAwaitingReview, readBurstScopedReviewerSpendUsd,
 } from './review-state-db.mjs';
@@ -1208,6 +1208,7 @@ async function pollOnceWithinBudget(
   watcherHeartbeat?.markPollProgress?.();
   const wakePayloadForPoll = createWatcherWakePayloadAccessor({ initialPayload: wakePayload, consumeWakePayload });
   const healthTick = healthProbe?.beginTick?.();
+  const stuckPageReadBudget = createTtmStuckPageReadBudget();
   const reviewerMemoryPressureConfig = resolveReviewerMemoryPressureConfig();
   const { retainedWatcherWakes, priorityDiscoveryPending } = createWatcherDispatchPriority({ rootDir: ROOT, db });
   const postedReviewHandlers = [], holdSubjects = [];
@@ -1230,7 +1231,8 @@ async function pollOnceWithinBudget(
       deliverAlert: defaultDeliverAlert,
       domainId: WATCHER_PRIMARY_DOMAIN_ID, execFileImpl: execFileAsync,
       handlePostedReviewRow, createWatcherOperatorSurface, projectAdversarialGateStatus,
-      markMerged: (...args) => stmtMarkMerged.run(...args), markClosed: (...args) => stmtMarkClosed.run(...args),
+      markMerged: (mergedAt, repo, prNumber) => persistPRStateToMirror(ROOT, { db, repo, prNumber, prState: 'merged', mergedAt }),
+      markClosed: (closedAt, repo, prNumber) => persistPRStateToMirror(ROOT, { db, repo, prNumber, prState: 'closed', closedAt }),
     })) return;
     maybeSweepConditionalRequestCache({ rootDir: ROOT, logger: console });
     startPendingReviewedAttestationRetryForWatcher({
@@ -1579,7 +1581,7 @@ async function pollOnceWithinBudget(
     postedReviewPriorityTargets: wakePayloadForPoll() || [],
     noProgressLaneGate: createNoProgressLaneGate({ rootDir: ROOT, watcherGeneration: watcherLaneGeneration }),
   }));
-    await pageOverduePendingReviews({ db, rootDir: ROOT, hqRoot: resolveHqRoot(), repos: activeRepos, deliverAlert: defaultDeliverAlert });
+    await pageOverduePendingReviews({ db, rootDir: ROOT, hqRoot: resolveHqRoot(), repos: activeRepos, deliverAlert: defaultDeliverAlert, stuckPageReadBudget });
   } finally {
     try {
       await evaluateCloserHoldsForPoll({ rootDir: ROOT, hqRoot: resolveHqRoot(), subjects: holdSubjects, deliverAlertImpl: defaultDeliverAlert, logger: console });
@@ -1595,15 +1597,11 @@ async function pollOnceWithinBudget(
     } catch (err) {
       console.error('[watcher] health probe finalize failed:', err?.message || err);
     }
-    // Review-freshness liveness pager. RCA: the 2026-07-14 and 2026-07-26/27
-    // review stalls both read as "green" because reviewer dispatch succeeded
-    // while no review actually landed. This pages the pipeline's own alert
-    // channel keyed on the real MAX(posted_at) in SQLite — never a maskable
-    // per-PR status — whenever no review has posted within the freshness window
-    // while open PRs still await one. Fail-open: a pager fault never breaks the
-    // tick.
+    // The July 2026 stalls looked green because dispatch succeeded without a posted review.
+    // Page on the real MAX(posted_at) in SQLite while open PRs await review, outside
+    // per-PR status. A pager fault leaves the tick running.
     await runTtmTrackerWatcherTick({ db, rootDir: ROOT, hqRoot: resolveHqRoot(process.env),
-      logger: console, deliverAlertFn: defaultDeliverAlert });
+      logger: console, deliverAlertFn: defaultDeliverAlert, stuckPageReadBudget });
     try {
       await maybeFireReviewStalledAlert({
         deliverAlertFn: defaultDeliverAlert,

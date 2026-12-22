@@ -3254,6 +3254,7 @@ function requeueInProgressFollowUpJobForRetry({
   const dirtyHold = retryMetadata?.dirtyMergeResolution?.outcome === 'held';
   const lastRetry = retryHistory.at(-1);
   const repeatedHold = custodyHold && custodyRecheck && !effectiveWorker
+    && lastRetry?.round === currentRoundNumber
     && lastRetry?.retryMetadata?.code === FACTORY_CUSTODY_HOLD
     && (dirtyHold ? lastRetry.retryMetadata.dirtyMergeResolution?.outcome === 'held'
       : !lastRetry.retryMetadata.dirtyMergeResolution);
@@ -3309,7 +3310,7 @@ function requeueInProgressFollowUpJobForRetry({
           requeuedAt,
           retryAfter,
           retryReason,
-          retryMetadata,
+          retryMetadata: repeatedHold ? { ...lastRetry.retryMetadata, ...retryMetadata } : retryMetadata,
           worker: repeatedHold ? lastRetry.worker : effectiveWorker || activeRound?.worker || null,
         },
       ],

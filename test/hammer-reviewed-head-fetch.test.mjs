@@ -52,9 +52,13 @@ function fixture(t) {
   writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
   writeFileSync(join(bin, 'git'), `#!/bin/sh
 printf '%s\n' "$*" >> "$FIXTURE_GIT_LOG"
+if [ "\${FIXTURE_SCOPE_PROBE_ERROR:-}" = 1 ] && [ "$2" = rev-parse ] && [ "$4" = --quiet ]; then
+  echo 'fixture local Git failure' >&2
+  exit 128
+fi
 PATH="\${PATH#*:}" exec git "$@"
 `, { mode: 0o755 });
-  const check = (pin = reviewed) => {
+  const check = (pin = reviewed, overlay = {}) => {
     writeFileSync(commands, '');
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
       import { checkHammerRemediationScope } from ${JSON.stringify(scopeModule)};
@@ -67,7 +71,7 @@ PATH="\${PATH#*:}" exec git "$@"
         console.log(JSON.stringify({ outcome: hammerPublicationFailureOutcome(error), reason: hammerPublicationFailureReason(error) }));
       }
     `], { cwd: closer, env: { ...env, PATH: `${bin}:${env.PATH}`, HAM_REVIEWED_SHA: pin,
-      HAM_ROOT_DIR: dir, FIXTURE_GIT_LOG: commands }, encoding: 'utf8', stdio: 'pipe', timeout: 15_000 });
+      HAM_ROOT_DIR: dir, FIXTURE_GIT_LOG: commands, ...overlay }, encoding: 'utf8', stdio: 'pipe', timeout: 15_000 });
     return JSON.parse(output);
   };
   return { reviewed, candidate, check, gitAt, closer, origin,
@@ -107,5 +111,14 @@ test('scope refuses a malformed reviewed pin without a network fetch', t => {
   const result = f.check('refs/heads/feature');
   assert.equal(result.outcome, 'source-publication-refused');
   assert.match(result.reason, /reviewed source head unavailable/);
+  assert.deepEqual(f.fetches(), []);
+});
+
+test('local reviewed-object probe faults keep their diagnostic and do not fetch', t => {
+  const f = fixture(t);
+  const result = f.check(f.reviewed, { FIXTURE_SCOPE_PROBE_ERROR: '1' });
+  assert.equal(result.outcome, 'source-publication-refused');
+  assert.match(result.reason, /fixture local Git failure/);
+  assert.doesNotMatch(result.reason, /unavailable for remediation scope/);
   assert.deepEqual(f.fetches(), []);
 });

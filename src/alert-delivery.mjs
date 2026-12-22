@@ -1236,9 +1236,11 @@ function requireTestAlertTransport(env, requestText, allowScript = true) {
 // out under the superproject, absent in a standalone/CI clone (where the legacy bus
 // fallback keeps this module self-contained). `AGENT_OS_ALERT_DELIVERY_SCRIPT`
 // overrides the path; an empty override disables discovery for isolated tests.
+const INHERITED_ALERT_DELIVERY_SCRIPT = process.env.AGENT_OS_ALERT_DELIVERY_SCRIPT;
+
 function resolveCanonicalAlertScript(env = process.env) {
   const override = env.AGENT_OS_ALERT_DELIVERY_SCRIPT;
-  if (underNodeTest() && (!override || override === process.env.AGENT_OS_ALERT_DELIVERY_SCRIPT)) return null;
+  if (underNodeTest() && (!override || override === INHERITED_ALERT_DELIVERY_SCRIPT)) return null;
   if (override !== undefined) {
     return override && existsSync(override) ? override : null;
   }

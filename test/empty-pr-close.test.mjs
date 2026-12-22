@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { createGitHubPRSubjectAdapter } from '../src/adapters/subject/github-pr/index.mjs';
 import { closeEmptyPullRequest } from '../src/empty-pr-close.mjs';
 import { OPERATOR_HOLD_LABELS } from '../src/operator-hold-labels.mjs';
@@ -7,6 +9,30 @@ import { OPERATOR_HOLD_LABELS } from '../src/operator-hold-labels.mjs';
 const headSha = 'a'.repeat(40), baseSha = 'b'.repeat(40);
 const open = { state: 'open', draft: false, labels: [], changed_files: 0,
   head: { sha: headSha }, base: { sha: baseSha } };
+
+test('an already closed external pull request is terminal without a mutation', async t => {
+  const repo = 'external-fixture/repo';
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path instanceof URL && path.href === new URL('../config.json', import.meta.url).href) {
+      return JSON.stringify({ externalContributions: { [repo]: true } });
+    }
+    return read(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await closeEmptyPullRequest({ repo, prNumber: 1, headSha,
+      execFileImpl: async (_command, args) => {
+        assert.deepEqual(args, ['api', `repos/${repo}/pulls/1`]);
+        return { stdout: JSON.stringify({ state: 'closed', user: { login: 'contributor', type: 'User' } }) };
+      },
+    });
+    assert.deepEqual(result, { closed: false, terminal: true });
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('fresh admission state bypasses discovery and falls back when the adapter omits the file count', async () => {
   const discovered = { ...open, number: 1, changed_files: 4 };

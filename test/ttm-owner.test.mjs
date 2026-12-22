@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence, pageTtmStuckFlags } from '../src/ttm-owner.mjs';
+import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence, pageTtmStuckFlags, createTtmStuckPageReadBudget } from '../src/ttm-owner.mjs';
 import { ensureReviewStateSchema, persistPRStateToMirror } from '../src/review-state.mjs';
 import { runTtmTrackerWatcherTick } from '../src/ttm-tracker.mjs';
 
@@ -125,15 +125,17 @@ test('stuck pager defers excess reads and throttles moved heads until discovery 
     const pages = [];
     const flags = [1, 2, 3].map(prNumber => ({ repo: 'example/project', prNumber,
       flagKind: 'ownerless', progressClass: 'stuck', details: { headSha: 'head-a' } }));
-    const scan = (minutes, currentFlags = flags) => pageTtmStuckFlags(db, currentFlags, {
-      observedAt: at(minutes),
+    const scan = (minutes, currentFlags = flags, stuckPageReadBudget) => pageTtmStuckFlags(db, currentFlags, {
+      observedAt: at(minutes), stuckPageReadBudget,
       readLivePr: async ({ prNumber }) => {
         reads.push(prNumber);
         return { prState: 'open', headSha: prNumber === 1 ? 'head-b' : 'head-a' };
       },
       deliverAlertFn: async (_, { payload }) => pages.push(payload.prNumber),
     });
-    await scan(0);
+    const oneTick = createTtmStuckPageReadBudget();
+    await scan(0, flags, oneTick);
+    await scan(0, flags, oneTick);
     assert.deepEqual(reads, [1, 2]);
     assert.deepEqual(pages, [2]);
     await scan(5);

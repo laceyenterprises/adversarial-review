@@ -16,7 +16,7 @@ import { buildRemediationOutcomeCommentBody } from '../src/adapters/comms/github
 import { reconcileFollowUpJob } from '../src/follow-up-remediation.mjs';
 import { requeueRemediationCustodyHold } from '../src/remediation-worker-resume.mjs';
 import { openReviewStateDb } from '../src/review-state.mjs';
-import { matchesPublicationFailureAttempt, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
+import { matchesPublicationFailureAttempt, settlePublicationCustodyHold, settlePublicationHandoff } from '../src/remediation-publication-refusal.mjs';
 import { preserveUnpushedCommit, retryGithubAuthPushOnce } from '../src/github-auth-recovery.mjs';
 import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { observePublicationRefusal } from '../src/remediation-publication-refusal.mjs';
@@ -194,17 +194,40 @@ for (const moved of [false, true]) test(`publisher custody hold refunds the roun
   assert.equal(originalPasses.length, 1);
   assert.equal(originalPasses[0].status, 'cancelled');
   const recheck = claimNextFollowUpJob({ rootDir: f.root, claimedAt: plan.retryAfter });
+  const factoryCustody = { ...firstHold.retryMetadata.factoryCustody, generation: 'next-generation' };
   const repeated = requeueRemediationCustodyHold({ rootDir: f.root, jobPath: recheck.jobPath,
-    requeuedAt: plan.retryAfter, custodyRecheck: true, evidence: firstHold.retryMetadata });
+    requeuedAt: plan.retryAfter, custodyRecheck: true, evidence: { factoryCustody } });
   const repeatedPlan = repeated.job.remediationPlan;
   assert.equal(Date.parse(repeatedPlan.retryAfter) - Date.parse(plan.retryAfter), 120_000);
   assert.equal(repeatedPlan.retryHistory.length, plan.retryHistory.length);
   assert.deepEqual(repeatedPlan.retryHistory.at(-1).worker, firstHold.worker);
-  assert.deepEqual(repeatedPlan.retryHistory.at(-1).retryMetadata, firstHold.retryMetadata);
+  assert.deepEqual(repeatedPlan.retryHistory.at(-1).retryMetadata, { ...firstHold.retryMetadata, factoryCustody });
   assert.deepEqual(passes.all(), originalPasses);
   if (moved) renameSync(movedPath, f.work);
   assert.equal(f.git('rev-parse', 'HEAD'), candidate);
   assert.equal(f.git('--git-dir', f.remote, 'rev-parse', 'refs/heads/topic'), f.previousHead);
+});
+
+test('custody hold ignores SHA casing when the local commit is already remote', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'custody-sha-case-'));
+  t.after(() => rmSync(rootDir, { force: true, recursive: true }));
+  const openedAt = new Date().toISOString();
+  const previousHead = 'a'.repeat(40), expectedRemoteSha = 'b'.repeat(40);
+  createFollowUpJob({ rootDir, repo: 'fixture/repo', prNumber: 1, revisionRef: previousHead,
+    branch: 'topic', baseBranch: 'main', reviewerModel: 'claude', reviewBody: 'Fix feature', reviewPostedAt: openedAt });
+  const claimed = claimNextFollowUpJob({ rootDir, claimedAt: openedAt });
+  const spawned = markFollowUpJobSpawned({ rootDir, jobPath: claimed.jobPath, spawnedAt: openedAt,
+    worker: { processId: 12345, workspaceDir: join(rootDir, 'absent') } });
+  const { job, jobPath } = spawned;
+  const result = await settlePublicationCustodyHold({ rootDir, job, jobPath, worker: job.remediationWorker,
+    failure: { jobId: job.jobId, repo: job.repo, prNumber: job.prNumber, previousHead, expectedRemoteSha,
+      localCommit: expectedRemoteSha.toUpperCase(), refusedAt: openedAt },
+    workspaceDir: join(rootDir, 'absent'), requeuedAt: openedAt,
+    execFileImpl: () => assert.fail('remote-equivalent commit needs no local read'), log: console });
+  assert.equal(result.action, 'requeued');
+  const metadata = result.job.remediationPlan.retryHistory.at(-1).retryMetadata;
+  assert.equal(metadata.resumeWorkspace, false);
+  assert.equal(metadata.commitRetentionUnproven, undefined);
 });
 
 test('gitlink repair JSONL stays nested in the guarded publication receipt', async t => {

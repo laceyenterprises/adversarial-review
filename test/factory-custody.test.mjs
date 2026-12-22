@@ -173,6 +173,9 @@ printf '{"repository":"example/other","generation":"${'a'.repeat(64)}","reason":
   assert.equal(writes, 0);
   const admission = await factoryCustodyHold('example/pilot', 'review-admission', { admission: true });
   assert.equal(JSON.parse(admission).reason, 'custody-excluded');
+  const admissionReadCount = readFileSync(join(dir, 'calls'), 'utf8');
+  assert.equal(await factoryCustodyHold('example/pilot', 'review-admission', { admission: true }), admission);
+  assert.equal(readFileSync(join(dir, 'calls'), 'utf8'), admissionReadCount);
   for (const command of [review, merge, edit, retry]) {
     await assert.rejects(() => checkGhFactoryWrite(command), { code: 'FACTORY_CUSTODY_HELD' });
   }

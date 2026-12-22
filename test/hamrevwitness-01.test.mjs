@@ -163,3 +163,12 @@ test('first-failure diagnostics are finite, value-free and never authorize malfo
     } else assert.deepEqual(result, refused(diagnostic));
   }
 });
+
+test('only same-head demotion markers make an advisory non-deferrable', () => {
+  const defer = { ...plan, findingNumber: 5, reviewedHead, editKind: 'defer', reason: 'Track separately' };
+  const atReviewed = checkHammerEditPlan(review, defer);
+  assert.equal(atReviewed.action, 'correct');
+  assert.match(atReviewed.message, /non-blocking#5 \[demoted from blocking\]/);
+  const carriedForward = checkHammerEditPlan({ ...review, commit_id: candidateHead }, { ...defer, reviewedHead: candidateHead });
+  assert.equal(carriedForward.action, 'defer');
+});

@@ -48,7 +48,7 @@ import { summarizeCodexReviewExecFailure } from './codex-review-exec-diagnostic.
 import { materializePerWorkerCodexAuth } from './codex-per-worker-auth.mjs';
 import { normalizeTokenUsage, readCodexTranscriptTokenUsage } from './reviewer-pass-tokens.mjs';
 import { ReviewerPromptTooLargeError } from './reviewer-outcomes.mjs';
-import { CHUNK_HEAD_LEGEND, annotateRemovedDiffLines, buildPostImageContext, splitHunkPostImages } from './reviewer-chunk-context.mjs';
+import { CHUNK_HEAD_LEGEND, annotateRemovedDiffLines, boundChunkExtraContext, buildPostImageContext, splitHunkPostImages } from './reviewer-chunk-context.mjs';
 import { CODEX_REVIEWER_DEFAULT_EFFORT, reviewWithCodexOAuthResponses } from './codex-oauth-responses.mjs';
 import {
   AGY_PRINT_TIMEOUT_SUBPROCESS_SLACK_MS,
@@ -3772,21 +3772,28 @@ async function reviewAgyOversizedInChunks(diff, extraContext, {
   const configuredThreshold = Number(env.ADVERSARIAL_REVIEW_LONG_LINE_MAX_BYTES);
   const thresholdBytes = Math.min(Number.isFinite(configuredThreshold) && configuredThreshold >= 1024
     ? configuredThreshold : 32 * 1024, Math.floor(maxBytes / 4));
+  const chunkContextBudgetSuffix = agyOversizedChunkContextBudgetSuffix(maxChunks);
+  const snapshotBoundaryBytes = agyPromptBytes(withSnapshotBoundaryPrompt(''));
+  const sizingOptions = { promptStage, reviewKind, runtime: reviewerModel === 'gemini' ? 'antigravity' : undefined };
+  const chunkPromptBytes = (chunkDiff, context) => snapshotBoundaryBytes
+    + agyPromptBytes(buildPromptForReviewerModel(reviewerModel, chunkDiff, context, sizingOptions));
+  const sharedOverheadBytes = chunkPromptBytes('', chunkContextBudgetSuffix + CHUNK_HEAD_LEGEND);
+  // Share the space left after mandatory instructions between context and diff.
+  // Apply the same context to planning, post-image sizing and dispatch.
+  extraContext = boundChunkExtraContext(extraContext, Math.max(0, Math.floor((maxBytes - sharedOverheadBytes) / 2)));
   // REVIEWCHUNK-01: mark removed lines, add the head legend, and reserve room for
   // the head post-image of split hunks. Each step is dropped in turn rather than
   // fail a diff the pre-REVIEWCHUNK-01 split could review.
   const splitOptions = {
     reviewerModel,
     extraContext,
-    chunkContextBudgetSuffix: agyOversizedChunkContextBudgetSuffix(maxChunks),
+    chunkContextBudgetSuffix,
     promptStage, reviewKind,
-    maxBytes,
+    maxBytes: maxBytes - snapshotBoundaryBytes,
     maxChunks,
     elideOptions: { thresholdBytes, edgeBytes: Math.max(1, Math.min(1024, Math.floor(thresholdBytes / 8))) },
   };
   const annotatedDiff = annotateRemovedDiffLines(diff, { maxLineBytes: thresholdBytes - 16 });
-  const chunkPromptBytes = (chunkDiff, context) => agyPromptBytes(buildPromptForReviewerModel(reviewerModel, chunkDiff, context, {
-    promptStage, reviewKind, runtime: reviewerModel === 'gemini' ? 'antigravity' : undefined }));
   const diffBudgetBytes = maxBytes - chunkPromptBytes('', `${extraContext}${splitOptions.chunkContextBudgetSuffix}${CHUNK_HEAD_LEGEND}`);
   let split;
   let splitRecords;
@@ -3913,6 +3920,7 @@ function sumChunkTokenUsage(chunkUsages) {
 }
 
 const __test__ = {
+  withSnapshotBoundaryPrompt,
   AGY_ARGV_MAX_BYTES,
   AGY_CLI,
   AGY_KEYCHAIN_ACCOUNT,

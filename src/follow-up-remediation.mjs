@@ -3237,14 +3237,15 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   let codexModelResolution = null;
   const jobEnv = { ...process.env };
   const preparationStartedMs = Date.now(); let envPreparationMs = 0; let workspacePreparationMs = 0;
-  const heldPublication = claimed.job.remediationPlan?.retryHistory?.at(-1)?.retryMetadata;
+  const lastRetry = claimed.job.remediationPlan?.retryHistory?.at(-1);
+  const heldPublication = lastRetry?.round === claimed.job.remediationPlan?.currentRound ? lastRetry?.retryMetadata : null;
 
   try {
     if (heldPublication?.code === FACTORY_CUSTODY_HOLD && !heldPublication.dirtyMergeResolution) {
       const hold = await factoryCustodyHold(claimed.job.repo, 'remediation-publication-resume');
       if (hold) {
         const requeued = requeueRemediationCustodyHold({ rootDir, jobPath: claimed.jobPath, requeuedAt: now(),
-          custodyRecheck: true, evidence: { ...heldPublication, factoryCustody: JSON.parse(hold) } });
+          custodyRecheck: true, evidence: { factoryCustody: JSON.parse(hold) } });
         delayedPendingPaths?.add?.(requeued.jobPath);
         return { consumed: false, ...requeued };
       }
@@ -3288,8 +3289,10 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const laneRuntimeMode = remediationLaneRuntimeMode(workerClass, runtimeMode, { env: jobEnv });
     const accountBoundHandoff = !remediatorRouting.pooled && laneRuntimeMode !== runtimeMode;
     const remediationMode = remediatorRouting.pooled ? 'os' : laneRuntimeMode;
-    if (claimed.job.closureHandoff?.reason === 'final-fix-all') {
-      assertHqDispatchOwnerMatches(jobEnv);
+    const finalFixAll = claimed.job.closureHandoff?.reason === 'final-fix-all';
+    if (finalFixAll) assertHqDispatchOwnerMatches(jobEnv);
+    // KB rounds bypass OSG routing and use the existing watcher dispatch identity.
+    if (finalFixAll || kbSourceAgent) {
       jobEnv.HQ_PARENT_SESSION ||= 'session:adversarial-review:watcher';
       jobEnv.HQ_PROJECT ||= 'pr-merge-orchestration';
     }

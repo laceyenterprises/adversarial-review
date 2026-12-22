@@ -5153,6 +5153,10 @@ for (const stale of ['none', 'release-order', 'head-moved', 'closed', 'merged', 
             assert.equal(Boolean(globalThis.__seatIdleSettlementDone), false,
               'the next reviewer starts while the prior accounting is blocked');
           ` : ''}
+          ${['closed', 'merged'].includes(stale) ? `
+            const mirrored = db.prepare('SELECT pr_state, terminal_sync_pending FROM reviewed_prs WHERE pr_number = 202').get();
+            assert.deepEqual(mirrored, { pr_state: ${JSON.stringify(stale)}, terminal_sync_pending: 1 });
+          ` : ''}
           releaseSettlement();
           releasePoll(); await runningPoll;
           for (let turn = 0; turn < 5; turn++) {
@@ -6359,7 +6363,14 @@ function runRescueDescendantFixture({ additionalPass = '', verify, clearRevision
 
 test('A descendant without its own publication or verdict gets one verdict-only review', () => {
   runRescueDescendantFixture({
-    additionalPass: `assert.equal(deliveredCount(), 0);`,
+    additionalPass: `
+      assert.equal(deliveredCount(), 0);
+      const insertPass = db.prepare(\`INSERT INTO reviewer_passes(repo,pr_number,attempt_number,reviewer_class,
+        pass_kind,started_at,ended_at,status,head_sha,gh_comment_id,body_md,body_captured_at)
+        VALUES (?,101,50,'claude',?,?,?,'completed',?,?,?,?)\`);
+      insertPass.run(repo, 'first-pass', completedAt, completedAt, reviewed, 'RV_prior', body, completedAt);
+      insertPass.run(repo, 'remediation', completedAt, completedAt, reviewed, 'IC_remediation', 'Remediator reply', completedAt);
+    `,
     verify: `
       assert.equal(row().rereview_reason, 'system-exhausted-head-verdict:' + rescue);
       assert.equal(row().revision_ref, rescue);
@@ -6367,6 +6378,7 @@ test('A descendant without its own publication or verdict gets one verdict-only 
       assert.equal(spawns().length, 1);
       const { subjectContext } = spawns()[0];
       assert.equal(subjectContext.reviewerHeadSha, rescue);
+      assert.equal(subjectContext.primaryReversalReview?.previousReview, body);
       assert.equal(subjectContext.verdictOnly, true);
       assert.equal(subjectContext.reviewAttemptNumber, 5);
       assert.equal(subjectContext.maxRemediationRounds, 2);
@@ -6893,10 +6905,16 @@ test('REVIEWSETTLETOKENWAIT-01: a slow ledger miss costs one read per settle ins
       // Require the readers to overlap without racing the real ledger deadline.
       globalThis.setTimeout = (callback, delay, ...args) =>
         args[0]?.description === 'ledger-read-deferred' ? undefined : setRealTimeout(callback, delay, ...args);
+      let overlapDeadline;
       export async function readReviewerEvidenceInWorker({ launchRequestId }) {
         const reads = globalThis.__ledgerReads ??= [];
+        overlapDeadline ??= setRealTimeout(() => overlappingReads.resolve(), 3000);
         reads.push(launchRequestId);
-        if (new Set(reads).size === 2) overlappingReads.resolve();
+        if (new Set(reads).size === 2 && globalThis.__ledgerReadsCompleted === undefined) {
+          globalThis.__ledgerReadsOverlapped = true;
+          clearTimeout(overlapDeadline);
+          overlappingReads.resolve();
+        }
         await overlappingReads.promise;
         globalThis.__ledgerReadsCompleted = (globalThis.__ledgerReadsCompleted || 0) + 1;
         return null;
@@ -6908,6 +6926,7 @@ test('REVIEWSETTLETOKENWAIT-01: a slow ledger miss costs one read per settle ins
       afterFirstPoll: `
         const spawns = globalThis.__watcherClaimLoopReviewerSpawns;
         assert.ok(spawns.length >= 2, 'fixture must settle overlapping reviews');
+        assert.equal(globalThis.__ledgerReadsOverlapped, true, 'distinct ledger reads must overlap');
         assert.deepEqual(globalThis.__ledgerReads.toSorted(),
           spawns.map(({ subjectContext }) => 'lrq-fixture-' + subjectContext.prNumber).sort(),
           'each settle reads its own ledger record once');

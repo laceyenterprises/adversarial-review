@@ -202,6 +202,7 @@ import {
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
   execDaemonMergeCommand,
   isDaemonMergeReviewAllowed,
+  isDaemonMergeAbort,
   isSilentDaemonMergeInterruption,
   sameFullReviewHead,
 } from './daemon-merge.mjs';
@@ -1345,7 +1346,7 @@ async function runGhPrMergeWithTransientRetry({
     } catch (err) {
       lastFailure = daemonMergeFailure(err);
       // The outer merge loop checks live state before retrying an ambiguous click.
-      if (isSilentDaemonMergeInterruption(lastFailure)) return lastFailure;
+      if (isDaemonMergeAbort(lastFailure) || isSilentDaemonMergeInterruption(lastFailure)) return lastFailure;
       const cls = classifyDaemonMergeError(lastFailure);
       if (cls !== 'retryable' || attempt >= AMA_CLOSER_MERGE_RETRY_CAP) {
         return lastFailure;
@@ -8721,7 +8722,7 @@ async function maybeDispatchAmaCloserAttempt({
   //     uses the `merge-agent` resolver. HHR may swap the PHYSICAL harness
   //     (`dispatchWorkerClass`) to a fallback when the configured provider is
   //     quota-grounded; the logical `workerClass` still drives the prompt/audit.
-  //   - `--task-kind merge` matches merge-agent.
+  //   - KB closers use `coding` for iq admission. Other closers use `merge`.
   //   - Migrated closers use the existing branch-push/push completion contract;
   //     their mandatory durable ack/resource release is enforced by composition.
   //   - Legacy `--completion-shape decision-only` because the hammer worker
@@ -8737,7 +8738,7 @@ async function maybeDispatchAmaCloserAttempt({
     '--idempotency-key', dispatchIdempotencyKey,
     '--defer-provision',
     '--worker-class', dispatchWorkerClass,
-    '--task-kind', 'merge',
+    '--task-kind', kbRoute.kb ? 'coding' : 'merge',
     // MRQ-21: on queue-v2 lanes the terminal audit is the admitted handoff.
     '--completion-shape', 'decision-only',
     '--required-outcome', 'terminal-audit',

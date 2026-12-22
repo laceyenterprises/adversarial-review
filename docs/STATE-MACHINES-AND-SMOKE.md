@@ -3,7 +3,9 @@
 ### TTM stall paging
 
 A merge-eligible terminal head becomes STUCK past 10 minutes by default when
-unowned or ownership evidence is unreadable, and past 60 minutes when owned.
+unowned or ownership evidence is unreadable. Owned heads use the greater of
+60 minutes and the configured unowned threshold. A closer audit can start
+the terminal clock only after any completed same-head review.
 Flag details record the ownership evidence and applied threshold. The existing
 live PR check suppresses merged, closed and superseded-head pages. Offline
 fixtures verify the grace periods, per-head outbox receipts and per-PR
@@ -92,11 +94,14 @@ plist. A subsequent inconclusive read clears the disabled-lookup diagnostic.
 ### Closure recovery and repair successors
 
 When a pending repair epoch owns the PR, orphan Hammer recovery observes that
-epoch on the existing 30-second cadence and skips dispatch preflight. The
-final dispatch guard still catches custody acquired during preflight. Repair
-reconciliation on a recovery-owned pass uses the current head observed by
-recovery and waits for the next pass if the current head is unknown. Offline
-watchdog and watcher claim-loop fixtures cover both paths.
+epoch at most every 30 seconds, including when a read fails or intent locking
+is busy. It checks expiry against the verified open head and resumes recovery
+if it reclaims a stopped owner. An unreadable repair ledger defers the PR and
+logs a warning. A decision-held epoch stays in repair custody. The repair-owner
+pager escalates aged reservations without confirmed execution. Recovery uses
+the dispatch read's open head when available, and the discovery head on passes
+that never started a candidate read. An attempted but unavailable read defers
+repair reconciliation. Watchdog and watcher claim-loop fixtures cover these paths.
 
 CINOTRIGGER-01 moves a missing-CI reservation from `reserved` to
 `close-unconfirmed` when GitHub does not acknowledge the close. Recovery keeps
@@ -378,6 +383,11 @@ Cancellation before daemon waiter registration withdraws matching
 entry-time snapshots via `expectedWaiter`, preserving concurrent refreshes.
 In-lease cancellation without a release outcome records `operation-aborted`
 and yields; ordinary exceptions and explicit outcomes retain their reasons.
+During the merge call, lease cancellation defers with `operation-aborted` and
+yields the lease. A subprocess abort under a live lease uses the existing retry
+cap and refreshes GitHub state before another click. Legacy unclassified audits
+that record the abort diagnostic allow same-head admission. Focused offline
+fixtures verify each case, including a merge that reached GitHub before abort.
 Focused offline fixtures in `test/ama-daemon-merge.test.mjs` cover already-aborted
 entry, preflight cancellation, same-timestamp refreshes, FIFO progress and
 release reasons. Existing states, transitions and clean smoke promises remain
@@ -611,10 +621,13 @@ that could belong to open `reviewing` claims so the normal watcher cycle can
 settle them. A proven older-session mismatch allows pass-only abandonment.
 After admission, an overdue pending row without a running pass is visible
 through the existing progress-stalled operator alert and its durable per-head receipt.
+The offline TTM replay covers current-head infrastructure recovery, a CI wait
+beyond 60 minutes, and reviewer stall timing when later CI observations follow
+either initial admission or the first hold release.
 The shared pager reads GitHub only after a STUCK alert passes per-head dedup.
-Each scan starts at most two reads with a ten-second deadline each. Excess
-flags wait for later scans. Merged or closed PRs update the review mirror and
-skip delivery. An open PR on a different head skips the old page and defers
+Both paging scans share two live reads per watcher tick, with a load-scaled
+ten-second base deadline per read. Excess flags wait for later ticks. Merged
+or closed PRs update the review mirror and skip delivery. An open PR on a different head skips the old page and defers
 rechecking that head for 15 minutes. An unavailable read preserves ordinary
 paging. The daemon updates the mirror for any merge GitHub confirms at the
 validated head, including a merge performed elsewhere. Early terminal writes, including a closed
@@ -1411,6 +1424,15 @@ Matching copies clear the warning; unknown currency is separately visible as
 this reader; no automatic root repair or service restart is performed.
 Synthetic regressions are in `test/agy-reviewer-identities.test.mjs` and
 `test/config-token-pool-migration.test.mjs`; existing smoke promises are unchanged.
+
+In a multi-seat pool, a qualifying readiness fault starts a persisted
+per-holder outage clock. At 60 minutes it reserves
+`reviewer.agy_identity_down`, then permits a repeat after 24 hours. An
+observed recovery clears both timestamps. Offline readiness fixtures exercise
+the threshold, restart, repeat, recovery, drain, and single-seat behavior.
+After ordinary rollout, an operator can observe a naturally occurring outage
+and its alert receipt read-only.
+
 Operator cutover still requires ITP-19 approval;
 model-ID/display-name declaration compatibility must be resolved first. See the
 [Gemini holder runbook](RUNBOOK-antigravity-gemini-reviewer.md#gemini-reviewer-token-holders-itp-11-ccx-08-compatibility).
@@ -2568,9 +2590,11 @@ outside author's PR leaves discovery with an `external` route. A current-head
 one additional advisory review for the same head. Restarts preserve event
 receipts and the PR-wide welcome receipt. Advisory output is a comment. It
 supplies no fleet review or merge evidence and cannot select governing docs.
-Launch failure retains the reservation and uses the same delivery key for a
-best-effort failure notice. The external label is attempted at first PR intake.
-Known head receipts skip repeat writes. Closure and durable reviewer
+Launch failure retains the reservation. Its best-effort failure notice carries
+the head and event identity so recovery only reuses the corresponding
+comment. The first route receipt follows a successful initial label write or
+verification that the label is already present. Transient label errors leave
+intake eligible to retry. Known head receipts skip repeat writes. Closure and durable reviewer
 refill independently refuse external subjects carried over from an earlier
 configuration. Confirmed external refill refusals hold the unchanged row in
 memory. Unverified author evidence defers without that hold or a routing receipt.

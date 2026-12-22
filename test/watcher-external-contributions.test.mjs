@@ -33,7 +33,7 @@ function fixture(t) {
     head: { sha: head, repo: { full_name: 'contributor/example-project' } } };
   const reviews = [], labels = [], comments = [];
   let event = null, handler, identities = fleet, time = 0, account = 'codex';
-  let launchError;
+  let launchError, labelError;
   const warnings = [];
   let liveReads = 0, timelineReads = 0;
   const gateway = { rest: {
@@ -43,7 +43,7 @@ function fixture(t) {
       getLabel: async () => ({}),
       listComments: async () => ({ data: comments.map((body, index) => ({ id: index + 1, body,
         user: { login: 'build-app[bot]', type: 'Bot' } })) }),
-      addLabels: async ({ labels: names }) => { labels.push(...names); pr.labels.push(...names.map(name => ({ name }))); },
+      addLabels: async ({ labels: names }) => { if (labelError) throw labelError; labels.push(...names); pr.labels.push(...names.map(name => ({ name }))); },
       createComment: async ({ body }) => { comments.push(body); return { data: { id: comments.length } }; },
     },
   } };
@@ -70,6 +70,7 @@ function fixture(t) {
     advance: ms => { time += ms; },
     setIdentities: value => { identities = value; },
     setAccount: value => { account = value; },
+    failLabel: error => { labelError = error; },
     failLaunch: error => { launchError = error; },
     query: () => db.prepare('SELECT * FROM external_contribution_routes').all(),
     restart({ lostDeliveryReceipt = false } = {}) {
@@ -200,6 +201,12 @@ test('failed advisory launch delivers one failure notice without replaying its r
   assert.equal(f.comments.length, 2);
   assert.equal(f.reviews.length, 1);
   assert.deepEqual(f.query().map(row => row.routing), ['external', 'advisory']);
+  f.request('maintainer', 'second');
+  await f.adapter().discoverSubjects();
+  await setImmediate();
+  assert.equal(f.comments.length, 3);
+  assert.match(f.comments[1], /external-advisory-first@/);
+  assert.match(f.comments[2], /external-advisory-second@/);
 });
 
 test('only a maintainer can request advisory review, with two distinct applications per head across restarts', async t => {
@@ -313,4 +320,16 @@ test('durable refill holds a confirmed external row and retries an unverified au
   assert.equal((await external.run()).reason, 'external-contribution');
   refill.onSettled(external);
   assert.deepEqual(refill.refill([]), []);
+});
+
+test('first intake retries a transient label write across restart', async t => {
+  const f = fixture(t);
+  f.failLabel(new Error('temporary label failure'));
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.query(), []);
+  f.restart();
+  f.failLabel(null);
+  await f.adapter().discoverSubjects();
+  assert.deepEqual(f.labels, ['external-contribution']);
+  assert.equal(f.query().length, 1);
 });

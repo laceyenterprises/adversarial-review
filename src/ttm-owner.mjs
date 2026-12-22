@@ -7,11 +7,12 @@ import { readHammerStopForHead, readHammerStopHoldForHead } from './ama/hammer-s
 import { listFollowUpJobsInDir } from './follow-up-jobs.mjs';
 import { launchRequestInFlight } from './ama/launch-request-status.mjs';
 import { boundedOwnershipRead } from './ownership-read.mjs';
+import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 
 export const OWNERLESS_GRACE_MINUTES = 7; // five-minute poll plus two-minute margin
 const time = value => Date.parse(value || '');
 const RELEASE_CONDITIONS = new Set(['hammer-inputs-change', 'quota-reset-time']);
-const STUCK_LOOKUPS_PER_SCAN = 2;
+export const createTtmStuckPageReadBudget = () => ({ remaining: 2 });
 const STUCK_LOOKUP_TIMEOUT_MS = 10_000;
 const MOVED_HEAD_RETRY_MS = 15 * 60_000;
 const stuckLookupsByDb = new WeakMap();
@@ -187,7 +188,7 @@ export function syncTtmOwnership(db, rows, observedAt) {
   })();
 }
 
-export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt, readLivePr, logger = console }) {
+export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt, readLivePr, stuckPageReadBudget = createTtmStuckPageReadBudget(), logger = console }) {
   if (typeof deliverAlertFn !== 'function') return;
   const groups = new Map();
   for (const flag of flags) {
@@ -220,7 +221,9 @@ export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt,
   // Give deferred flags a turn before retrying failed reads or deliveries.
   candidates.sort((a, b) => a.lastLookupAt - b.lastLookupAt);
   const { fetchLivePRLifecycle, persistPRStateToMirror } = await import('./review-state.mjs');
-  for (const { repo, prNumber, head, key, siblings } of candidates.slice(0, STUCK_LOOKUPS_PER_SCAN)) {
+  for (const { repo, prNumber, head, key, siblings } of candidates) {
+    if (stuckPageReadBudget.remaining <= 0) break;
+    stuckPageReadBudget.remaining--;
     const lookup = { at: now, moved: false };
     priorLookups.set(key, lookup);
     const controller = new AbortController();
@@ -228,7 +231,7 @@ export async function pageTtmStuckFlags(db, flags, { deliverAlertFn, observedAt,
     try {
       live = await boundedOwnershipRead(
         () => (readLivePr ?? fetchLivePRLifecycle)({ repo, prNumber, signal: controller.signal }),
-        STUCK_LOOKUP_TIMEOUT_MS,
+        loadAwareTimeoutMs(STUCK_LOOKUP_TIMEOUT_MS),
       );
     } finally { controller.abort(); }
     if (live?.prState === 'merged' || live?.prState === 'closed') {

@@ -430,10 +430,10 @@ can distinguish "never posted in window" from a null/corrupt timestamp column.
 | `review:conflicting_pr_unowned` | an open conflicting PR has no current-head remediation or merge ownership marker past the unowned-conflict age threshold (default 30m) | ticket | the PR gets a current-head ownership marker, leaves the conflicting/open population, or falls below the age threshold |
 | `review:duplicate_family_held_too_long` | one finding per active duplicate family older than 24h, capped at 10 oldest families per snapshot; evidence and `details.evidenceFingerprint` are stable on family ID for Sentinel dedupe | ticket | the family is adjudicated/closed, abandoned, becomes inactive, all remaining members are suppressed or ignored, or its age falls below the configured threshold |
 | `review:ttm_budget_breach` | **SLOW** (trend, not alarm): open PR age exceeds a budget DERIVED from the measured merge distribution -- the configured percentile (default p90) of each review-round bucket, weighted-least-squares fitted to `base + review_rounds * per_round` and scaled by measured queue pressure (Little's Law, capped at 3x). Nothing here is a literal; change the distribution and the budget moves. | ticket | the PR merges/closes or falls back under the derived budget |
-| `review:pr_progress_stalled` | **STUCK** (page-worthy): an open PR is not progressing -- a re-review was requested and no reviewer pass has started since, the reviewer lease expired while the row still claims an in-flight review, or STUCK `ownerless` names a suppressed review, missing owner or expired/unbounded hold after seven minutes. Independent of the TTM budget and of elapsed time. | ticket | a reviewer pass starts after the re-review request, or the stale lease is reclaimed/settled |
+| `review:pr_progress_stalled` | **STUCK** (page-worthy). A re-review has waited for CI for over 60 minutes or has no reviewer pass after the reviewer progress grace period, a reviewer lease expired, or an open PR has been ownerless for over seven minutes. The re-review progress clock starts when the watcher observes the CI hold end, or at the request if no hold was observed. | ticket | the CI hold ends, a reviewer pass starts, the stale lease settles, or ownership returns |
 | `review:rereview_lane_unfair_share` | one open PR consumes a sustained unfair share of recent re-review starts while queued re-review work exists | ticket | re-review starts are no longer monopolized by one PR, or queued re-review work clears |
 | `review:ttm_budget_model_unreadable` | SEN-02 `blind`: the merged-PR distribution the TTM budget is derived from could not be read, so no budget exists to compare against. The SLOW finding is withheld this tick; the STUCK findings still evaluate. Never a health verdict. | ticket | `reviews.db` `reviewed_prs`/`reviewer_passes` are queryable again |
-| `review:terminal_but_unmerged` | the current head has a merge-eligible completed review or a durable closer certificate and remains open past the applicable threshold (10 minutes by default when unowned or ownership is unreadable, 60 minutes with an owner) | ticket | the PR merges/closes, the head loses eligibility, or the current age falls within the applicable threshold |
+| `review:terminal_but_unmerged` | the current head has a merge-eligible completed review or a durable closer certificate and remains open past the applicable threshold (10 minutes by default when unowned or ownership is unreadable, at least 60 minutes with an owner) | ticket | the PR merges/closes, the head loses eligibility, or the current age falls within the applicable threshold |
 | `review:daemon_merge_parked` | the AMA daemon clean-merge declined the same PR for the same reason for 3+ consecutive ticks (e.g. `worker-identity-unresolved`, `lease-not-held`; `verdict-not-eligible` routes to the capped hammer). A revoked `operator-approved` label holds one tick without recording a park. | ticket | the PR merges/closes, the daemon's decline reason changes, or the park is not refreshed for two pipeline-health ticks |
 | `review:ama_closer_lease_stale` | AMA closer lease is `pending`/`dispatched`, `terminalOutcome=null`, and older than 30m | ticket | the lease reaches terminal state or falls below the age threshold |
 | `review:findings_backlog_overdue` | The oldest captured open non-blocking finding exceeds `ADVERSARIAL_FINDINGS_BACKLOG_MAX_AGE_MS` (default 48h). `nonBlockingBacklog` exposes open and unbatched counts, oldest age, applied/dropped per UTC day, unresolved batch error counts and the `progress` drain counts (open, unbatched, batched, stranded, retrying, exhausted, releasedBatches). | ticket | oldest open age returns below the bound or the backlog drains |
@@ -729,16 +729,18 @@ Immediate notification does not depend on that tier: the watcher calls
 event as SEV1 and deduplicates delivery per PR/head through the durable outbox.
 The alert ID includes the repository and PR number so Sentinel coalesces
 different heads of the same PR under one key while keeping distinct PRs apart.
+The pending-review scan and the tracker share two live PR reads per watcher
+tick. Each read has a load-scaled ten-second base deadline.
 
 The terminal stall clock uses the completed pass for the current revision.
 It starts at the latest of pass completion, same-head posting when recorded,
 and the head's recorded wait start. A terminal-remediation certificate uses
-the first matching validation attempt in the per-head AMA audit. The same
-current-head eligibility rule drives the terminal-clean re-review backlog count.
+the first matching validation attempt in the per-head AMA audit after any
+completed review on that head. The same current-head eligibility rule drives the terminal-clean re-review backlog count.
 The flag records the selected owner, ownership reason and applied threshold.
 Unreadable ownership uses the unowned threshold (10 minutes by default). A live
-owner, including a bounded machine-checkable hold, allows 60 minutes from the
-terminal clock start. Operator-held PRs remain excluded from this rule.
+owner, including a bounded machine-checkable hold, uses the greater of 60
+minutes and the configured unowned threshold. Operator-held PRs remain excluded from this rule.
 
 
 ## Bounded OS observation export (DOG-15)

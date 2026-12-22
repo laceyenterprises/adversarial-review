@@ -4717,7 +4717,8 @@ test('claiming a pending job clears a stale max-rounds stop left by an earlier r
 
 test('stopping a spawned remediation worker keeps its partial Codex usage', (t) => {
   const rootDir = makeTempRoot(t);
-  createFollowUpJob({ branch: 'fixture/remediation', ...makeJobInput(rootDir) });
+  const inputHead = 'a'.repeat(40);
+  createFollowUpJob({ revisionRef: inputHead, branch: 'fixture/remediation', ...makeJobInput(rootDir) });
   const claimed = claimNextFollowUpJob({ rootDir, claimedAt: '2026-09-27T03:00:00Z' });
   const logPath = path.join(rootDir, 'worker.jsonl');
   writeFileSync(logPath, JSON.stringify({ type: 'event_msg', payload: { type: 'token_count',
@@ -4733,6 +4734,7 @@ test('stopping a spawned remediation worker keeps its partial Codex usage', (t) 
   try {
     const row = db.prepare("SELECT * FROM reviewer_passes WHERE pass_kind = 'remediation'").get();
     assert.equal(row.status, 'cancelled');
+    assert.equal(row.head_sha, inputHead);
     assert.equal(row.token_total, 120);
     assert.equal(row.token_cache_read, 70);
     assert.equal(row.reviewer_model, 'gpt-6-sol');

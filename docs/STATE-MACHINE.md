@@ -351,7 +351,11 @@ bounded `pending-upstream` recovery path; stored same-head failures are eligible
 for bounded infrastructure recovery. Reviewers size and try raw diffs first,
 summarise base-declared generated paths and verified pure moves after a typed
 size refusal, then use deterministic chunks. Diffs below 64 KiB skip
-summarisation I/O. Only a typed size refusal at the final chunk stage becomes
+summarisation I/O. Chunk reviews reserve room for the rubric and framing, then
+give repeated supporting context at most half of the remaining prompt space.
+Oversized context carries an omission marker in every chunk when the context
+budget can fit it. Smaller budgets omit oversized context entirely. Only a
+typed size refusal at the final chunk stage becomes
 `reviewer-chunk-budget-exceeded` (exit 77); earlier unhandled preflights retain
 exit 76. Manifest disclosure sits inside Summary and passes final reply
 validation. The review-row graph, source projection hashes and existing smoke
@@ -1311,12 +1315,18 @@ new PR
   eligible for normal admission and head dedup.
   After review admission, an overdue, open pending row without a running pass
   uses the existing progress-stalled operator page and its durable per-head receipt.
+  A recorded CI hold grants the matching re-review request up to 60 minutes
+  from the request before it can page with a CI wait reason, including during
+  infrastructure recovery. The first hold release starts the reviewer progress
+  clock. Admission before any hold uses the request time. Later CI observations
+  preserve the clock for the same head and request.
   The pager requires current review-lane ownership from the TTM resolver and
   honors a current-head non-reviewer action. It skips receipted heads before
   reading their lane files. The shared pager revalidates lifecycle and head
-  before delivery, mirrors merged or closed PRs, and skips moved heads. Each
-  scan starts at most two lookups with a ten-second deadline per read. Excess
-  candidates wait for later scans, and a moved head is rechecked after 15
+  before delivery, mirrors merged or closed PRs, and skips moved heads. Both
+  watcher scans share two lookups per tick, with a load-scaled ten-second
+  base deadline per lookup. Excess candidates wait for later ticks. A moved
+  head is rechecked after 15
   minutes if the mirror still shows the old head. An unavailable live read
   preserves paging. Without a current reviewer deadline,
   the latest waiting or release timestamp starts the admission window for both
@@ -1783,6 +1793,12 @@ Legacy durable jobs created before `baseBranch` was persisted are hydrated from 
 ---
 
 ## MSM two-path merge authority (current)
+
+The daemon yields its lease when the owner signal cancels a merge call.
+A subprocess abort under a live lease retries within the existing cap, after
+rereading the exact head and checking whether GitHub already merged it.
+An abort diagnostic in a legacy unclassified daemon audit allows another
+attempt on the same head.
 
 When a daemon or closer merge subprocess is killed or signaled without output,
 the bounded merge loop re-reads the live PR before retrying. A merge already
@@ -3738,7 +3754,9 @@ checks on the base and no checks on the exact head (the STANDUPGATE-02 reads
 without the config-file scan); an unresolved worker identity records the KB
 declaration, exact-head clean review and commit authors as unconfirmed
 committers; every remediation, hammer, merge-agent, cap re-head, repair and size
-dispatch uses `iq` with the source agent, holding as
+dispatch uses `iq` with the source agent. The AMA hammer uses task kind
+`coding` with decision-only completion and a terminal-audit requirement.
+Dispatch holds as
 `batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
 non-blocking findings are remediated. KB rounds resolve attribution before
 preparing a code builder. A transient source read requeues the job without

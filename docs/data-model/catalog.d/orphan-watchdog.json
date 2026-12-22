@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "orphan-watchdog",
+      "repairObservation": "The singleton repair_observation(id, epoch, head, attempted_at) row records the latest attempted repair-owner read for the PR. An unchanged epoch and head wait at least 30 seconds between attempts, including failed reads. Existing watchdog databases create the table on first repair-owned observation."
+    }
+  ]
+}

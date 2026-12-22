@@ -56,6 +56,38 @@ const DEFAULT_TTM_REREVIEW_LANE_SHARE_MIN_PASSES = 3;
 // pipeline said it would act", which does not get more acceptable on a busy
 // host -- a busy host still starts the pass it promised.
 const DEFAULT_TTM_PROGRESS_STALL_MINUTES = 30;
+const TTM_REREVIEW_CI_WAIT_MINUTES = 60;
+
+export function currentRereviewCiAdmission(row) {
+  try {
+    const evidence = JSON.parse(row.rereview_ci_admission_json ?? 'null');
+    return evidence?.headSha === row.revision_ref && evidence?.requestedAt === row.rereview_requested_at
+      ? evidence : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordTtmRereviewCiAdmission(db, { repo, prNumber, headSha, requestedAt, admission, observedAt }) {
+  if (!headSha || !requestedAt || ['ci-head-moved', 'not-rereview'].includes(admission.reason)) return;
+  const row = db.prepare(`SELECT revision_ref, rereview_requested_at, rereview_ci_admission_json
+    FROM reviewed_prs WHERE repo = ? AND pr_number = ? AND revision_ref = ? AND rereview_requested_at = ?`)
+    .get(repo, prNumber, headSha, requestedAt);
+  if (!row) return;
+  const previous = currentRereviewCiAdmission(row);
+  if (previous?.releasedAt) return;
+  const waiting = !admission.proceed && (
+    admission.reason === 'ci-settlement-pending' || admission.reason === 'ci-settlement-unknown'
+    || admission.reason === 'ci-infrastructure' || admission.delivery
+  );
+  if (waiting ? previous : !previous && !admission.proceed) return;
+  // Admission without a prior hold preserves the request's progress clock.
+  const releasedAt = waiting ? null : previous ? observedAt : requestedAt;
+  db.prepare(`UPDATE reviewed_prs SET rereview_ci_admission_json = ? WHERE repo = ? AND pr_number = ?
+    AND revision_ref = ? AND rereview_requested_at = ? AND rereview_ci_admission_json IS ?`)
+    .run(JSON.stringify({ headSha, requestedAt, releasedAt }),
+      repo, prNumber, headSha, requestedAt, row.rereview_ci_admission_json);
+}
 
 const CLEAN_VERDICTS = new Set(['approved', 'comment-only']);
 const REVIEW_PASS_KINDS = new Set(['first-pass', 'rereview']);
@@ -259,7 +291,7 @@ function normalizeReviewPass(row) {
   };
 }
 
-function readCertifiedHeadTime(hqRoot, row, headSha, nowMs) {
+function readCertifiedHeadTime(hqRoot, row, headSha, nowMs, latestReviewMs) {
   if (!hqRoot || !headSha) return null;
   try {
     const entry = readAmaAuditEntry(hqRoot, row.repo, row.pr_number, headSha);
@@ -267,7 +299,8 @@ function readCertifiedHeadTime(hqRoot, row, headSha, nowMs) {
     for (const attempt of entry?.attempts ?? []) {
       if (!isHamTerminalRemediationValidatedAttempt(attempt, headSha)) continue;
       const ms = toMs(attempt.startedAt);
-      if (ms !== null && ms <= nowMs && (certifiedMs === null || ms < certifiedMs)) certifiedMs = ms;
+      if (ms !== null && (nowMs === null || ms <= nowMs)
+        && (latestReviewMs === null || ms > latestReviewMs) && (certifiedMs === null || ms < certifiedMs)) certifiedMs = ms;
     }
     return certifiedMs;
   } catch {
@@ -337,7 +370,7 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     .filter(Boolean)
     .sort();
   const completedWithEnd = completedPasses
-    .filter((pass) => toMs(pass.endedAt) !== null && toMs(pass.endedAt) <= nowMs)
+    .filter((pass) => toMs(pass.endedAt) !== null && (nowMs === null || toMs(pass.endedAt) <= nowMs))
     .sort((a, b) => toMs(b.endedAt) - toMs(a.endedAt));
   const currentReview = headSha ? completedWithEnd.find((pass) => pass.headSha === headSha) : null;
   const openUnmerged = prState === 'open' && !mergedAt;
@@ -357,12 +390,13 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
   const reviewedClean = CLEAN_VERDICTS.has(currentReview?.verdict)
     || (Boolean(currentReview) && !currentReview.verdict && postedMs !== null);
   const reviewedEligible = reviewedClean && mergeEligibility.mergeEligible;
-  const certifiedMs = openUnmerged && !reviewedEligible ? readCertifiedHeadTime(hqRoot, row, headSha, nowMs) : null;
+  const currentReviewMs = toMs(currentReview?.endedAt);
+  const certifiedMs = openUnmerged && !reviewedEligible
+    ? readCertifiedHeadTime(hqRoot, row, headSha, nowMs, currentReviewMs) : null;
   const terminalClean = reviewedEligible || certifiedMs !== null;
   const terminalSince = terminalClean ? isoFromMs(Math.max(
     toMs(row.head_wait_started_at) ?? -Infinity,
-    toMs(currentReview?.endedAt) ?? -Infinity,
-    reviewedEligible ? postedMs ?? -Infinity : certifiedMs,
+    reviewedEligible ? Math.max(currentReviewMs ?? -Infinity, postedMs ?? -Infinity) : certifiedMs,
   )) : null;
 
   // Progress evidence, independent of the TTM budget. ANY pass counts here,
@@ -378,6 +412,8 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
   const rereviewAnswered = rereviewRequestedMs !== null
     && latestPassStartedAtMs !== null
     && latestPassStartedAtMs >= rereviewRequestedMs;
+  const ciAdmission = currentRereviewCiAdmission(row);
+  const waitingForRereviewCi = Boolean(ciAdmission && !ciAdmission.releasedAt);
   const reviewerLeaseExpiresAt = row.reviewer_lease_expires_at || null;
   const reviewerLeaseExpiresMs = toMs(reviewerLeaseExpiresAt);
 
@@ -415,9 +451,10 @@ function derivePrTtmTimeline(row, passes, { nowIso, mergeAuthorityStrictMode = f
     rereviewAnswered,
     // Null (not zero) when there is nothing to be unanswered about, so a PR
     // with no re-review request can never satisfy a `> threshold` test.
-    rereviewUnansweredMinutes: rereviewRequestedMs !== null && !rereviewAnswered
-      ? minutesBetween(rereviewRequestedAt, nowIso)
+    rereviewUnansweredMinutes: rereviewRequestedMs !== null && !rereviewAnswered && !waitingForRereviewCi
+      ? minutesBetween(ciAdmission?.releasedAt || rereviewRequestedAt, nowIso)
       : null,
+    rereviewCiWaitMinutes: waitingForRereviewCi && !rereviewAnswered ? minutesBetween(rereviewRequestedAt, nowIso) : null,
     reviewerLeaseExpiresAt,
     // A lease that expired while the row still claims an in-flight review is
     // the lease/gate deadlock class: ownership was taken and never released,
@@ -441,7 +478,7 @@ function flagKeyFor(row, flagKind) {
 
 const TTM_STALL_MINUTES_BY_KIND = Object.freeze({
   ownerless: row => row.ownerlessMinutes,
-  rereview_unanswered: (row) => row.rereviewUnansweredMinutes,
+  rereview_unanswered: (row) => row.rereviewCiWaitMinutes ?? row.rereviewUnansweredMinutes,
   reviewer_lease_expired: (row) => row.reviewerLeaseExpiredMinutes,
   terminal_but_unmerged: (row) => row.terminalUnmergedMinutes,
 });
@@ -521,7 +558,7 @@ function evaluateTtmTimelines(rows, { observedAt, config, budgetBlind = false })
 
     // ── STUCK: not progressing. None of these read the budget. ────────────
     const terminalUnmergedThresholdMinutes = row.ownership?.owner
-      ? TTM_OWNED_TERMINAL_UNMERGED_MINUTES : config.terminalUnmergedMinutes;
+      ? Math.max(TTM_OWNED_TERMINAL_UNMERGED_MINUTES, config.terminalUnmergedMinutes) : config.terminalUnmergedMinutes;
     if (
       row.terminalClean
       && row.terminalUnmergedMinutes !== null
@@ -533,14 +570,15 @@ function evaluateTtmTimelines(rows, { observedAt, config, budgetBlind = false })
         terminalUnmergedThresholdMinutes,
       }));
     }
-    if (
-      row.rereviewUnansweredMinutes !== null
-      && row.rereviewUnansweredMinutes > config.progressStallMinutes
-    ) {
+    const ciWaitStalled = row.rereviewCiWaitMinutes > TTM_REREVIEW_CI_WAIT_MINUTES;
+    if (ciWaitStalled || row.rereviewUnansweredMinutes > config.progressStallMinutes) {
       flags.push(buildTtmFlag(row, 'rereview_unanswered', observedAt, config, {
-        stallReason: 'a re-review was requested and no reviewer pass has started since',
+        stallReason: ciWaitStalled
+          ? `the re-review has been waiting on current-head CI for ${Math.floor(row.rereviewCiWaitMinutes)} minutes`
+          : 'a re-review was requested and no reviewer pass has started since',
         rereviewRequestedAt: row.rereviewRequestedAt,
         latestPassStartedAt: row.latestPassStartedAt,
+        ...(ciWaitStalled ? { rereviewCiWaitThresholdMinutes: TTM_REREVIEW_CI_WAIT_MINUTES } : {}),
       }));
     }
     if (
@@ -564,7 +602,7 @@ function readTtmTimelines(db, { nowIso, mergeAuthorityStrictMode, hqRoot }) {
   try {
     reviewRows = db.prepare(
       `SELECT repo, pr_number, reviewed_at, pr_state, merged_at, closed_at,
-              review_status, posted_at, rereview_requested_at, head_wait_started_at,
+              review_status, posted_at, rereview_requested_at, rereview_ci_admission_json, head_wait_started_at,
               reviewer_lease_expires_at, revision_ref, reviewer_head_sha, labels_json, quota_reset_at_utc
          FROM reviewed_prs`
     ).all();
@@ -1064,10 +1102,10 @@ function runTtmTrackerTick(db, options = {}) {
   };
 }
 
-async function runTtmTrackerWatcherTick({ db, logger = console, deliverAlertFn, readLivePr, ...options } = {}) {
+async function runTtmTrackerWatcherTick({ db, logger = console, deliverAlertFn, readLivePr, stuckPageReadBudget, ...options } = {}) {
   try {
     const ttm = runTtmTrackerTick(db, options);
-    await pageTtmStuckFlags(db, ttm.flags, { deliverAlertFn, observedAt: ttm.observedAt, readLivePr, logger });
+    await pageTtmStuckFlags(db, ttm.flags, { deliverAlertFn, observedAt: ttm.observedAt, readLivePr, stuckPageReadBudget, logger });
     if (ttm.sync.activated > 0 || ttm.sync.resolved > 0) {
       logger.log?.(
         `[watcher] ttm-tracker active=${ttm.sync.active} activated=${ttm.sync.activated} `

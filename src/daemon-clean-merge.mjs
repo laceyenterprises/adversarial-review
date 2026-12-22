@@ -29,6 +29,7 @@ import {
   DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS,
   DAEMON_MERGE_DISPOSITION,
   execDaemonMergeCommand,
+  isDaemonMergeAbort,
   isDaemonMergeReviewAllowed,
   isSilentDaemonMergeInterruption,
   isFullyCleanSettledReview,
@@ -1088,7 +1089,7 @@ async function runDaemonCleanMergeAttemptInner({
           timeoutMs: loadAwareTimeoutMs(DAEMON_MERGE_SUBPROCESS_TIMEOUT_MS),
           // A silent interruption may have completed remotely. Let the merge
           // loop read the live PR before spending another attempt.
-          retryDelayMs: (error, attempt) => !isSilentDaemonMergeInterruption(error)
+          retryDelayMs: (error, attempt) => !isDaemonMergeAbort(error) && !isSilentDaemonMergeInterruption(error)
             && isTransientGhError(error) ? 500 * (2 ** attempt) : null,
           signal,
         });

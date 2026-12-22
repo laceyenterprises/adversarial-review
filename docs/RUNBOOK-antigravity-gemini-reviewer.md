@@ -157,7 +157,7 @@ that `agy` reviews may run as, in lease order:
 reviewer:
   gemini:
     runtime: antigravity
-    identities: [<hq-owner>, agentos-reviewer, agentos-reviewer2]
+    identities: [<hq-owner>, <reviewer-user-1>, <reviewer-user-2>]
 ```
 
 All logins power one role, `gemini-reviewer`, with the existing Gemini GitHub
@@ -169,7 +169,7 @@ root-owned pinned commands CCX-07 installs under
 `/usr/local/libexec/agent-os/`. A Gemini review then leases one ready identity
 for its whole run. On an added identity, the snapshot is streamed into that
 user's 0700 scratch copy, and the scratch copy is removed on every exit path.
-`root`, `agentos-worker` and the `AGENT_OS_WORKER_RUN_AS_USER` /
+`root`, the default dispatch-worker account and the `AGENT_OS_WORKER_RUN_AS_USER` /
 `HQ_WORKER_RUN_AS_USER` user are refused, and the watcher logs the refusal.
 
 **The runtime must be able to carry the identity.** Only a reviewer runtime
@@ -418,7 +418,20 @@ again at most every 15 minutes while it lasts:
   A fitting smaller candidate, recovered capacity, or an empty queue resets
   the shortage clock.
 
-All three also log `[agy-identities] ALERT: ...`.
+- `reviewer.agy_identity_down`: in a pool with multiple configured seats,
+  a readiness pass sees a seat still down 60 minutes after a fault was first
+  observed. The alert does not require queued work or a capacity shortage.
+  It names the OS account, elapsed
+  minutes, and reason in a summary of up to 200 characters. Invalid settings
+  or an unreadable reason also adds a primary-group check and points to
+  `RUNBOOK-post-macos-upgrade.md`. The watcher repeats the alert at most every
+  24 hours and re-arms it when a readiness pass observes recovery. An ordinary
+  lease, drain, first authenticated probe, or quota cooldown cannot start an
+  outage or trigger a page. A failed authenticated probe counts as a fault.
+  The timestamps survive watcher restart in the holder state directory.
+  Single-seat pools continue to use the existing alerts.
+
+Each alert also logs `[agy-identities] ALERT: ...`.
 
 **Startup sweep.** At watcher startup, each added identity's workspace helper
 runs `sweep`, which removes leaked scratch copies older than the helper's age

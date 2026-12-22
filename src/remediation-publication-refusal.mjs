@@ -55,7 +55,8 @@ export async function settlePublicationCustodyHold({
   rootDir, job, jobPath, worker, hqRoot, failure, workspaceDir, requeuedAt, execFileImpl, log,
 }) {
   const { localCommit, expectedRemoteSha } = failure;
-  const unpublished = Boolean(localCommit && localCommit !== expectedRemoteSha && localCommit !== job.revisionRef);
+  const unpublished = Boolean(localCommit && normalizeSha(localCommit) !== normalizeSha(expectedRemoteSha)
+    && normalizeSha(localCommit) !== normalizeSha(job.revisionRef));
   const selected = unpublished
     ? await inspectRetainedSource({ job, workspaceDir, commitSha: localCommit, execFileImpl, log }) : null;
   let rescue;

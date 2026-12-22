@@ -135,6 +135,7 @@ const REVIEW_STATE_RESET_ASSIGNMENTS = Object.freeze([
   ['failed_at', 'NULL'],
   ['failure_message', 'NULL'],
   ['rereview_requested_at', 'NULL'],
+  ['rereview_ci_admission_json', 'NULL'],
   ['rereview_reason', 'NULL'],
   ['head_wait_started_at', 'NULL'],
   ['reviewer_session_uuid', 'NULL'],
@@ -238,6 +239,7 @@ function installReviewStateSchema(db) {
       failed_at         TEXT,
       failure_message   TEXT,
       rereview_requested_at TEXT,
+      rereview_ci_admission_json TEXT,
       rereview_reason   TEXT,
       head_wait_started_at TEXT,
       labels_json       TEXT,
@@ -274,6 +276,7 @@ function installReviewStateSchema(db) {
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN failed_at TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN failure_message TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN rereview_requested_at TEXT`);
+  addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN rereview_ci_admission_json TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN rereview_reason TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN head_wait_started_at TEXT`);
   addReviewedPRsColumnIfMissing(db, `ALTER TABLE reviewed_prs ADD COLUMN labels_json TEXT`);

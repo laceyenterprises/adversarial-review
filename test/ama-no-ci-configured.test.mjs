@@ -11,7 +11,10 @@ function fixture({ workflow = false, rules = [], protectedBranch = false, protec
       assert.equal(options?.paginate, true);
       return rulePages ?? [rules];
     }
-    if (path.endsWith('/protection')) return protection;
+    if (path.endsWith('/protection')) {
+      if (protection instanceof Error) throw protection;
+      return protection;
+    }
     return { protected: protectedBranch, commit: { sha: 'base-head' } };
   };
 }
@@ -69,7 +72,32 @@ test('malformed CI activity or paginated rules never authorize closure', async (
   }
 });
 
-for (const detail of ['HTTP 403', 'HTTP 404', 'unknown flag: --slurp']) {
+test('explicit classic protection 404 leaves ruleset and CI evidence authoritative', async () => {
+  const config = {
+    protectedBranch: true,
+    protection: Object.assign(new Error('gh failed'), { stderr: 'gh: Branch not protected (HTTP 404)\n' }),
+    rules: ['pull_request', 'non_fast_forward', 'deletion'].map(type => ({ type })),
+  };
+  for (const scanConfigFiles of [false, true]) {
+    const proof = await verifyNoCiConfigured({ ...args, scanConfigFiles, get: fixture(config) });
+    assert.equal(proof.reason, 'no CI configured');
+    for (const type of ['required_status_checks', 'workflows']) {
+      const get = fixture({ ...config, rules: [...config.rules, { type }] });
+      assert.equal(await verifyNoCiConfigured({ ...args, scanConfigFiles, get }), null);
+    }
+  }
+  for (const overrides of [{ workflow: true }, { truncated: true }, { suites: 1 }, { statuses: 1 }, { rulePages: [] }]) {
+    assert.equal(await verifyNoCiConfigured({ ...args, get: fixture({ ...config, ...overrides }) }), null);
+  }
+  const get = fixture(config);
+  assert.equal(await verifyNoCiConfigured({ ...args, get: (path, options) => {
+    if (path.includes('/rules/')) throw new Error('HTTP 403');
+    return get(path, options);
+  } }), null);
+});
+
+for (const detail of ['HTTP 403', 'HTTP 404', 'gh: Not Found (HTTP 404)',
+  'gh: Branch not protected (HTTP 403)', 'unknown flag: --slurp']) {
   test(`protection read ${detail} refuses proof and logs loudly`, async () => {
     const warnings = [];
     const get = fixture({ protectedBranch: true });

@@ -24,6 +24,11 @@ reviewer's one same-head reconciliation reservation is documented in
 closer review attempt. Its primary identity is `(repo, pr_number,
 attempt_number, pass_kind)`. `worker_run_id` links a dispatched reviewer to the
 session-ledger `worker_runs.run_id` when that attribution is available.
+The live remediation launcher copies the job’s pinned input PR revision to
+`head_sha` when the worker starts. A failed or cancelled round retains the same
+head. Older rows and jobs requeued after a stale-head stop without a replacement
+revision may have a null remediation head. Review-only lookups restrict
+`pass_kind` to `first-pass` and `rereview` when using a pass as review evidence.
 
 Runtime/post settlement writes a terminal pass outcome and available runtime
 token counters before delivery handoff or asynchronous token lookup. Missing
@@ -128,11 +133,13 @@ anchor used by TTM and latency reports.
 
 `reviewed_prs.terminal_sync_pending` is an integer boolean that defaults to zero
 for existing and new rows. Early terminal writes set it atomically with PR
-state. A transition from closed to merged also sets the marker, and a repeat
-merge observation preserves it. The lifecycle poll includes marked rows and
+state, including pre-spawn freshness and low-budget watcher observations. A
+transition from closed to merged also sets the marker, and a repeat merge
+observation preserves it. The lifecycle poll includes marked rows and
 persists closeout obligations before marking the terminal state and clearing
 the marker in the same statement. A verified reopening clears a pending
-terminal observation through the lifecycle writer.
+terminal observation through the lifecycle writer. Local contention on that
+write leaves the row pending for retry while preserving the verified read.
 
 ## Draft accounting
 
@@ -593,3 +600,14 @@ after review-cycle exhaustion. The runtime subject context also carries this
 boolean. Normal posting and pass recovery both suppress remediation job creation.
 The existing delivered-pass journal, keyed by repository, PR and head, bounds
 automatic admission to one delivered verdict per distinct builder commit.
+
+## Re-review CI admission evidence
+
+`reviewed_prs.rereview_ci_admission_json` is nullable watcher evidence with
+`headSha`, `requestedAt`, and `releasedAt`. A null `releasedAt` records a CI
+hold, including infrastructure recovery. The first observation that ends the
+hold records its release time. If CI admits review before any hold, `releasedAt`
+records the request timestamp. Later observations preserve that timestamp for
+the same head and request.
+Reads and writes match both the current revision and re-review request
+timestamp. Rows without matching evidence use the request timestamp.

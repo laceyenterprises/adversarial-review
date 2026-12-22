@@ -199,7 +199,6 @@ import {
   stmtHasPostedReview,
   stmtRecordReviewDiscoveryWait,
   stmtMarkAttemptStarted,
-  stmtMarkClosed,
   stmtMarkInfraAutoRecoveryAttemptStarted,
   stmtMarkDaemonBounceRecoveryAttemptStarted,
   stmtMarkTokenRefreshRecoveryAttemptStarted,
@@ -207,7 +206,6 @@ import {
   stmtMarkMalformed,
   stmtMarkUnroutableBot,
   stmtRecordArgusClassifiedHead,
-  stmtMarkMerged,
   stmtMarkMergedPendingReviewSkipped,
   stmtMarkRereviewCiBlocked,
   stmtMarkRereviewCiBlockedRecheck,
@@ -227,6 +225,7 @@ import {
   conflictingRereviewOwner,
   recordReviewLatencyEvent,
   requestReviewRereview,
+  persistPRStateToMirror,
 } from './review-state.mjs';
 import { selectConflictingRereviewOwner, wakeConflictingRereviewOwner } from './conflicting-rereview.mjs';
 import { fetchMergeAgentCandidateSnapshot } from './merge-agent-candidate-snapshot.mjs';
@@ -277,6 +276,7 @@ import { invalidationReasonForGrounding } from './context/hot-path-cache.mjs';
 import {
   guardRereviewCiBeforeReviewer,
 } from './reviewer-ci-admission.mjs';
+import { recordTtmRereviewCiAdmission } from './ttm-tracker.mjs';
 import {
   createAfhReviewerGroundingCache,
   describeAfhReviewerFallback,
@@ -3723,12 +3723,21 @@ async function runReviewSubjectPhases(entry, ctx) {
           botTokenEnv: route.botTokenEnv, currentHeadSha: subject?.headSha || null,
           respawnAgeSeconds: resolvePendingDraftRespawnAgeSeconds(), now: new Date() }),
         hcp: () => getHcpHealthzForTick(),
-        ci: () => {
+        ci: async () => {
           const { ciPassKind, reviewKind } = preflightInputs();
-          return guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
-            passKind: ciPassKind, reviewKind, reviewerHeadSha: subject?.headSha || null,
+          const headSha = subject?.headSha || null;
+          const requestedAt = ciPassKind === 'rereview' ? stmtGetReviewRow.get(repoPath, prNumber)?.rereview_requested_at : null;
+          const admission = await guardRereviewCiBeforeReviewer({ rootDir: ROOT, repo: repoPath, prNumber,
+            passKind: ciPassKind, reviewKind, reviewerHeadSha: headSha,
             baseBranch: subject?.baseRefName || subject?.baseBranch,
             execFileImpl: execFileAsync, env: process.env, log: console, cfg: domainAdapterSet?.domainConfig });
+          try {
+            recordTtmRereviewCiAdmission(db, { repo: repoPath, prNumber, headSha, requestedAt,
+              admission, observedAt: new Date().toISOString() });
+          } catch (error) {
+            console.warn(`[watcher] Could not record re-review CI evidence for ${repoPath}#${prNumber}: ${error.message}`);
+          }
+          return admission;
         },
         fatigue: () => preflightInputs().passKind === 'rereview'
           ? computeVocabularyFatigueFindingForPR({ repoPath, prNumber, headSha: subject?.headSha,
@@ -3816,7 +3825,8 @@ async function runReviewSubjectPhases(entry, ctx) {
         prepareAdmission() {
           if (preparation) return preparation;
           preparation = (async () => {
-            if (reviewerHandoffPending(repoPath, prNumber) || deferForMergeCustody()) return;
+            preparedCustodyHold = await checkAdmissionCustody();
+            if (preparedCustodyHold || reviewerHandoffPending(repoPath, prNumber) || deferForMergeCustody()) return;
             // Retain completed maintenance across a multi-minute review.
             // Refresh mutable live evidence before consuming the snapshot.
             // Do not reconcile drafts or update triage for a closed, moved or
@@ -3833,20 +3843,14 @@ async function runReviewSubjectPhases(entry, ctx) {
             // freshness snapshot before the pool consumes it.
             for (const name of ['freshness', 'dedup']) preflight.invalidate(`${route.reviewerModel}:${route.botTokenEnv}:${name}`);
             await Promise.allSettled([readPreflight('freshness'), readPreflight('dedup')]);
-          })().finally(async () => {
-            // The pool awaits preparation before reserving the launch slot.
-            // A child started in run() can outlast the detached launch wave.
-            try { preparedCustodyHold = await checkAdmissionCustody(); }
-            finally { preparation = null; }
-          });
+          })().finally(() => { preparation = null; });
           return preparation;
         },
         async run() {
           preflightConsumed = true;
-          const custodyHold = preparedCustodyHold === undefined ? await checkAdmissionCustody() : preparedCustodyHold;
+          const custodyHold = preparedCustodyHold || await checkAdmissionCustody();
           preparedCustodyHold = undefined;
           if (custodyHold) {
-            this.retainWakeForCapacity();
             this.refundDepthSpill('factory-custody-held');
             return { dispatched: false, reason: 'factory-custody-held' };
           }
@@ -4320,7 +4324,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                   `[watcher] PR ${repoPath}#${prNumber} was merged since tick-start snapshot — marking row + skipping reviewer spawn`
                 );
                 retainedWatcherWakes?.drop(wakeIdentity);
-                stmtMarkMerged.run(freshPR.mergedAt, repoPath, prNumber);
+                persistPRStateToMirror(ROOT, { db, repo: repoPath, prNumber, prState: 'merged', mergedAt: freshPR.mergedAt });
                 return { dispatched: false, reason: 'pr-merged-before-spawn' };
               }
               if (freshPR.state !== 'open') {
@@ -4328,7 +4332,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                   `[watcher] PR ${repoPath}#${prNumber} was closed since tick-start snapshot (state=${freshPR.state}) — marking row + skipping reviewer spawn`
                 );
                 retainedWatcherWakes?.drop(wakeIdentity);
-                stmtMarkClosed.run(new Date().toISOString(), repoPath, prNumber);
+                persistPRStateToMirror(ROOT, { db, repo: repoPath, prNumber, prState: 'closed', closedAt: new Date().toISOString() });
                 return { dispatched: false, reason: 'pr-closed-before-spawn' };
               }
               if (holdReleaseId && (!Array.isArray(freshPR.labels) || isOperatorHeld(freshPR.labels))) {
@@ -4536,7 +4540,8 @@ async function runReviewSubjectPhases(entry, ctx) {
               ? { headSha: reviewerHeadSha, reviewedHead: priorHead, unavailable: true } : null);
             if (reversalReview?.reviewedHead) {
               const prior = db.prepare(`SELECT body_md FROM reviewer_passes WHERE repo = ? AND pr_number = ?
-                AND head_sha = ? AND status = 'completed' AND gh_comment_id IS NOT NULL
+                AND head_sha = ? AND pass_kind IN ('first-pass', 'rereview')
+                AND status = 'completed' AND gh_comment_id IS NOT NULL
                 ORDER BY attempt_number DESC LIMIT 1`).get(repoPath, prNumber, reversalReview.reviewedHead);
               if (prior?.body_md) reversalReview = { ...reversalReview, previousReview: prior.body_md.slice(0, 12000) };
             }

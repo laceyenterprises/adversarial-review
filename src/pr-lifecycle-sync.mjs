@@ -340,8 +340,12 @@ export async function syncPRLifecycle(octokit, operatorSurface, primaryDomainId 
     fetchLiveState: async (repo, prNumber) => {
       const freshState = await fetchLiveState(repo, prNumber);
       if (freshState.openHeadVerified && rowsByPr.get(`${repo}#${prNumber}`)?.terminal_sync_pending) {
-        const { persistPRStateToMirror } = await import('./review-state.mjs');
-        persistPRStateToMirror(ROOT, { db, repo, prNumber, prState: 'open', headSha: freshState.headRefOid });
+        try {
+          const { persistPRStateToMirror } = await import('./review-state.mjs');
+          persistPRStateToMirror(ROOT, { db, repo, prNumber, prState: 'open', headSha: freshState.headRefOid });
+        } catch (error) {
+          console.warn(`Lifecycle reopen mirror update deferred for ${repo}#${prNumber}: ${error.message}`);
+        }
       }
       try { await observeClosureLag({ rootDir: ROOT, repo, prNumber,
         headSha: freshState.headRefOid,

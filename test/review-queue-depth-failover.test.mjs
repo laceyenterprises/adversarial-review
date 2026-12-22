@@ -869,7 +869,13 @@ test('production rereview depth counts only open, eligible, durably requested re
     db.prepare("UPDATE reviewed_prs SET revision_ref = 'current-head' WHERE repo = 'o/r' AND pr_number = 12").run();
     db.prepare("UPDATE reviewer_passes SET head_sha = 'current-head' WHERE repo = 'o/r' AND pr_number = 12").run();
     seed(13, { status: 'pending-upstream' }); // deferred admission still competes for Gemini
-    assert.equal(countOpenPrsAwaitingRereview(db), 4);
+    seed(14);
+    db.prepare("UPDATE reviewed_prs SET revision_ref = 'current-head' WHERE repo = 'o/r' AND pr_number = 14").run();
+    db.prepare(`INSERT INTO reviewer_passes (repo, pr_number, attempt_number, reviewer_class,
+      pass_kind, started_at, ended_at, status, head_sha, gh_comment_id)
+      VALUES ('o/r', 14, 1, 'codex', 'remediation', '2026-09-26T00:05:00Z',
+        '2026-09-26T00:10:00Z', 'completed', 'current-head', 'IC_14')`).run();
+    assert.equal(countOpenPrsAwaitingRereview(db), 5);
   } finally {
     db.close();
     rmSync(dbRoot, { recursive: true, force: true });

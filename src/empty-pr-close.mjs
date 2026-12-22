@@ -37,9 +37,9 @@ export async function closeEmptyPullRequest({ repo, prNumber, headSha,
     const path = `repos/${repo}/pulls/${prNumber}`;
     const pr = await api(path, 'initial PR metadata');
     if (!['open', 'closed'].includes(pr?.state)) throw new Error('initial PR metadata missing state');
+    if (pr.state === 'closed') return { closed: false, terminal: true };
     const external = externalContributionBlockForPr(repo, pr);
     if (external) return { closed: false, reason: external };
-    if (pr.state === 'closed') return { closed: false, terminal: true };
     if (!/^[a-f0-9]{40}$/.test(pr.head?.sha || '')) throw new Error('initial PR metadata missing valid head');
     if (pr.head.sha !== headSha) return { closed: false, reason: 'head-changed' };
     if (!Number.isInteger(pr.changed_files) || pr.changed_files < 0) throw new Error('initial PR metadata missing valid changed-file count');

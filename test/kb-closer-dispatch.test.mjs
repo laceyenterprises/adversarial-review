@@ -193,7 +193,10 @@ test('KBCLOSE-01 a KB hammer dispatch is iq with the declared source agent', asy
   assert.equal(result.dispatched, true, JSON.stringify(result));
   const dispatch = testCalls(deps).find(call => call.args[0] === 'dispatch');
   assert.equal(flagValue(dispatch.args, '--worker-class'), 'iq');
+  assert.equal(flagValue(dispatch.args, '--task-kind'), 'coding');
   assert.equal(flagValue(dispatch.args, '--kb-source-agent'), 'sample-writer');
+  assert.equal(flagValue(dispatch.args, '--completion-shape'), 'decision-only');
+  assert.equal(flagValue(dispatch.args, '--required-outcome'), 'terminal-audit');
 });
 
 test('KBCLOSE-01 an ambiguous KB source agent holds for an operator and dispatches nothing', async t => {
@@ -259,6 +262,7 @@ test('KBCLOSE-01 a code repository keeps its code worker class', async t => {
   assert.equal(result.dispatched, true, JSON.stringify(result));
   const dispatch = testCalls(deps).find(call => call.args[0] === 'dispatch');
   assert.equal(flagValue(dispatch.args, '--worker-class'), 'hammer');
+  assert.equal(flagValue(dispatch.args, '--task-kind'), 'merge');
   assert.equal(dispatch.args.includes('--kb-source-agent'), false);
 });
 

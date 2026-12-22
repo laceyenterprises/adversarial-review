@@ -3748,7 +3748,9 @@ checks on the base and no checks on the exact head (the STANDUPGATE-02 reads
 without the config-file scan); an unresolved worker identity records the KB
 declaration, exact-head clean review and commit authors as unconfirmed
 committers; every remediation, hammer, merge-agent, cap re-head, repair and size
-dispatch uses `iq` with the source agent, holding as
+dispatch uses `iq` with the source agent. The AMA hammer uses task kind
+`coding` with decision-only completion and a terminal-audit requirement.
+Dispatch holds as
 `batch-kb-source-agent-unattributable` for an operator when it is ambiguous; and
 non-blocking findings are remediated. KB rounds resolve attribution before
 preparing a code builder. A transient source read requeues the job without

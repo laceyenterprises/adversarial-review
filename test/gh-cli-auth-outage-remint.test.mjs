@@ -22,10 +22,6 @@ import './helpers/load-aware-timeout-fixture.mjs';
 //      retry budget and never trigger a re-mint.
 
 import test from 'node:test';
-import { allowFixtureCustody } from './helpers/local-github-remote.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
 import {
@@ -73,10 +69,7 @@ test('classifies CLI connection diagnostics without a Node error code', () => {
   }
 });
 
-test('connection diagnostics in a command body do not retry permanent stderr failures', async t => {
-  const deploy = mkdtempSync(join(tmpdir(), 'gh-cli-custody-'));
-  t.after(() => rmSync(deploy, { recursive: true, force: true }));
-  allowFixtureCustody(deploy);
+test('connection diagnostics in a command body do not retry permanent stderr failures', async () => {
   for (const detail of ['connection refused', 'could not resolve host']) {
     const args = ['pr', 'comment', '7', '--repo', 'fixture/repo', '--body', detail];
     const error = ghError('gh: Validation Failed (HTTP 422)', {
@@ -85,7 +78,7 @@ test('connection diagnostics in a command body do not retry permanent stderr fai
     assert.equal(isTransientGhError(error), false);
     let attempts = 0;
     await assert.rejects(execGhWithRetry({
-      args, env: { AGENT_OS_DEPLOY_CHECKOUT: deploy }, childEnv: env => env,
+      args, env: {}, childEnv: env => env,
       execFileImpl: async () => { attempts++; throw error; },
       sleep: async () => { assert.fail('permanent failure must not back off'); },
     }), thrown => thrown === error);

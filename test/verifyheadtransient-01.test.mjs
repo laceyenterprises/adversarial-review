@@ -19,6 +19,13 @@ const head = 'a'.repeat(40);
 const at = '2026-01-01T00:00:00.000Z';
 const identity = { repo: 'fixture/repo', prNumber: 42, headSha: head };
 const launchRequestId = 'lrq_fixture';
+test('a custody hold records a deferred attempt with a watcher continuation', () => {
+  const attempt = hammerPhaseAttempt({ outcome: 'failed-without-merge', reason: 'factory-custody-held' }, { headSha: head, now: at });
+  assert.equal(attempt.outcome, 'deferred');
+  assert.equal(attempt.continuation.owner, 'watcher');
+  assert.equal(attempt.continuation.headSha, head);
+});
+
 test('CLOSERLAUNCHENV-01: malformed and foreign launch environment remain hard stops', () => {
   for (const reason of ['controller-launch-environment-malformed', 'controller-launch-environment-identity-unconfirmed']) {
     assert.equal(HAMMER_RETRYABLE_READ_OUTCOMES.has(reason), false);

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { isTransientGhError } from '../gh-cli.mjs';
 import { meteredExecFileSync } from '../metered-gh.mjs';
 import { RATE_LIMIT_LOCK_TIMEOUT } from '../rate-limit-throttle.mjs';
-import { requireFactoryCustody } from '../factory-custody.mjs';
+import { factoryCustodyExclusions, requireFactoryCustody } from '../factory-custody.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // CLI subprocess fixtures can replace sleep before the entrypoint loads.
@@ -29,23 +29,40 @@ export async function hammerNetworkCall(command, args, input, {
 } = {}) {
   const git = command === 'git';
   const operation = git && args.find(arg => ['ls-remote', 'fetch', 'push'].includes(arg));
+  const factoryCustodyScope = {};
+  let mutationError;
   for (let attempt = 0; attempt < 3; attempt++) {
     const budget = git ? loadAwareTimeoutMs(120_000, { maxMs: 360_000 }) : loadAwareTimeoutMs(15_000);
     if (operation === 'push' && Date.now() < deadlineMs) {
-      if (factoryCustodyRepo) await requireFactoryCustody(factoryCustodyRepo, 'hammer-pr');
-      await requireFactoryCustody(pushDestination, 'hammer-git-push');
+      let exclusions;
+      if (factoryCustodyRepo) {
+        exclusions = factoryCustodyExclusions();
+        await requireFactoryCustody(factoryCustodyRepo, 'hammer-pr', { exclusions });
+      }
+      await requireFactoryCustody(pushDestination, 'hammer-git-push', { fallbackExclusions: exclusions });
     }
     // Charge the custody check to the same deadline as the transport.
     const timeout = Math.min(budget, deadlineMs - Date.now());
     if (timeout <= 0) {
       throw Object.assign(new Error(`${command} ${operation || 'transport'} deadline expired`), { deadlineExpired: true });
     }
+    let mutationStarted = false;
+    const markMutation = () => {
+      beforeFactoryMutation?.();
+      mutationStarted = true;
+    };
     try {
-      if (operation === 'push') beforeFactoryMutation?.();
+      if (operation === 'push') markMutation();
       return meteredExecFileSync(execFileImpl, command, args, { input, hammerToken: true, timeout,
-        maxBuffer: 64 * 1024 * 1024, env, factoryCustodyRepo, ...(!git && { beforeFactoryMutation }) });
+        maxBuffer: 64 * 1024 * 1024, env, factoryCustodyRepo,
+        ...(!git && { beforeFactoryMutation: markMutation, factoryCustodyScope }) });
     } catch (error) {
-      if (error.code === 'FACTORY_CUSTODY_HELD') throw error;
+      if (error.code === 'FACTORY_CUSTODY_HELD') {
+        if (mutationError) throw mutationError;
+        if (mutationStarted) throw new Error('Custody held a transport retry after a possible write', { cause: error });
+        throw error;
+      }
+      if (mutationStarted) mutationError = error;
       const backoff = 500 * (2 ** attempt);
       if (operation === 'push' || error.gitCredentialRefreshFailed || !isTransientHammerNetworkError(command, error)
         || attempt === 2 || Date.now() + backoff >= deadlineMs) {

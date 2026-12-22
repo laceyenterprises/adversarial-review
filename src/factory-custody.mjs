@@ -1,10 +1,11 @@
 import { execFile, spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { githubTargetRepo } from './github-owner-token.mjs';
 import { DEFAULT_TOP_LEVEL_PATH } from './config-base.mjs';
 import { loadConfigCached } from './config-loader.mjs';
+import { localSibling, profileOverlaySibling } from './config-profile.mjs';
 
 const slug = '([a-z0-9][a-z0-9-]{0,38})/([a-z0-9_.-]+)';
 const repositoryPattern = new RegExp(`^${slug}$`, 'i');
@@ -20,29 +21,73 @@ export function factoryCustodyRepository(target) {
 }
 
 const policyOptions = { timeout: 3_000, killSignal: 'SIGKILL', maxBuffer: 16_384, encoding: 'utf8' };
-const lastExclusions = new Map();
+export const FACTORY_CUSTODY_HOLD = 'factory-custody-held';
+const previouslyScopedConfigs = new Set();
+const configRetryClock = new Int32Array(new SharedArrayBuffer(4));
+const unknownScopes = new Map();
+const unknownScopeTtlMs = 1_000;
 
-export function factoryCustodyExclusions(env = process.env, fallback = []) {
-  const topPath = env.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;
-  const key = JSON.stringify([topPath, env.AGENT_OS_PROFILE || '']);
-  const prior = lastExclusions.get(key) ?? fallback;
-  if (!existsSync(topPath)) return prior;
+function configFileIdentity(path) {
+  if (!path) return null;
   try {
-    const exclusions = loadConfigCached({ topPath, env }).get('factory_custody.excluded_repositories', []);
-    if (exclusions.length) {
-      if (lastExclusions.size >= 16) lastExclusions.delete(lastExclusions.keys().next().value);
-      lastExclusions.set(key, exclusions);
-    } else lastExclusions.delete(key);
-    return exclusions;
-  } catch {
-    return prior;
+    const target = statSync(path, { throwIfNoEntry: false });
+    const file = target || lstatSync(path, { throwIfNoEntry: false });
+    if (!file) return null;
+    return `${target?.isFile() ? 'file' : 'invalid'}:${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+  } catch (error) {
+    return `invalid:${error.code || 'unknown'}`;
   }
 }
 
-export const factoryCustodyEnabled = () => factoryCustodyExclusions().length > 0;
+function custodyConfigPaths(topPath) {
+  return [topPath, localSibling(topPath), profileOverlaySibling(topPath)];
+}
 
-function custodyApplies(repository, exclusions) {
-  return exclusions.length > 0 && (!repository || exclusions.includes(repository));
+// Arrays are observed scope; null is unknown and forces a repository policy
+// check. Keep an unknown snapshot sticky across the controller's subprocesses.
+export function factoryCustodyExclusions(env = process.env, fallback = []) {
+  if (fallback === null) return null;
+  const topPath = env.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;
+  const key = JSON.stringify([topPath, env.AGENT_OS_PROFILE || '']);
+  const paths = custodyConfigPaths(topPath);
+  let before = paths.map(configFileIdentity);
+  if (!env.AGENT_OS_CONFIG_PATH && !previouslyScopedConfigs.has(key)
+    && fallback.length === 0 && before.every(identity => identity === null)) return [];
+  let identity = JSON.stringify(before);
+  const cached = unknownScopes.get(key);
+  if (cached?.identity === identity && cached.expires > performance.now()) return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (before[0] && before.every(file => !file?.startsWith('invalid:'))) {
+        const exclusions = loadConfigCached({ topPath, env }).get('factory_custody.excluded_repositories', []);
+        if (paths.every((path, i) => configFileIdentity(path) === before[i])) {
+          unknownScopes.delete(key);
+          if (exclusions.length) {
+            if (previouslyScopedConfigs.size >= 16) previouslyScopedConfigs.delete(previouslyScopedConfigs.values().next().value);
+            previouslyScopedConfigs.add(key);
+          } else previouslyScopedConfigs.delete(key);
+          return exclusions;
+        }
+      }
+    } catch { /* The policy owner handles unreadable or invalid config. */ }
+    // The same reader serves synchronous transports and async admission.
+    // Only a failed or unstable read incurs this bounded replacement grace.
+    if (attempt === 0) {
+      Atomics.wait(configRetryClock, 0, 0, 50);
+      before = paths.map(configFileIdentity);
+      identity = JSON.stringify(before);
+    }
+  }
+  if (unknownScopes.size >= 16) unknownScopes.delete(unknownScopes.keys().next().value);
+  unknownScopes.set(key, { identity, expires: performance.now() + unknownScopeTtlMs });
+  return null;
+}
+
+export const factoryCustodyEnabled = (exclusions = factoryCustodyExclusions()) => exclusions === null || exclusions.length > 0;
+
+export function factoryCustodyApplies(target, exclusions = factoryCustodyExclusions()) {
+  const repository = factoryCustodyRepository(target);
+  return exclusions === null || (exclusions.length > 0 && (!repository || exclusions.includes(repository)));
 }
 
 function policyCommand(repository, env) {
@@ -67,9 +112,10 @@ function assess(repository, { stdout, status } = {}) {
   return { repository, generation, reason };
 }
 
-function report(decision, surface) {
+function report(decision, surface, unknown = false) {
   if (decision.allowed) return null;
-  const evidence = JSON.stringify({ surface, ...decision });
+  const evidence = JSON.stringify({ surface, ...decision,
+    ...(unknown && { reason: 'custody-config-unavailable' }) });
   console.warn(`factory custody hold ${evidence}`);
   return evidence;
 }
@@ -80,19 +126,26 @@ function readPolicy(command, args, options) {
   }));
 }
 
-// Admission can reuse a recent positive proof for this repository and host
-// policy process. Only admission shares flights. Transport always reads live.
+// Admission shares flights and briefly caches policy decisions. Transport
+// always reads live and invalidates admission on a changed decision or generation.
 const admissions = new Map();
 const admissionTtlMs = 5_000;
+function invalidateAdmission(key, decision) {
+  const cached = admissions.get(key);
+  if (cached && (cached.allowed !== Boolean(decision.allowed) || cached.generation !== decision.generation)) {
+    admissions.delete(key);
+  }
+}
+
 export async function factoryCustodyHold(target, surface, { env = process.env, run = readPolicy,
-  signal, admission = false, fallbackExclusions } = {}) {
+  signal, admission = false, fallbackExclusions, exclusions = factoryCustodyExclusions(env, fallbackExclusions) } = {}) {
   const repository = factoryCustodyRepository(target);
-  const exclusions = factoryCustodyExclusions(env, fallbackExclusions);
-  if (!custodyApplies(repository, exclusions)) {
+  const unknown = exclusions === null;
+  if (!factoryCustodyApplies(repository, exclusions)) {
     if (repository) admissions.delete(`${policyCommand(repository, env)[0]}\0${repository}`);
     return null;
   }
-  if (!repository) return report(assess(repository), surface);
+  if (!repository) return report(assess(repository), surface, unknown);
   const [command, args] = policyCommand(repository, env);
   const read = async () => {
     try {
@@ -102,22 +155,26 @@ export async function factoryCustodyHold(target, surface, { env = process.env, r
   const key = `${command}\0${repository}`;
   if (!admission || signal || run !== readPolicy || env !== process.env) {
     const decision = await read();
-    const cached = admissions.get(key);
-    if (run === readPolicy && env === process.env && cached &&
-        (!decision.allowed || cached.generation !== decision.generation)) admissions.delete(key);
-    return report(decision, surface);
+    if (run === readPolicy && env === process.env) invalidateAdmission(key, decision);
+    return report(decision, surface, unknown);
   }
+  const topPath = env.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;
+  const scope = JSON.stringify([unknown, topPath, env.AGENT_OS_PROFILE || '',
+    custodyConfigPaths(topPath).map(configFileIdentity)]);
   const existing = admissions.get(key);
-  if (existing && existing.expires > performance.now()) return report(await existing.proof, surface);
+  if (existing?.scope === scope && existing.expires > performance.now()) {
+    return report(await existing.proof, surface, unknown);
+  }
   if (admissions.size >= 256) admissions.delete(admissions.keys().next().value);
-  const entry = { expires: Infinity };
+  const entry = { scope, expires: Infinity };
   entry.proof = read().then(decision => {
     entry.generation = decision.generation;
-    entry.expires = decision.allowed ? performance.now() + admissionTtlMs : 0;
+    entry.allowed = Boolean(decision.allowed);
+    entry.expires = decision.allowed || unknown ? performance.now() + admissionTtlMs : 0;
     return decision;
   });
   admissions.set(key, entry);
-  return report(await entry.proof, surface);
+  return report(await entry.proof, surface, unknown);
 }
 
 function refuse(hold) {
@@ -129,13 +186,17 @@ export async function requireFactoryCustody(target, surface, options) {
   refuse(await factoryCustodyHold(target, surface, options));
 }
 
-function requireFactoryCustodySync(target, surface) {
+function requireFactoryCustodySync(target, surface, exclusions) {
   const repository = factoryCustodyRepository(target);
-  if (!custodyApplies(repository, factoryCustodyExclusions())) return;
-  const result = repository ? spawnSync(...policyCommand(repository, process.env), {
+  if (!factoryCustodyApplies(repository, exclusions)) return;
+  if (!repository) return refuse(report(assess(repository), surface, exclusions === null));
+  const [command, args] = policyCommand(repository, process.env);
+  const result = spawnSync(command, args, {
     ...policyOptions, stdio: ['ignore', 'pipe', 'ignore'],
-  }) : undefined;
-  refuse(report(assess(repository, result), surface));
+  });
+  const decision = assess(repository, result);
+  invalidateAdmission(`${command}\0${repository}`, decision);
+  refuse(report(decision, surface, exclusions === null));
 }
 
 // Walk executable definitions and skip nested selections, variable defaults,
@@ -192,10 +253,12 @@ function githubCommand(args) {
   return command;
 }
 
-export function ghNeedsCreateRepository(args) {
+export function ghCreateRepositoryScope(args, fallbackExclusions) {
   const command = githubCommand(args);
-  return args[command] === 'pr' && args[command + 1] === 'create' && !args.some(arg =>
-    /^(?:--repo(?:=|$)|-R)/.test(arg)) && factoryCustodyEnabled();
+  if (args[command] === 'pr' && args[command + 1] === 'create' && !args.some(arg =>
+    /^(?:--repo(?:=|$)|-R)/.test(arg))) {
+    return factoryCustodyExclusions(process.env, fallbackExclusions);
+  }
 }
 
 function ghWrite(args, { input, cwd, env = process.env, factoryCustodyRepo } = {}) {
@@ -263,16 +326,20 @@ function ghWrite(args, { input, cwd, env = process.env, factoryCustodyRepo } = {
   return { transport, target };
 }
 
-export async function checkGhFactoryWrite(args, options) {
-  if (!factoryCustodyEnabled()) return args;
+export async function checkGhFactoryWrite(args, options, scope = factoryCustodyExclusions) {
+  if (Array.isArray(scope) && !factoryCustodyEnabled(scope)) return args;
   const { transport, target } = ghWrite(args, options);
-  if (target !== undefined) await requireFactoryCustody(target, 'review-service-gh', { signal: options?.signal });
+  if (target === undefined) return transport;
+  const exclusions = typeof scope === 'function' ? scope() : scope;
+  await requireFactoryCustody(target, 'review-service-gh', { signal: options?.signal, exclusions });
   return transport;
 }
 
-export function checkGhFactoryWriteSync(args, options) {
-  if (!factoryCustodyEnabled()) return args;
+export function checkGhFactoryWriteSync(args, options, scope = factoryCustodyExclusions) {
+  if (Array.isArray(scope) && !factoryCustodyEnabled(scope)) return args;
   const { transport, target } = ghWrite(args, options);
-  if (target !== undefined) requireFactoryCustodySync(target, 'review-service-gh');
+  if (target === undefined) return transport;
+  const exclusions = typeof scope === 'function' ? scope() : scope;
+  requireFactoryCustodySync(target, 'review-service-gh', exclusions);
   return transport;
 }

@@ -131,6 +131,16 @@ const DEFAULT_RUN_STATE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..
 // An identity draining this long, or a Gemini lane with no ready identity for
 // this long, pages the operator (then at most once per this interval).
 const IDENTITY_ALERT_AFTER_MS = 15 * 60_000;
+const IDENTITY_DOWN_AFTER_MS = 60 * 60_000;
+const IDENTITY_DOWN_REPEAT_MS = 24 * IDENTITY_DOWN_AFTER_MS;
+const TRANSIENT_IDENTITY_HOLDS = new Set([
+  'no readiness pass yet',
+  'holder leased by another watcher',
+  'holder release pending',
+  'holder occupancy could not be cleared',
+  'authenticated holder probe required',
+  'holder declaration changed during authenticated probe',
+]);
 // Process names a review as an identity starts: the pinned agy wrapper, agy,
 // and agy's language server. Matched on the basename, and tolerant of macOS's
 // 16-character p_comm truncation. The helper verbs (keychain, workspace) are
@@ -929,6 +939,39 @@ function createAgyReviewerIdentityPool({
     });
   }
 
+  async function maybeAlertIdentityDown(state) {
+    const { user, reasons } = state;
+    try {
+      if (!state.ready && (state.draining || state.adopted.length || state.foreignLease
+        || state.releasing || state.pendingRelease || readQuotaCooldownImpl(user)
+        || reasons.every(reason => TRANSIENT_IDENTITY_HOLDS.has(reason)))) return;
+      const at = now();
+      const since = await holderStore.updateOutage(user, row => {
+        if (state.ready) {
+          row.since = row.alertedAt = null;
+          return null;
+        }
+        row.since ??= at;
+        if (at - row.since < IDENTITY_DOWN_AFTER_MS) return null;
+        if (row.alertedAt !== null && at - row.alertedAt < IDENTITY_DOWN_REPEAT_MS) return null;
+        row.alertedAt = at;
+        return row.since;
+      });
+      if (since === null) return;
+      const minutes = Math.floor((at - since) / 60_000);
+      const reason = reasons.join('; ');
+      const hint = /settings file invalid|\bunreadable\b/i.test(reason)
+        ? `\nCheck \`dscl . -read /Users/${user} PrimaryGroupID\` against its group; see RUNBOOK-post-macos-upgrade.md.`
+        : '';
+      alert(`agy reviewer identity ${user} has been down for ${minutes} min: ${reason}`.slice(0, 200) + hint, {
+        event: 'reviewer.agy_identity_down',
+        payload: { user, minutes, reason: reason.slice(0, 200) },
+      });
+    } catch (error) {
+      log.warn?.(`[agy-identities] identity=${user} outage tracking failed: ${error.message}`);
+    }
+  }
+
   function isolate(state, reasons, { needsProbe = true } = {}) {
     state.needsProbe = state.needsProbe || needsProbe;
     transition(state, false, reasons);
@@ -1272,6 +1315,9 @@ function createAgyReviewerIdentityPool({
         maybeAlertDraining(state);
       }
     }));
+    if (plan.identities.length > 1 && plan.generation === currentPlan().generation) {
+      await Promise.all(plan.identities.map(identity => maybeAlertIdentityDown(stateFor(identity))));
+    }
     lastReadinessAt = now();
     readinessGeneration = plan.generation;
     return readyCount(currentPlan());

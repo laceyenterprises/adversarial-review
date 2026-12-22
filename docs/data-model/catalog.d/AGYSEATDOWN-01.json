@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "agy-holder-outage",
+      "title": "agy reviewer holder outage timestamps",
+      "path": "docs/data-model/agy-holder-leases.md",
+      "store": "<resolved adversarial review state directory>/agy-holder-leases/<user>.outage.json",
+      "schemaSurface": "src/agy-holder-leases.mjs",
+      "owner": "agy reviewer identity pool",
+      "fields": ["since", "alertedAt"]
+    }
+  ]
+}

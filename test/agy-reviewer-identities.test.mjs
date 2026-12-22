@@ -76,8 +76,8 @@ import { reviewerDispatchCandidateUsesGemini, runBoundedReviewerDispatchQueue } 
 import { runAgyReviewerStartupChecks } from '../src/watcher-agy-startup-preflight.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
 
-const REVIEWER_A = 'agentos-reviewer';
-const REVIEWER_B = 'agentos-reviewer2';
+const REVIEWER_A = 'fixture-reviewer-a';
+const REVIEWER_B = 'fixture-reviewer-b';
 const HQ_OWNER = resolveHqOwner();
 const VALID_REVIEW = '## Adversarial Review — Gemini (gemini-reviewer-lacey)\n\n## Summary\nClean.\n\n## Verdict\nComment only';
 // What the HQ-owner path's environment carries of the agy settings keys.
@@ -534,7 +534,7 @@ test('ITP-11: an unset identities key leases the HQ owner without sudo on a capa
   assert.deepEqual(await pool.sweepAll(), []);
 });
 
-test('CCX-08: [<HQ owner>, agentos-reviewer] gives a cap of 2, the ready count, not the broker count', async () => {
+test('CCX-08: [<HQ owner>, fixture-reviewer-a] gives a cap of 2, the ready count, not the broker count', async () => {
   const fake = makeFakeInstall({ users: [REVIEWER_A] });
   try {
     const pool = makePool(fake, { identities: [HQ_OWNER, REVIEWER_A] });
@@ -710,7 +710,7 @@ test('CCX-08: an extract helper that exits without reading stdin does not hang o
         runPinnedImpl: async () => ({ code: null, stdout: '', stderr: 'spawn EACCES', timedOut: false }),
         timeoutMs: 60_000,
       }),
-      /agy-identity|workspace extract as agentos-reviewer exited abnormally/,
+      /agy-identity|workspace extract as fixture-reviewer-a exited abnormally/,
     );
     // A helper that throws.
     await assert.rejects(
@@ -747,7 +747,7 @@ test('CCX-08: a transient extract failure is retried with backoff; a permanent o
   assert.equal((await failWith({ code: 1, stdout: '', stderr: 'sudo: a password is required', timedOut: false })).transient, false);
   assert.equal((await failWith({ code: null, stdout: '', stderr: '', timedOut: false, error: Object.assign(new Error('spawn EACCES'), { code: 'EACCES' }) })).transient, false);
 
-  const transient = () => Object.assign(new Error('workspace extract as agentos-reviewer timed out'), { reason: 'agy-identity-extract-failed', transient: true });
+  const transient = () => Object.assign(new Error('workspace extract as fixture-reviewer-a timed out'), { reason: 'agy-identity-extract-failed', transient: true });
   const runOnce = async (outcomes) => {
     const calls = { extract: 0, cleanup: [], sleeps: [] };
     const run = { user: REVIEWER_A, reviewId: 'agy-retry', cwd: null, workspaceDir: null };
@@ -778,7 +778,7 @@ test('CCX-08: a transient extract failure is retried with backoff; a permanent o
   assert.deepEqual(recovered.calls.sleeps, [2_000]);
 
   // A permanent failure is not retried.
-  const permanent = Object.assign(new Error('workspace extract as agentos-reviewer exited 73'), { reason: 'agy-identity-extract-failed', transient: false });
+  const permanent = Object.assign(new Error('workspace extract as fixture-reviewer-a exited 73'), { reason: 'agy-identity-extract-failed', transient: false });
   const failed = await runOnce([permanent, '/never']);
   assert.equal(failed.outcome, permanent);
   assert.equal(failed.calls.extract, 1);
@@ -789,7 +789,7 @@ test('CCX-08: a transient extract failure is retried with backoff; a permanent o
   const exhausted = await runOnce([transient(), transient(), transient(), '/never']);
   assert.equal(exhausted.calls.extract, 3);
   assert.deepEqual(exhausted.calls.sleeps, [2_000, 10_000]);
-  assert.match(exhausted.outcome.message, /^\[agy-identity-unavailable\] workspace extract as agentos-reviewer timed out \(after 3 attempts\)$/);
+  assert.match(exhausted.outcome.message, /^\[agy-identity-unavailable\] workspace extract as fixture-reviewer-a timed out \(after 3 attempts\)$/);
   assert.equal(classifyReviewerFailure(`[reviewer] AI review failed for o/r#1: ${exhausted.outcome.message}`, 1), AGY_IDENTITY_UNAVAILABLE_FAILURE_CLASS);
   assert.equal(classifyReviewerFailure(`[reviewer] AI review failed for o/r#1: ${permanent.message}`, 1), 'unknown', 'a permanent extract failure is still charged');
 });
@@ -1283,7 +1283,7 @@ test('CCX-08: the scratch copy is reviewer-owned 0700 and cleanup removes it aft
     const finishCalls = [];
     await assert.rejects(
       reviewWithGemini('+diff\n', '', identityReviewOptions(fake, { snapshotDir, agyIdentity: { user: REVIEWER_A, reviewId: 'agy-taken' }, finishCalls })),
-      /workspace extract as agentos-reviewer exited 73/,
+      /workspace extract as fixture-reviewer-a exited 73/,
     );
     assert.equal(finishCalls.length, 1);
   } finally {
@@ -1444,7 +1444,7 @@ test('CCX-08: a timed-out review whose agy survives the kill settles, and the id
     });
     assert.equal(starved.failureClass, AGY_IDENTITY_UNAVAILABLE_FAILURE_CLASS);
     assert.equal(starved.transient, true);
-    assert.match(starved.error, /still running as agentos-reviewer/);
+    assert.match(starved.error, /still running as fixture-reviewer-a/);
     assert.equal(await pool.refreshReadiness(), 0, 'still draining while the survivor runs');
 
     // Once it exits, the identity is checked and probed back in.
@@ -1473,7 +1473,7 @@ test('CCX-08: an unknown process check keeps the identity out (fail closed)', as
     assert.equal(await pool.acquire({ reviewId: 'agy-unknown' }), null);
     const state = pool.snapshot()[0];
     assert.equal(state.ready, false);
-    assert.match(state.reasons[0], /cannot tell whether review processes still run as agentos-reviewer: ps timed out/);
+    assert.match(state.reasons[0], /cannot tell whether review processes still run as fixture-reviewer-a: ps timed out/);
     // The real lister reports a bad name as unknown rather than as "none".
     assert.equal((await listUserProcesses({ user: 'bad user' })).ok, false);
     assert.deepEqual(
@@ -1615,7 +1615,7 @@ test('CCX-08: a fresh pool does not lease an identity whose review from a previo
     const heldA = pool.snapshot().find((entry) => entry.user === REVIEWER_A);
     assert.equal(heldA.ready, false);
     assert.deepEqual(heldA.adoptedReviews, ['agy-before-bounce']);
-    assert.match(heldA.reasons[0], /agy-before-bounce from a previous watcher still runs as agentos-reviewer/);
+    assert.match(heldA.reasons[0], /agy-before-bounce from a previous watcher still runs as fixture-reviewer-a/);
     assert.equal(pool.readyCount(), 1, 'the Gemini cap does not count it');
     // Its own run record does not hold B against itself.
     active = [record, { sessionUuid: 'session-b', state: 'heartbeating', pgid: 77, subjectContext: { agyIdentityLease: { user: REVIEWER_B, reviewId: 'agy-after-bounce' } } }];
@@ -1652,7 +1652,7 @@ test('CCX-08: a fresh pool does not lease an identity an agy still runs as, even
     assert.equal(await pool.acquire({ reviewId: 'agy-fresh' }), null);
     const state = pool.snapshot()[0];
     assert.equal(state.draining, true);
-    assert.match(state.reasons[0], /1 review process\(es\) still running as agentos-reviewer \(700 agy\)/);
+    assert.match(state.reasons[0], /1 review process\(es\) still running as fixture-reviewer-a \(700 agy\)/);
   } finally {
     fake.cleanup();
   }
@@ -1757,6 +1757,110 @@ test('CCX-08: a helper capture settles after its timeout even when nothing it st
 
 // ── Alerts ──────────────────────────────────────────────────────────────────
 
+function makeSeatAlertFixture(t, { identities = [HQ_OWNER, REVIEWER_A], ...options } = {}) {
+  const stateDir = mkdtempSync(join(tmpdir(), 'agy-seat-alert-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  let clock = 1_000_000;
+  let valid = false;
+  const alerts = [];
+  const restart = () => makePool(null, {
+    identities,
+    env: { ADVERSARIAL_REVIEW_STATE_DIR: stateDir },
+    now: () => clock,
+    runPinnedImpl: async ({ args }) => ({
+      code: 0,
+      stdout: args[0] === 'status'
+        ? `keychain.exists=yes\nkeychain.item=readable\nsettings.valid=${valid ? 'yes' : 'no'}`
+        : HQ_SETTINGS.join('\n'),
+    }),
+    deliverAlertImpl: async (text, { event }) => { alerts.push({ text, event }); },
+    ...options,
+  });
+  return { restart, alerts, advance: minutes => { clock += minutes * 60_000; }, setValid: value => { valid = value; } };
+}
+
+test('a partly ready Gemini pool pages for a sustained seat outage', async t => {
+  const fixture = makeSeatAlertFixture(t);
+  let pool = fixture.restart();
+  const observe = async () => {
+    assert.equal(await pool.refreshReadiness(), 1);
+    pool.noteGeminiDemand({ readyIdentities: 1, candidates: 1 });
+  };
+  await observe();
+  fixture.advance(59);
+  await observe();
+  assert.deepEqual(fixture.alerts, []);
+  pool = fixture.restart();
+  fixture.advance(2);
+  await observe();
+  fixture.advance(120);
+  await observe();
+  assert.deepEqual(fixture.alerts.map(({ event }) => event), ['reviewer.agy_identity_down']);
+  assert.match(fixture.alerts[0].text, new RegExp(`${REVIEWER_A}.*61 min.*settings file invalid`));
+  assert.equal(fixture.alerts[0].text.split('\n')[1],
+    `Check \`dscl . -read /Users/${REVIEWER_A} PrimaryGroupID\` against its group; see RUNBOOK-post-macos-upgrade.md.`);
+
+  pool = fixture.restart();
+  fixture.advance(1319); // 23h 59m after the first page.
+  await observe();
+  assert.equal(fixture.alerts.length, 1);
+  fixture.advance(2);
+  await observe();
+  assert.equal(fixture.alerts.length, 2);
+
+  fixture.setValid(true);
+  assert.equal(await pool.refreshReadiness(), 2);
+  fixture.setValid(false);
+  await observe();
+  fixture.advance(59);
+  await observe();
+  assert.equal(fixture.alerts.length, 2);
+  fixture.advance(2);
+  await observe();
+  assert.equal(fixture.alerts.length, 3, 'recovery rearms the alert within the previous incident’s repeat window');
+  assert.match(fixture.alerts[2].text, /down for 61 min/);
+});
+
+test('the seat outage alert excludes a long drain', async t => {
+  const fixture = makeSeatAlertFixture(t, {
+    listUserProcessesImpl: async () => ({ ok: true, processes: [{ pid: 700, pgid: 700, comm: 'language_server_' }] }),
+  });
+  const pool = fixture.restart();
+  assert.equal(await pool.refreshReadiness(), 1);
+  fixture.advance(180);
+  assert.equal(await pool.refreshReadiness(), 1);
+  assert.deepEqual(fixture.alerts.map(({ event }) => event), ['reviewer.agy_identity_draining']);
+});
+
+test('a single configured Gemini seat still uses the lane alert', async t => {
+  const fixture = makeSeatAlertFixture(t, { identities: [REVIEWER_A] });
+  const pool = fixture.restart();
+  assert.equal(await pool.refreshReadiness(), 0);
+  pool.noteGeminiDemand({ readyIdentities: 0, candidates: 1 });
+  fixture.advance(180);
+  assert.equal(await pool.refreshReadiness(), 0);
+  pool.noteGeminiDemand({ readyIdentities: 0, candidates: 1 });
+  await Promise.resolve();
+  assert.deepEqual(fixture.alerts.map(({ event }) => event), ['reviewer.agy_identities_none_ready']);
+});
+
+test('the seat outage alert bounds the diagnostic and includes the unreadable hint', async t => {
+  const fixture = makeSeatAlertFixture(t, {
+    runPinnedImpl: async ({ args }) => args[0] === 'status'
+      ? { code: 1, stderr: `unreadable: ${'fixture detail '.repeat(200)}` }
+      : { code: 0, stdout: HQ_SETTINGS.join('\n') },
+  });
+  const pool = fixture.restart();
+  await pool.refreshReadiness();
+  fixture.advance(60);
+  await pool.refreshReadiness();
+  assert.equal(fixture.alerts.length, 1);
+  const [summary, hint] = fixture.alerts[0].text.split('\n');
+  assert.equal(summary.length, 200);
+  assert.match(summary, /unreadable/);
+  assert.match(hint, /RUNBOOK-post-macos-upgrade\.md/);
+});
+
 test('CCX-08: a long drain and a Gemini lane with no ready identity page the operator, rate-limited', async () => {
   const fake = makeFakeInstall({ users: [REVIEWER_A] });
   try {
@@ -1780,7 +1884,7 @@ test('CCX-08: a long drain and a Gemini lane with no ready identity page the ope
     pool.noteGeminiDemand({ readyIdentities: 0, candidates: 2 });
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(alerts.map((entry) => entry.event), ['reviewer.agy_identity_draining', 'reviewer.agy_identities_none_ready']);
-    assert.match(alerts[0].text, /agentos-reviewer has not been leasable for 15 min/);
+    assert.match(alerts[0].text, /fixture-reviewer-a has not been leasable for 15 min/);
     assert.match(alerts[1].text, /no ready agy identity for 15 min with 2 Gemini review\(s\) waiting/);
     assert.match(log.lines.join('\n'), /ALERT: /);
 

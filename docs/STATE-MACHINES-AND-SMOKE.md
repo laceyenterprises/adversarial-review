@@ -1416,6 +1416,15 @@ Matching copies clear the warning; unknown currency is separately visible as
 this reader; no automatic root repair or service restart is performed.
 Synthetic regressions are in `test/agy-reviewer-identities.test.mjs` and
 `test/config-token-pool-migration.test.mjs`; existing smoke promises are unchanged.
+
+In a multi-seat pool, a qualifying readiness fault starts a persisted
+per-holder outage clock. At 60 minutes it reserves
+`reviewer.agy_identity_down`, then permits a repeat after 24 hours. An
+observed recovery clears both timestamps. Offline readiness fixtures exercise
+the threshold, restart, repeat, recovery, drain, and single-seat behavior.
+After ordinary rollout, an operator can observe a naturally occurring outage
+and its alert receipt read-only.
+
 Operator cutover still requires ITP-19 approval;
 model-ID/display-name declaration compatibility must be resolved first. See the
 [Gemini holder runbook](RUNBOOK-antigravity-gemini-reviewer.md#gemini-reviewer-token-holders-itp-11-ccx-08-compatibility).

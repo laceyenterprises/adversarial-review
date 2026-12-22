@@ -57,6 +57,15 @@ probe for the current declaration clears `auth`. A successful obsolete-generatio
 probe keeps `needsProbe` true without incrementing failures or adding backoff;
 quota cooldown remains in its existing separate store.
 
+The seat outage alert uses a separate `<user>.outage.json` record in the
+same directory. `since` is the first observed qualifying outage and
+`alertedAt` is the last page reservation, both in epoch milliseconds or
+`null`. A missing file has the same meaning as two null timestamps. The
+watcher updates these fields atomically under `<user>.outage.lock` and clears
+them when a readiness pass observes recovery. The
+separate file and lock allow outage tracking even when the lease record is
+unreadable or an authenticated probe holds the lease lock.
+
 This adds no session-ledger schema or migration. Rollback requires stopping
 new admissions and draining/adopting running reviews before restoring an older
 binary. Do not delete claims or cooldowns to manufacture capacity.

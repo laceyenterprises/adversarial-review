@@ -6,9 +6,12 @@ import path from 'node:path';
 
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
+import { guardRereviewCiBeforeReviewer } from '../src/reviewer-ci-admission.mjs';
+import { pageOverduePendingReviews } from '../src/reviewer-pass-reaper.mjs';
 import {
   derivePrTtmTimeline,
   evaluateTtmFromDb,
+  recordTtmRereviewCiAdmission,
   runTtmTrackerTick,
 } from '../src/ttm-tracker.mjs';
 
@@ -198,6 +201,84 @@ test('terminal stall gives live ownership a bounded grace period and reports the
     });
     assert.equal(unreadable.details.terminalUnmergedThresholdMinutes, 10);
   } finally { db.close(); }
+});
+
+test('a requested re-review gets bounded time for current-head CI before its progress clock starts', async () => {
+  const rootDir = tempRoot();
+  const db = openDb(rootDir);
+  const repo = 'example/search';
+  const prNumber = 200;
+  const headSha = 'de57f7c9b9f9f0a3cbced2be2d2b34d325ba35dc';
+  const requestedAt = '2026-12-22T12:43:32Z';
+  const evaluate = now => evaluateTtmFromDb(db, { now }).flags
+    .find(flag => flag.flagKind === 'rereview_unanswered');
+  const observe = (admission, observedAt) => recordTtmRereviewCiAdmission(db, {
+    repo, prNumber, headSha, requestedAt, admission, observedAt,
+  });
+  const assertNoAdmissionPage = async now => {
+    const pages = [];
+    await pageOverduePendingReviews({
+      db, rootDir, repos: [repo], now: Date.parse(now), readLivePr: async () => null,
+      deliverAlert: async (...args) => pages.push(args), log: { warn: assert.fail },
+    });
+    assert.deepEqual(pages, []);
+  };
+  try {
+    insertReviewRow(db, { repo, prNumber, headSha, reviewedAt: '2026-12-22T11:00:00Z', reviewStatus: 'pending' });
+    db.prepare('UPDATE reviewed_prs SET rereview_requested_at = ?').run(requestedAt);
+    const admission = await guardRereviewCiBeforeReviewer({
+      repo, prNumber, reviewerHeadSha: headSha, passKind: 'rereview', log: {},
+      inspectCiImpl: async () => ({ state: 'pending', headSha, pendingChecks: ['Standalone'] }),
+    });
+    assert.equal(admission.reason, 'ci-settlement-pending');
+    const infrastructure = { proceed: false, reason: 'ci-infrastructure' };
+    observe(infrastructure, '2026-12-22T12:44:00Z');
+    assert.equal(evaluate('2026-12-22T13:14:08Z'), undefined);
+    await assertNoAdmissionPage('2026-12-22T13:14:08Z');
+    observe(admission, '2026-12-22T13:15:00Z');
+    observe({ proceed: false, reason: 'ci-settlement-unknown' }, '2026-12-22T13:40:00Z');
+    observe(infrastructure, '2026-12-22T13:44:00Z');
+    assert.match(evaluate('2026-12-22T13:45:00Z').details.stallReason, /waiting on current-head CI for 61 minutes/);
+
+    observe({ proceed: true, reason: 'ci-green' }, '2026-12-22T13:46:00Z');
+    observe({ proceed: false, reason: 'ci-settlement-unknown' }, '2026-12-22T14:13:00Z');
+    observe(admission, '2026-12-22T14:14:00Z');
+    observe({ proceed: true, reason: 'ci-green' }, '2026-12-22T14:15:00Z');
+    assert.equal(evaluate('2026-12-22T14:16:00Z'), undefined);
+    assert.equal(evaluate('2026-12-22T14:17:00Z').stallMinutes, 31);
+    await assertNoAdmissionPage('2026-12-22T14:17:00Z');
+
+    db.prepare('UPDATE reviewed_prs SET revision_ref = ?').run(NEW_HEAD);
+    observe(admission, '2026-12-22T14:18:00Z');
+    assert.equal(Math.floor(evaluate('2026-12-22T14:19:00Z').stallMinutes), 95);
+  } finally {
+    db.close();
+  }
+});
+
+test('initial green CI preserves the request clock through later CI waits', () => {
+  const db = openDb(tempRoot());
+  const repo = 'example/search';
+  const prNumber = 200;
+  const requestedAt = '2026-12-22T12:43:00Z';
+  const observe = (proceed, reason, observedAt) => recordTtmRereviewCiAdmission(db, {
+    repo, prNumber, headSha: NEW_HEAD, requestedAt, admission: { proceed, reason }, observedAt,
+  });
+  const stall = now => evaluateTtmFromDb(db, { now }).flags.find(flag => flag.flagKind === 'rereview_unanswered');
+  try {
+    insertReviewRow(db, {
+      repo, prNumber, headSha: NEW_HEAD, reviewedAt: '2026-12-22T11:00:00Z', reviewStatus: 'pending',
+    });
+    db.prepare('UPDATE reviewed_prs SET rereview_requested_at = ?').run(requestedAt);
+
+    observe(true, 'ci-green', '2026-12-22T12:44:00Z');
+    observe(false, 'ci-settlement-unknown', '2026-12-22T13:12:00Z');
+    assert.equal(stall('2026-12-22T13:14:00Z').stallMinutes, 31);
+    observe(true, 'ci-green', '2026-12-22T13:15:00Z');
+    assert.equal(stall('2026-12-22T13:16:00Z').stallMinutes, 33);
+  } finally {
+    db.close();
+  }
 });
 
 test('terminal stall and its rollup use the completed verdict and eligibility time of the current head', () => {

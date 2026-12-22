@@ -600,3 +600,14 @@ after review-cycle exhaustion. The runtime subject context also carries this
 boolean. Normal posting and pass recovery both suppress remediation job creation.
 The existing delivered-pass journal, keyed by repository, PR and head, bounds
 automatic admission to one delivered verdict per distinct builder commit.
+
+## Re-review CI admission evidence
+
+`reviewed_prs.rereview_ci_admission_json` is nullable watcher evidence with
+`headSha`, `requestedAt`, and `releasedAt`. A null `releasedAt` records a CI
+hold, including infrastructure recovery. The first observation that ends the
+hold records its release time. If CI admits review before any hold, `releasedAt`
+records the request timestamp. Later observations preserve that timestamp for
+the same head and request.
+Reads and writes match both the current revision and re-review request
+timestamp. Rows without matching evidence use the request timestamp.

@@ -1,4 +1,4 @@
-import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
+import { FACTORY_CUSTODY_HOLD, factoryCustodyHold } from './factory-custody.mjs';
 import { hqRemediationWorkerClass } from './remediation-worker-class.mjs';
 import { prepareClaimedRemediationAttribution } from './remediation-kb-route.mjs';
 import { KB_WORKER_CLASS, kbCommitGuidance } from './kb-repository.mjs';
@@ -26,11 +26,11 @@ import { completeLiveWorkerPublishedHead, completeKnownWorkerPublish, findWorker
 import { filterGitHubBody } from './github-outbound-body.mjs';
 import { logRoundBudgetDecision, settleInfrastructureRemediationRound, recordLocalRemediationOutcome } from './remediation-round-accounting.mjs';
 import { deferForCredentialBroker, credentialBrokerReady, CREDENTIAL_REFRESH_UNAVAILABLE } from './remediation-credential-broker.mjs';
-import { isPublicationHandoffCode, observePublicationRefusal, settlePublicationHandoff } from './remediation-publication-refusal.mjs';
+import { isPublicationHandoffCode, observePublicationRefusal, settlePublicationCustodyHold, settlePublicationHandoff } from './remediation-publication-refusal.mjs';
 import { readScopeDisclosure, REMEDIATION_SCOPE_UNPROVEN } from './remediation-scope.mjs';
 import { recordedInfrastructureReason, localWorkerErrorOutcome } from './remediation-infrastructure-refund.mjs';
 import { preserveUnsafeWorkspaceMetadata } from './workspace-identity.mjs';
-import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute, selectRemediationPushRoute } from './remediation-owner-auth.mjs';
+import { OWNER_AUTH_HOLD, ownerAuthHold, selectRemediationReadRoute } from './remediation-owner-auth.mjs';
 import { followUpServiceTokenCoversHandoff } from './reviewer-broker-refresh.mjs';
 import { isHarnessIdentityEnforcementEnabled } from './remediation-identity-policy.mjs';
 import { execFile } from 'node:child_process';
@@ -188,9 +188,8 @@ import {
   OSS_READINESS_AUDIT_CHECK_NAME,
   applyOssReadinessRemediation,
   jobHasOssReadinessAuditFailure,
-  pushOssReadinessRemediationCommit,
+  prepareOssReadinessPublication,
   resolveOssReadinessApplyScript,
-  rollbackOssReadinessLocalCommit,
 } from './remediation-oss-readiness.mjs';
 import {
   assertWorkflowPushCapabilityForJob,
@@ -220,7 +219,7 @@ import {
 } from './remediation-git-pr-io.mjs';
 import { formatCiCheckList } from './ci-check-format.mjs';
 import { inspectRemediationCiRegression } from './remediation-ci-regression.mjs';
-import { requeueForWorkspaceResume, resumeLostRemediationWorker } from './remediation-worker-resume.mjs';
+import { requeueForWorkspaceResume, requeueRemediationCustodyHold, resumeLostRemediationWorker } from './remediation-worker-resume.mjs';
 import { claimWithLivePrOwnerGate, createLivePrOwnerLookup, deferClaimedJobForLivePrOwner } from './remediation-live-pr-owner.mjs';
 import {
   appendHqRemediationDispatchOptions,
@@ -1383,6 +1382,12 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
     buildReconciliationPathsImpl: buildReconciliationPaths,
     parseHqWorkerWorkspaceFromPayloadImpl: parseHqWorkerWorkspaceFromPayload,
   });
+  if (liveness.state === 'exited' && !lifecycleStop && currentPublicationFailure
+    && publicationFailure.code === FACTORY_CUSTODY_HOLD) {
+    return settlePublicationCustodyHold({ rootDir, job, jobPath, worker, failure: publicationFailure,
+      hqRoot: worker.hqRoot || (process.env.HQ_ROOT ? resolveHqRoot(process.env) : rootDir),
+      workspaceDir: publicationWorkspace, requeuedAt: handoffAt, execFileImpl, log });
+  }
   // A publisher from before scope observation can still leave this sidecar.
   const canRetryLegacyScope = liveness.state === 'exited' && currentPublicationFailure
     && publicationFailure.code === REMEDIATION_SCOPE_UNPROVEN && !lifecycleStop
@@ -2347,6 +2352,12 @@ async function reconcileFollowUpJobWithinRepositoryCycle({
           if (recovery.rereview) rereview = recovery.rereview;
           job = recovery.job;
           if (operationalBlockerRecovery.retry?.pushed) observedFinalRound = undefined;
+          if (operationalBlockerRecovery.retry?.reason === FACTORY_CUSTODY_HOLD) {
+            return requeueRemediationCustodyHold({ rootDir, jobPath, requeuedAt: completedAt,
+              evidence: { localCommit: operationalBlockerRecovery.rescue?.commitSha, workspaceDir: paths.workspaceDir,
+                rescue: operationalBlockerRecovery.rescue, resumeWorkspace: !isHqWorker,
+                factoryCustody: operationalBlockerRecovery.retry.factoryCustody } });
+          }
           if (operationalBlockerRecovery.retry?.retryLater) {
             writeFollowUpJob(jobPath, job);
             return { action: 'active', reason: 'workflow-publication-verification-pending', job, jobPath };
@@ -3226,8 +3237,19 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
   let codexModelResolution = null;
   const jobEnv = { ...process.env };
   const preparationStartedMs = Date.now(); let envPreparationMs = 0; let workspacePreparationMs = 0;
+  const lastRetry = claimed.job.remediationPlan?.retryHistory?.at(-1);
+  const heldPublication = lastRetry?.round === claimed.job.remediationPlan?.currentRound ? lastRetry?.retryMetadata : null;
 
   try {
+    if (heldPublication?.code === FACTORY_CUSTODY_HOLD && !heldPublication.dirtyMergeResolution) {
+      const hold = await factoryCustodyHold(claimed.job.repo, 'remediation-publication-resume');
+      if (hold) {
+        const requeued = requeueRemediationCustodyHold({ rootDir, jobPath: claimed.jobPath, requeuedAt: now(),
+          custodyRecheck: true, evidence: { factoryCustody: JSON.parse(hold) } });
+        delayedPendingPaths?.add?.(requeued.jobPath);
+        return { consumed: false, ...requeued };
+      }
+    }
     const brokerDeferral = await deferForCredentialBroker({ rootDir, claimed, env: jobEnv, now,
       delayedPendingPaths, probeImpl: credentialBrokerReadyImpl });
     if (brokerDeferral) return brokerDeferral;
@@ -3433,72 +3455,20 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const artifactDir = join(workspaceDir, '.adversarial-follow-up');
     resetWorkspaceDir(artifactDir);
     mkdirSync(artifactDir, { recursive: true });
-    let ossReadinessApply = { attempted: false, reason: 'no-oss-readiness-audit-failure' };
-    const ossReadinessApplyEvidencePath = join(artifactDir, 'oss-readiness-apply.json');
-    const writeOssReadinessApplyEvidence = () => {
-      if (!ossReadinessApply.attempted) return;
-      writeFileSync(
-        ossReadinessApplyEvidencePath,
-        `${JSON.stringify(ossReadinessApply, null, 2)}\n`,
-        'utf8'
-      );
-    };
-    if (!hqDispatchEnabled || shouldApplyOssReadinessBeforeSpawn) {
-      ossReadinessApply = await applyOssReadinessRemediation({
-        rootDir,
-        job: claimed.job,
-        workspaceDir,
-        workerClass,
-        workerTrailerClass: remediationWorkerTrailerClass(workerClass),
-        env: jobEnv,
-        execFileImpl,
-        now,
-      });
-      writeOssReadinessApplyEvidence();
-      if (hqDispatchEnabled && ossReadinessApply.commitSha) {
-        try {
-          const ownerRoute = workflowPushPreflight.ownerPushRoute && ossReadinessApply.changedFiles.some(isWorkflowPath)
-            ? await selectRemediationPushRoute({ repo: claimed.job.repo, workerClass, requiresWorkflowPush: true, env: jobEnv, execFileImpl })
-            : workflowPushPreflight.ownerPushRoute;
-          const push = await pushOssReadinessRemediationCommit({
-            workspaceDir,
-            commitSha: ossReadinessApply.commitSha,
-            repo: claimed.job.repo,
-            branch: claimed.job.branch,
-            env: jobEnv,
-            execFileImpl,
-            ownerRoute,
-          });
-          ossReadinessApply.push = push;
-          writeOssReadinessApplyEvidence();
-        } catch (err) {
-          if (err.code === OWNER_AUTH_HOLD) {
-            err.unpublishedWork = { jobId: claimed.job.jobId, commitSha: ossReadinessApply.commitSha, workspaceDir,
-              liveHeadSha: claimed.job.revisionRef, publicationReason: OWNER_AUTH_HOLD };
-            throw err;
-          }
-          const rollback = await rollbackOssReadinessLocalCommit({
-            workspaceDir,
-            commitSha: ossReadinessApply.commitSha,
-            execFileImpl,
-          });
-          ossReadinessApply = {
-            ...ossReadinessApply,
-            ok: false,
-            push: {
-              ok: false,
-              error: redactGithubAuthRecoveryDetail(err?.message || String(err)),
-            },
-            pushRollback: rollback,
-            needsOperatorApproval: false,
-          };
-          writeOssReadinessApplyEvidence();
-          err.code = 'oss-readiness-push-failed';
-          err.isOssReadinessApplyError = true;
-          err.ossReadinessApply = ossReadinessApply;
-          throw err;
-        }
-      }
+    const ossReadinessApply = !hqDispatchEnabled || shouldApplyOssReadinessBeforeSpawn
+      ? await prepareOssReadinessPublication({ rootDir, job: claimed.job, workspaceDir,
+        workspaceResumed: (workspaceState.prepared ?? workspaceState).action === 'resumed',
+        retainedApply: heldPublication?.ossReadiness, workerClass,
+        workerTrailerClass: remediationWorkerTrailerClass(workerClass), env: jobEnv, execFileImpl, now,
+        publish: hqDispatchEnabled, ownerPushRoute: workflowPushPreflight?.ownerPushRoute, artifactDir })
+      : { attempted: false, reason: 'no-oss-readiness-audit-failure' };
+    if (ossReadinessApply.push?.reason === FACTORY_CUSTODY_HOLD) {
+      const { commitSha, changedFiles, push } = ossReadinessApply;
+      const requeued = requeueRemediationCustodyHold({ rootDir, jobPath: claimed.jobPath, requeuedAt: now(),
+        evidence: { localCommit: commitSha, workspaceDir, resumeWorkspace: true,
+          factoryCustody: push.factoryCustody, ossReadiness: { commitSha, changedFiles } } });
+      delayedPendingPaths?.add?.(requeued.jobPath);
+      return { consumed: false, ...requeued };
     }
     const replyTarget = resolveRemediationReplyTarget(jobEnv, { requireExists: true });
     const hqRoot = replyTarget.mode === 'hq' ? replyTarget.root : null;

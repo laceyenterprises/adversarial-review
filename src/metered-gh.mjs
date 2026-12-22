@@ -2,7 +2,8 @@ import { githubEnvForTarget, invalidateGithubOwnerTokenOnAuthFailure } from './g
 import { withHammerGit, withHammerGitSync, withHammerToken, withHammerTokenSync } from './hammer-token.mjs';
 import { readAdmissionChecks } from './watcher-admission-read-cache.mjs';
 import { observeSynchronousChild } from './watcher-latency.mjs';
-import { checkGhFactoryWrite, checkGhFactoryWriteSync, factoryCustodyRepository, ghNeedsCreateRepository } from './factory-custody.mjs';
+import { checkGhFactoryWrite, checkGhFactoryWriteSync, factoryCustodyEnabled, factoryCustodyExclusions,
+  factoryCustodyRepository, ghCreateRepositoryScope } from './factory-custody.mjs';
 // The only gh execution seam. GH_DEBUG captures headers even for high-level
 // commands (and every page of --paginate) without changing stdout or exit codes.
 // HTTP transcripts, which may contain bodies and credentials, never leave here.
@@ -267,8 +268,11 @@ async function meteredExecFile(execFileImpl = execFileAsync, command, args, {
     }
     return execFileImpl(command, args, options);
   }
-  if (ghNeedsCreateRepository(args)) {
-    const inferred = await meteredExecFile(execFileImpl, command, repositoryLookup, options);
+  let custodyScope = ghCreateRepositoryScope(args);
+  if (custodyScope !== undefined && factoryCustodyEnabled(custodyScope)) {
+    const inferred = await meteredExecFile(execFileImpl, command, repositoryLookup, {
+      ...options, beforeFactoryMutation: undefined,
+    });
     const boundArgs = createRepositoryArgs(args, inferred.stdout);
     if (credentialTarget === args) credentialTarget = boundArgs;
     args = boundArgs;
@@ -295,7 +299,10 @@ async function meteredExecFile(execFileImpl = execFileAsync, command, args, {
       active = session.prepare();
       credential = githubCredential({ env: active.env });
     }
-    const transport = await checkGhFactoryWrite(args, { ...options, env: active.env });
+    const transport = await checkGhFactoryWrite(args, { ...options, env: active.env }, () => {
+      custodyScope = factoryCustodyExclusions(process.env, custodyScope);
+      return custodyScope;
+    });
     const { beforeFactoryMutation, ...transportOptions } = active;
     beforeFactoryMutation?.();
     try {
@@ -353,19 +360,27 @@ function executeFileSync(execFileImpl, command, args, options = {}) {
     }
     return execFileImpl(command, args, options);
   }
-  let { credentialTarget = args, ...ghOptions } = options;
-  if (ghNeedsCreateRepository(args)) {
-    const inferred = executeFileSync(execFileImpl, command, repositoryLookup, ghOptions);
+  let { credentialTarget = args, factoryCustodyScope = {}, ...ghOptions } = options;
+  const createScope = ghCreateRepositoryScope(args, factoryCustodyScope.exclusions);
+  if (createScope !== undefined) factoryCustodyScope.exclusions = createScope;
+  if (createScope !== undefined && factoryCustodyEnabled(createScope)) {
+    const inferred = executeFileSync(execFileImpl, command, repositoryLookup, {
+      ...ghOptions, beforeFactoryMutation: undefined, factoryCustodyScope,
+    });
     const boundArgs = createRepositoryArgs(args, inferred?.stdout ?? inferred);
     if (credentialTarget === args) credentialTarget = boundArgs;
     args = boundArgs;
   }
   const prepared = debugOptions(ghOptions);
+  const checkCustody = activeOptions => checkGhFactoryWriteSync(args, activeOptions, () => {
+    factoryCustodyScope.exclusions = factoryCustodyExclusions(process.env, factoryCustodyScope.exclusions);
+    return factoryCustodyScope.exclusions;
+  });
   return withHammerTokenSync((active, session) => executeGhSync(execFileImpl, command, args,
-    active, session, prepared.credentialEnv, credentialTarget), prepared);
+    active, session, prepared.credentialEnv, credentialTarget, checkCustody), prepared);
 }
 
-function executeGhSync(execFileImpl, command, args, activeOptions, session, credentialEnv, credentialTarget) {
+function executeGhSync(execFileImpl, command, args, activeOptions, session, credentialEnv, credentialTarget, checkCustody) {
   if (!session.managed) {
     const env = githubEnvForTarget(credentialEnv, credentialTarget, { sync: true, token: activeOptions.env.GH_TOKEN || activeOptions.env.GITHUB_TOKEN });
     if (env !== credentialEnv) activeOptions = { ...activeOptions, env: { ...activeOptions.env, GH_TOKEN: env.GH_TOKEN, GITHUB_TOKEN: env.GITHUB_TOKEN } };
@@ -410,7 +425,7 @@ function executeGhSync(execFileImpl, command, args, activeOptions, session, cred
     env = activeOptions.env;
     credential = githubCredential({ env });
   }
-  const transport = checkGhFactoryWriteSync(args, activeOptions);
+  const transport = checkCustody(activeOptions);
   const { beforeFactoryMutation, ...transportOptions } = activeOptions;
   beforeFactoryMutation?.();
   try {

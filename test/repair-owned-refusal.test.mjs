@@ -1,12 +1,13 @@
 import test, { mock } from 'node:test';
 import os from 'node:os';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
 import { recoverOrphan, isOrphanRecoveryWait } from '../src/ama/orphan-watchdog.mjs';
-import { pendingRepairEpoch, reconcileRepairOwner, reserveRepairEpoch } from '../src/repair-epochs.mjs';
+import { pendingRepairEpoch, reclaimExpiredRepairOwner, reconcileRepairOwner, reserveRepairEpoch } from '../src/repair-epochs.mjs';
+import { hammerRetryCapFilePath, mutateRepairEpochs } from '../src/ama/hammer-retry-cap.mjs';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 
 // Simulated timestamps exercise the idle policy independently of host load.
@@ -109,4 +110,43 @@ test('other refusal reasons still spend attempts and page at exhaustion', async 
     ['final-fix-all-builder-owner', 'final-fix-all-builder-owner']);
   // Closure routing keeps its own classification of the reason.
   assert.equal(isOrphanRecoveryWait({ reason: 'repair-in-place-owned' }), false);
+});
+
+test('repair observation throttles unavailable reads and reclaims expired stopped attempts', async t => {
+  const { args, calls, tick } = setup(t);
+  const headSha = 'a'.repeat(40);
+  const epoch = { id: 'repair-fixture', ownerKey: 'repair-fixture-key', baseHead: headSha,
+    ownerLaunch: 'lrq_fixture', reservedAt: '2026-10-11T16:00:00Z', ownerState: 'live' };
+  mutateRepairEpochs(args.rootDir, args, ledger => { ledger.repairEpochs = [epoch]; });
+  const nextAction = { ...syntheticDecision(headSha), deadline: { at: '2026-10-11T16:10:00Z' } };
+  const readRepairHead = t.mock.fn(async () => null);
+  const overrides = { headSha, candidate: { prState: 'open', headSha },
+    result: { ...args.result, nextAction }, readRepairHead };
+  await tick(60, overrides);
+  await tick(60, { ...overrides, now: '2026-10-11T17:00:10Z' });
+  assert.equal(readRepairHead.mock.callCount(), 1);
+  assert.equal(calls.launches.length, 0);
+  const row = { launch_request_id: 'lrq_fixture', idempotency_key: epoch.ownerKey, status: 'running' };
+  await tick(61, { ...overrides, readRepairHead: async () => headSha,
+    reclaimExpiredRepairOwnerImpl: input => reclaimExpiredRepairOwner({ ...input,
+      readImpl: async () => ({ ok: true, roots: [row.launch_request_id], rows: [row], retryEdges: [] }),
+      readWorker: async () => ({ ok: true, rows: [{ launch_request_id: row.launch_request_id, process_status: 'exited', pid: null }] }),
+    }),
+  });
+  assert.equal(pendingRepairEpoch(args.rootDir, args), null);
+  assert.equal(calls.launches.length, 1);
+});
+
+test('an unreadable repair ledger defers the PR without an orphan store page', async t => {
+  const { args, tick, calls } = setup(t);
+  const ledger = hammerRetryCapFilePath(args.rootDir, args);
+  mkdirSync(dirname(ledger), { recursive: true });
+  writeFileSync(ledger, '{');
+  const warnings = [];
+  const result = await tick(60, { logger: { warn: message => warnings.push(message) } });
+  assert.equal(result.outcome, 'ama-pending');
+  assert.equal(result.repairOwned, true);
+  assert.ok(warnings.some(warning => warning.includes('repair ledger unreadable')));
+  assert.deepEqual(calls.launches, []);
+  assert.deepEqual(calls.pages, []);
 });

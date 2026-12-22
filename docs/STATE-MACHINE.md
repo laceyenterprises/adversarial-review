@@ -351,7 +351,11 @@ bounded `pending-upstream` recovery path; stored same-head failures are eligible
 for bounded infrastructure recovery. Reviewers size and try raw diffs first,
 summarise base-declared generated paths and verified pure moves after a typed
 size refusal, then use deterministic chunks. Diffs below 64 KiB skip
-summarisation I/O. Only a typed size refusal at the final chunk stage becomes
+summarisation I/O. Chunk reviews reserve room for the rubric and framing, then
+give repeated supporting context at most half of the remaining prompt space.
+Oversized context carries an omission marker in every chunk when the context
+budget can fit it. Smaller budgets omit oversized context entirely. Only a
+typed size refusal at the final chunk stage becomes
 `reviewer-chunk-budget-exceeded` (exit 77); earlier unhandled preflights retain
 exit 76. Manifest disclosure sits inside Summary and passes final reply
 validation. The review-row graph, source projection hashes and existing smoke
@@ -1314,9 +1318,10 @@ new PR
   The pager requires current review-lane ownership from the TTM resolver and
   honors a current-head non-reviewer action. It skips receipted heads before
   reading their lane files. The shared pager revalidates lifecycle and head
-  before delivery, mirrors merged or closed PRs, and skips moved heads. Each
-  scan starts at most two lookups with a ten-second deadline per read. Excess
-  candidates wait for later scans, and a moved head is rechecked after 15
+  before delivery, mirrors merged or closed PRs, and skips moved heads. Both
+  watcher scans share two lookups per tick, with a load-scaled ten-second
+  base deadline per lookup. Excess candidates wait for later ticks. A moved
+  head is rechecked after 15
   minutes if the mirror still shows the old head. An unavailable live read
   preserves paging. Without a current reviewer deadline,
   the latest waiting or release timestamp starts the admission window for both

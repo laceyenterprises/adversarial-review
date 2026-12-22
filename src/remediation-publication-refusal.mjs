@@ -10,6 +10,8 @@ import { REMEDIATION_PROTECTED_PATHS, REMEDIATION_SCOPE_UNPROVEN } from './remed
 import { resolvePublicationWorkspace } from './remediation-publication-workspace.mjs';
 import { preserveUnpushedCommit } from './github-auth-recovery.mjs';
 import { normalizePublicationPushDiagnostic, publicationPushDiagnosticText } from './remediation-publication-diagnostics.mjs';
+import { FACTORY_CUSTODY_HOLD } from './factory-custody.mjs';
+import { requeueRemediationCustodyHold } from './remediation-worker-resume.mjs';
 
 const SHA = /^[a-f0-9]{40}$/iu;
 const normalizeSha = value => typeof value === 'string' ? value.toLowerCase() : value;
@@ -47,6 +49,44 @@ async function inspectRetainedSource({ job, workspaceDir, commitSha, execFileImp
     if (realpathSync(await git(['rev-parse', '--show-toplevel'])) !== realpathSync(selected)) return null;
     return await git(['rev-parse', '--verify', 'HEAD^{commit}']) === commitSha ? selected : null;
   } catch { return null; }
+}
+
+export async function settlePublicationCustodyHold({
+  rootDir, job, jobPath, worker, hqRoot, failure, workspaceDir, requeuedAt, execFileImpl, log,
+}) {
+  const { localCommit, expectedRemoteSha } = failure;
+  const unpublished = Boolean(localCommit && normalizeSha(localCommit) !== normalizeSha(expectedRemoteSha)
+    && normalizeSha(localCommit) !== normalizeSha(job.revisionRef));
+  const selected = unpublished
+    ? await inspectRetainedSource({ job, workspaceDir, commitSha: localCommit, execFileImpl, log }) : null;
+  let rescue;
+  if (selected && worker.dispatchMode === 'hq') {
+    try {
+      rescue = await preserveUnpushedCommit({ hqRoot, workspaceDir: selected, repo: job.repo, prNumber: job.prNumber,
+        jobId: job.jobId, commitSha: localCommit, observedAt: requeuedAt, expectedRemoteSha, checkoutTipOnly: true, execFileImpl });
+    } catch { log.warn?.(`[follow-up-remediation] Could not bundle held publication for ${job.jobId}; keeping checkout evidence.`); }
+  }
+  const resumeWorkspace = Boolean(selected) && worker.dispatchMode !== 'hq';
+  try {
+    return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
+      const current = readFollowUpJob(jobPath);
+      if (current.status !== 'in_progress'
+        || !matchesPublicationFailureAttempt(failure, current, current.remediationWorker || {}, requeuedAt)
+        || current.remediationPlan?.currentRound !== job.remediationPlan?.currentRound
+        || ['dispatchId', 'launchRequestId', 'processId', 'spawnedAt', 'replyPath', 'workspaceDir']
+          .some(key => current.remediationWorker?.[key] !== worker[key])) {
+        return { action: 'skipped', reason: 'publication-handoff-custody-changed', job: current, jobPath };
+      }
+      return requeueRemediationCustodyHold({ rootDir, jobPath, requeuedAt,
+        evidence: { localCommit, expectedRemoteSha, workspaceDir: selected,
+          resumeWorkspace, factoryCustody: failure.factoryCustody,
+          ...(unpublished && !resumeWorkspace && !rescue?.preserved && { commitRetentionUnproven: true }),
+          ...(rescue?.preserved && { rescue }) } });
+    });
+  } catch (error) {
+    if (!['ENOENT', 'EWOULDBLOCK', 'EAGAIN'].includes(error.code)) throw error;
+    return { action: 'skipped', reason: 'publication-handoff-custody-changed', job, jobPath };
+  }
 }
 
 // The sidecar documents a refusal. Recovery stays with the original owner and
@@ -161,7 +201,7 @@ export async function observePublicationRefusal({
         code: publicationFailure.code, head: job.revisionRef }));
     }
     const protectsCustody = currentPublicationFailure && (isPublicationHandoffCode(publicationFailure.code)
-      || preservesDiff || protectsPaths || legacyScopeRetry);
+      || publicationFailure.code === FACTORY_CUSTODY_HOLD || preservesDiff || protectsPaths || legacyScopeRetry);
     if (protectsCustody && liveness.state === 'exited' && isHqWorker
       && liveness.reason !== 'hq-dispatch-not-found'
       && !readDispatchStatus(liveness.dispatchStatus).terminal) {

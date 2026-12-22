@@ -851,7 +851,7 @@ async function validate() {
         catch (error) { console.error(`hammer-validate: scratch cleanup deferred (${error.code})`); }
       }
       try { await reapValidationScratch(dirname(scratch)); }
-      catch { /* Missing process evidence retains orphan candidates. */ }
+      catch (error) { console.warn(`hammer-validate: orphan scratch cleanup deferred (${error.code || error.name})`); }
     }
   }
 }

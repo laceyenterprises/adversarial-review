@@ -12,6 +12,12 @@ reports the selected schema's source and SHA-256 digest to stderr and
 deduplicates repeated messages. Fallback messages include the reason. Cached
 loads watch the contract alongside the config layers.
 
+`factory_custody.excluded_repositories` scopes repository custody. A readable
+configuration with no entries keeps custody inactive. An unreadable list
+requires a repository-specific allow from the Agent OS policy owner before a
+guarded effect. See the [closure runbook](RUNBOOK-ama-closure.md#repository-custody)
+for the retry and hold behavior.
+
 [`test/config-cfg-parity.test.mjs`](../test/config-cfg-parity.test.mjs) replays
 Python-recorded verdicts. `loadConfig` refuses an unknown key in a checked-in
 file. Local overlays and runtime/cached loaders tolerate unknown keys outside

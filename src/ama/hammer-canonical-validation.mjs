@@ -15,17 +15,22 @@ const BINDING_TIMEOUT_MS = 15_000;
 // The declaration exists but the managed runtime or binding cannot run it.
 export class ManagedMirrorUnavailableError extends Error {}
 
-function matchesRebaseBase(root, rebase) {
-  if (!/^[0-9a-f]{40}$/.test(rebase?.base || '') || !/^[0-9a-f]{40}$/.test(rebase?.head || '')) return false;
+function rebaseRefreshRefusal(root, rebase) {
+  if (!/^[0-9a-f]{40}$/.test(rebase.base || '')) return 'receipt has no valid base SHA';
+  if (!/^[0-9a-f]{40}$/.test(rebase.head || '')) return 'receipt has no valid head SHA';
   try {
     const [head, candidate, base] = execFileSync('git', ['--no-replace-objects', 'rev-parse',
       'HEAD', `HEAD:${DECLARED_MANIFEST}`, `${rebase.base}:${DECLARED_MANIFEST}`], {
       cwd: root, encoding: 'utf8', timeout: BINDING_TIMEOUT_MS, killSignal: 'SIGKILL',
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim().split('\n');
-    return head === rebase.head && candidate === base;
+    if (head !== rebase.head) return 'checkout head differs from receipt';
+    if (!candidate || !base || candidate === `HEAD:${DECLARED_MANIFEST}` || base === `${rebase.base}:${DECLARED_MANIFEST}`) {
+      return 'checkout or base declaration object unavailable';
+    }
+    return candidate === base ? null : 'checkout declaration differs from receipt base';
   } catch {
-    return false;
+    return 'checkout or base declaration object unavailable';
   }
 }
 
@@ -43,8 +48,18 @@ function managedMirrorValidation(root, changedFiles, env, rebase) {
   }).trim();
   let bound;
   try {
-    if (matchesRebaseBase(root, rebase)) bindingAction('refresh-declared-manifest');
-    bound = bindingAction('resolve');
+    try { bound = bindingAction('resolve'); }
+    catch (resolveError) {
+      if (!rebase || !Number.isInteger(resolveError.status)) throw resolveError;
+      const refusal = rebaseRefreshRefusal(root, rebase);
+      if (refusal) {
+        console.warn(`hammer-validate: CI-mirror binding refresh skipped: ${refusal}`);
+        throw resolveError;
+      }
+      try { bindingAction('refresh-declared-manifest'); }
+      catch { console.warn('hammer-validate: CI-mirror binding refresh failed; retrying strict resolution'); }
+      bound = bindingAction('resolve');
+    }
   } catch (error) {
     if (error.code === 'ENOENT') throw unavailable('the managed Python runtime is not installed');
     const stderr = String(error.stderr || '').split('\n').map(line => line.trim()).filter(Boolean).join(' ');

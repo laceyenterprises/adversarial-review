@@ -1,3 +1,45 @@
+## Repository custody
+
+`factory_custody.excluded_repositories` delegates review and merge effects for
+the listed GitHub repositories. A readable configuration with the key absent
+or the list empty skips policy subprocesses, retry delays and custody-only
+remote lookups.
+
+If the review service cannot read, parse or validate the configuration, or
+`AGENT_OS_CONFIG_PATH` points to a missing file, it retries the read once after
+50 milliseconds. An unknown result is cached for one second per config
+identity. If the list remains unknown, review admission and guarded review,
+branch publication and merge writes require an explicit allow from
+`hq factory custody check --repo=OWNER/NAME` for the exact repository. The
+policy command has a three-second timeout. Admission can reuse a decision for
+five seconds with the same local config identity. Guarded writes read live
+policy and invalidate the admission entry when they observe a changed decision
+or generation. The close controller carries the observed scope through
+validation admission and refreshes the list before
+pushing and requesting a merge. A previously non-empty list that disappears
+during admission becomes unknown. A custody hold writes `factory-custody-held`
+to the controller's `close-result.json` with the stage and policy evidence.
+Read-only `gh` calls skip custody config reads, including the repository lookup
+used to bind an implicit `gh pr create` destination. The mutation hook runs
+after the create passes custody and before transport starts.
+
+Look for `factory custody hold` in service or controller logs. The JSON
+evidence names the surface, repository, policy generation when available and
+reason. `custody-config-unavailable` means an unknown list could not be resolved
+with an allow decision. Use `hq factory custody status --repo OWNER/NAME` on
+the deployment host to inspect its current decision. Restoring readable policy
+lets held work retry through the normal queue. Deferred remediation appears as
+`factory-custody-held` in `remediationPlan.retryHistory` with its next eligible
+time in `remediationPlan.retryAfter`. DIRTY repair, remediation publication,
+OSS-readiness and auth-recovery holds start at one minute and double to a
+30-minute cap. Repeated unspawned publication and DIRTY holds update the existing
+retry receipt without recording another worker pass or voiding another round.
+A publication hold records `commitRetentionUnproven` when it cannot verify a
+reusable workspace or create a rescue bundle for the unpublished commit.
+OSS-readiness checks custody again before each push retry and retains its local
+commit on a hold. A hammer write whose request may have been sent still uses the
+existing readback path.
+
 ## Lease liveness and terminal closeout
 
 Hammer and closer source publishers record ordinary paths outside the original
@@ -190,9 +232,11 @@ emits a once-per-process ignored warning. A domain enables non-blocking
 remediation only with `strictNonBlockingRemediation: true`. The security domain
 sets it explicitly.
 
-The closer fixes or disproves findings marked `demoted from blocking` in the
-final review's Head grounding field. The edit-plan helper allows cited repairs
-under non-strict policy and rejects deferral for those cards. The closer
+The closer prompt requires a fix or disproof for findings marked `demoted from
+blocking` in the final review's Head grounding field. The edit-plan helper
+allows cited repairs under non-strict policy and rejects explicit deferral for
+cards stamped with the cited review head. The closure predicate separately
+evaluates the verdict and applicable blocking and non-blocking counts. The closer
 records each disproof with the finding title, current head and evidence in the
 audit, outside the remediated and deferred counts. If nothing needs committing
 and the verdict is inconsistent, the closer stops with
@@ -8380,7 +8424,11 @@ proof, identity or head evidence stops with `source-publication-refused`.
 Credential refresh failures retain `git-credential-refresh-failed`.
 Before checking remediation scope, either publisher fetches the pinned
 reviewed commit by SHA from origin if it is missing locally. If origin
-cannot supply it, the refusal names the reviewed SHA.
+cannot supply it, the refusal names the reviewed SHA. For fork PRs, the base
+repository still needs to serve that exact object. After a force-push, the
+current pull-request ref points at the replacement and cannot recover it.
+A controller that needs the reviewed SHA to derive validation paths can
+stop before either publisher runs.
 For divergent histories, a missing or malformed `HAM_BASE_HEAD` is unavailable
 source evidence; a valid captured SHA different from the live source is
 `head-changed`. Exact local rebase proofs require the whole replay with no

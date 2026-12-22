@@ -22,8 +22,7 @@ export async function readPublicHammerPublication({ repo, prNumber, branch }, {
   if (!launch || launch.identity_ambiguous || launch.ticket_identity?.version !== 1
       || launch.ticket_identity.state !== 'present'
       || typeof launch.ticket_ref !== 'string' || !launch.ticket_ref.trim()
-      || ![repoName, repoName.split('/').at(-1)].includes(launch.target_repo?.toLowerCase())
-      || launch.tenureId) return null;
+      || ![repoName, repoName.split('/').at(-1)].includes(launch.target_repo?.toLowerCase())) return null;
 
   // GitHub links the public Git email to the configured bot login. A HAM App
   // audit is also required because builders can share that attribution.

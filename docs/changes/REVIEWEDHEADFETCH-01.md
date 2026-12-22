@@ -1,8 +1,11 @@
 ## Summary
 
 Both hammer source publishers recover a missing reviewed commit by its exact
-SHA before measuring the original PR diff. This allows publication after an
-external rebase removed that commit from the checkout's branch history.
+SHA before measuring the original PR diff. This recovers publication when
+targeted validation reaches the publisher, for example with an explicit file
+list, and the base repository's origin serves the exact object. For a fork PR
+after a force-push, origin must still serve the old fork object. The current
+pull-request ref points at the replacement head.
 
 ## Interface changes
 

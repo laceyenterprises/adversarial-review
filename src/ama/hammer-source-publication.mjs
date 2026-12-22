@@ -26,18 +26,19 @@ const fetchScopeCommit = commit => hammerNetworkCall('git',
   ['fetch', '--no-write-fetch-head', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', commit]);
 
 async function ensureReviewedScopeCommit(reviewedHead) {
-  const assertLocalCommit = () => hammerLocalGit(['--no-replace-objects', 'cat-file', '-e', `${reviewedHead}^{commit}`],
+  const localCommit = () => hammerLocalGit(['--no-replace-objects', 'rev-parse', '--verify', '--quiet', `${reviewedHead}^{commit}`],
     { env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
-  try { assertLocalCommit(); }
-  catch {
+  try { localCommit(); }
+  catch (error) {
+    if (error.status !== 1 || error.signal || error.killed || error.code) throw error;
     try {
       await fetchScopeCommit(reviewedHead);
-      assertLocalCommit();
     } catch (error) {
       // Keep transport failure classification and its redacted diagnostics.
       error.message = `reviewed commit ${reviewedHead} unavailable for remediation scope: ${error.message}`;
       throw error;
     }
+    localCommit();
   }
 }
 

@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
@@ -19,6 +21,7 @@ const SOCKET_SUFFIX_BYTES = 64;
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 const REAP_INTERVAL_MS = 60 * 60 * 1000;
 const REAP_PHASE_MS = 5000;
+const execFileAsync = promisify(execFile);
 
 export function assertValidationSocketBudget(root) {
   const bytes = Buffer.byteLength(root) + SOCKET_SUFFIX_BYTES;
@@ -142,7 +145,10 @@ export async function reapValidationScratch(base, {
     }
     if (candidates.size) {
       const census = await completeProcessSnapshot(snapshot);
-      if (!census) return cursor;
+      if (!census) {
+        console.warn('hammer-validate: orphan scratch cleanup deferred because the process census was unavailable after retry');
+        return cursor;
+      }
       const removalDeadline = clock() + REAP_PHASE_MS;
       let completed = cursor;
       for (const [name, before] of candidates) {
@@ -152,8 +158,11 @@ export async function reapValidationScratch(base, {
         if (census.ps.includes(path) || census.lsof.includes(path)) continue;
         const after = await orphanCandidate(path, now);
         if (after?.ino === before.ino && after.dev === before.dev) {
-          try { await rm(path, { recursive: true, force: true }); }
-          catch { /* An unremovable tree can wait for the next lap. */ }
+          try { await execFileAsync('/bin/rm', ['-rf', '--', path], { timeout: REAP_PHASE_MS, killSignal: 'SIGKILL' }); }
+          catch (error) {
+            if (error.killed) console.warn('hammer-validate: orphan scratch removal exceeded its deadline');
+            // An unremovable tree can wait for the next lap.
+          }
         }
       }
     }

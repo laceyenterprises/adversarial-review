@@ -15,13 +15,7 @@ writeFileSync(configPath, 'version: 1\n');
 process.env.AGENT_OS_CONFIG_PATH = configPath;
 const loadMock = test.mock.method(os, 'loadavg', () => [0, 0, 0]);
 const processMocks = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync']
-  .map(method => test.mock.method(childProcess, method, (command, args, _options, callback) => {
-    if (method === 'execFile' && /(?:^|\/)hq$/.test(command)) {
-      assert.deepEqual(args, ['factory', 'custody', 'check', '--repo=example-org/example-repo']);
-      callback(null, JSON.stringify({ repository: 'example-org/example-repo',
-        generation: 'a'.repeat(64), allowed: true, reason: 'agent-os-custody' }));
-      return;
-    }
+  .map(method => test.mock.method(childProcess, method, () => {
     assert.fail('no child processes in identity fixtures');
   }));
 syncBuiltinESMExports();

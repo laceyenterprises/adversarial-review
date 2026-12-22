@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { FACTORY_CUSTODY_HOLD } from './factory-custody.mjs';
 import { KB_SOURCE_HOLD } from './finding-batch-kb-source.mjs';
 import { enqueueRemediationCloser } from './remediation-closer-queue.mjs';
 import { legacyFollowUpReviewerRole } from './follow-up-reviewer-identity.mjs';
@@ -3233,6 +3234,7 @@ function requeueInProgressFollowUpJobForRetry({
   // REMFALLBACK-01: false for a hold that cannot respawn the capped provider
   // (its reset is past the hold window, so the next claim re-resolves the class).
   chargeRetryBudget = true,
+  custodyRecheck = false,
 }) {
   const currentJob = readFollowUpJob(jobPath);
   if (currentJob?.status !== 'in_progress') {
@@ -3247,7 +3249,23 @@ function requeueInProgressFollowUpJobForRetry({
   const priorTransientRetries = Number(currentJob?.remediationPlan?.transientRetries || 0);
   const nextTransientRetries = priorTransientRetries + (chargeRetryBudget ? 1 : 0);
   const requeuedAtMs = parseIsoTimestamp(requeuedAt) ?? Date.now();
-  const overrideRetryAfterMs = retryAfterOverride ? parseIsoTimestamp(retryAfterOverride) : null;
+  const retryHistory = currentJob.remediationPlan?.retryHistory || [];
+  const custodyHold = retryMetadata?.code === FACTORY_CUSTODY_HOLD;
+  const dirtyHold = retryMetadata?.dirtyMergeResolution?.outcome === 'held';
+  const lastRetry = retryHistory.at(-1);
+  const repeatedHold = custodyHold && custodyRecheck && !effectiveWorker
+    && lastRetry?.round === currentRoundNumber
+    && lastRetry?.retryMetadata?.code === FACTORY_CUSTODY_HOLD
+    && (dirtyHold ? lastRetry.retryMetadata.dirtyMergeResolution?.outcome === 'held'
+      : !lastRetry.retryMetadata.dirtyMergeResolution);
+  // The previous delay survives restarts in the existing retry timestamps.
+  const priorDelay = repeatedHold
+    ? Date.parse(lastRetry.retryAfter) - Date.parse(lastRetry.requeuedAt)
+    : 0;
+  const custodyDelay = Math.min(30 * 60_000, Math.max(60_000, Number.isFinite(priorDelay) ? 2 * priorDelay : 0));
+  const overrideRetryAfterMs = custodyHold
+    ? requeuedAtMs + custodyDelay
+    : retryAfterOverride ? parseIsoTimestamp(retryAfterOverride) : null;
   const effectiveOverrideRetryAfterMs = retryMetadata?.code === 'quota-exhausted'
     ? clampQuotaRetryAfter({ retryAfterMs: overrideRetryAfterMs, requeuedAtMs })
     : overrideRetryAfterMs;
@@ -3285,15 +3303,15 @@ function requeueInProgressFollowUpJobForRetry({
         reason: retryReason,
       },
       retryHistory: [
-        ...(currentJob?.remediationPlan?.retryHistory || []),
+        ...(repeatedHold ? retryHistory.slice(0, -1) : retryHistory),
         {
-          round: currentRoundNumber,
+          round: repeatedHold ? lastRetry.round : currentRoundNumber,
           transientRetry: nextTransientRetries,
           requeuedAt,
           retryAfter,
           retryReason,
-          retryMetadata,
-          worker: effectiveWorker || activeRound?.worker || null,
+          retryMetadata: repeatedHold ? { ...lastRetry.retryMetadata, ...retryMetadata } : retryMetadata,
+          worker: repeatedHold ? lastRetry.worker : effectiveWorker || activeRound?.worker || null,
         },
       ],
     },
@@ -3308,6 +3326,8 @@ function requeueInProgressFollowUpJobForRetry({
   }
 
   const moved = moveFollowUpJob(rootDir, jobPath, 'pending', nextJob);
+  // A policy recheck never spawned a worker or recorded a charged round.
+  if (repeatedHold) return moved;
   // The round is not charged: the next claim reuses its number and re-records it.
   voidFollowUpRound(rootDir, currentJob, currentRoundNumber, retryMetadata?.code || 'transient-retry');
   // Close the lost attempt while its log and session evidence still exist.

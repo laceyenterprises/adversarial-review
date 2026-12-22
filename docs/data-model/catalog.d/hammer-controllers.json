@@ -21,6 +21,7 @@
       "owner": "Versioned closer controller or standalone caller for receipts; validator and same-uid orphan reaper for scratch",
       "optionalFields": [
         "close-result.localValidation: validation receipts from one closing invocation",
+        "close-result: standalone custody deferral records status 75, outcome factory-custody-held, stage, subject head and factoryCustody policy evidence",
         "checks[].jobs: GitHub Actions job names and run IDs for a ci-covered check; current step mappings additionally record optional string jobId and step",
         "selectedCheckCount, coverage: selected check count before execution and authenticated repo/PR/head/base mapping identity",
         "checks[].commandSha256, manifest, manifestSha256: command and mapping identities for retained checks",

@@ -101,7 +101,7 @@ function parseReviewFindingsSection(reviewBody, headingPattern, {
   const lines = maskReviewFences(section).split('\n');
   if (isNoneFindingsSentinelOnly(lines)) return [];
   const isDemotionMarker = (line) => parseDemotions
-    && /^[ \t]*-[ \t]+\*\*Head grounding:\*\* .+ \(head [a-f0-9]{12}\); demoted from blocking\.[ \t]*$/i.test(line);
+    && /^[ \t]*-[ \t]+\*\*Head grounding:\*\* .+ \(head ([a-f0-9]{12})\); demoted from blocking\.[ \t]*$/i.exec(line);
   const demotedTitle = / — (?:insufficient blocking evidence|unverified at head \(quoted code absent\))(?:\*\*)?[ \t]*$/i;
 
   const matchBoldLabel = (raw) => {
@@ -188,8 +188,12 @@ function parseReviewFindingsSection(reviewBody, headingPattern, {
   let current = null;
   for (let index = 0; index < lines.length; index += 1) {
     const raw = lines[index];
-    if (isDemotionMarker(raw)) {
-      if (current) current.demotedFromBlocking = true;
+    const demotion = isDemotionMarker(raw);
+    if (demotion) {
+      if (current) {
+        current.demotedFromBlocking = true;
+        current.demotionHead = demotion[1].toLowerCase();
+      }
       continue;
     }
     // Card shape: `### <Title>` heading starts a new finding only when

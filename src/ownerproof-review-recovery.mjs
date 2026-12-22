@@ -28,7 +28,8 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   domainId, enabled, now = new Date().toISOString(), env = process.env, logger = console, execFileImpl,
   allowCloserReconciliation = true,
   readLaneImpl = readNoProgressLane, recoverImpl = recoverOrphan,
-  fetchCandidateImpl = fetchMergeAgentCandidate, dispatchImpl = maybeDispatchAmaClosureFor }) {
+  fetchCandidateImpl = fetchMergeAgentCandidate, dispatchImpl = maybeDispatchAmaClosureFor,
+  fetchHeadImpl = fetchPullRequestHeadAndState }) {
   if (!enabled || subject?.terminal || subject?.isDraft || subject?.draft || !subject?.headSha
     || discoveryHeld(subject.labels) || hasBackgroundDaemonMerge({ repo, prNumber, headSha: subject.headSha })) return null;
   const lane = readLaneImpl(rootDir, { repo, prNumber }, { logger });
@@ -46,7 +47,8 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   const dispatch = async orphanRecovery => {
     candidateReadStarted = true;
     const candidate = await fetchCandidateImpl(repo, prNumber, { rootDir, execFileImpl });
-    observedHeadSha = candidate?.headSha || null;
+    observedHeadSha = !candidate?.merged && String(candidate?.prState).toLowerCase() === 'open'
+      ? candidate.headSha || null : null;
     if (discoveryHeld(candidate?.labels)) {
       return { dispatched: false, recoveryWait: true, reason: 'recovery-candidate-held' };
     }
@@ -84,8 +86,10 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   const recovered = await recoverImpl({ rootDir, repo, prNumber, headSha: subject.headSha, reviewStateRow, labels, now, env, logger,
     candidate: { prState: 'open', headSha: subject.headSha },
     result: { amaEnabled: true, nextAction: selected, reason: 'next-action-deadline-expired' },
-    readRepairHead: async () => (await fetchPullRequestHeadAndState(repo, prNumber,
-      { execFileImpl, env, withLabels: false }))?.headRefOid,
+    readRepairHead: async () => {
+      const live = await fetchHeadImpl(repo, prNumber, { execFileImpl, env, withLabels: false });
+      return String(live?.state).toUpperCase() === 'OPEN' ? live.headRefOid : null;
+    },
     dispatchHammer: dispatch,
     reconcileCloser: allowCloserReconciliation && selected.action === 'hammer'
       && reviewStateRow?.review_status === 'posted' && reviewStateRow.reviewer_head_sha && !selected.queue?.deferredBy
@@ -95,7 +99,7 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
   if (candidateReadStarted && observedHeadSha !== subject.headSha) {
     return { ...recovered, outcome: recovered?.outcome || 'ama-pending', observedHeadSha };
   }
-  if (recovered?.closerReconciled) return recovered.continueWalk ? null : { ...recovered, observedHeadSha };
+  if (recovered?.closerReconciled) return recovered.continueWalk ? null : { ...recovered, observedHeadSha: candidateReadStarted ? observedHeadSha : subject.headSha };
   if (NO_EFFECT_OUTCOMES.has(recovered?.outcome) && !recovered.amaClosureResult?.reviewRequest
     && !recoveryRunsSelected(selected, subject.headSha)) {
     logger?.log?.(`[watcher] CLOSERPARKOWNER-02: ${repo}#${prNumber}@${subject.headSha.slice(0, 12)} ` +
@@ -103,7 +107,7 @@ export async function recoverOverdueOwnership({ rootDir, repo, prNumber, subject
       `row=${reasonCode(String(selected.row || '').toLowerCase())}; continuing ordinary discovery`);
     return null;
   }
-  return recovered && { ...recovered, observedHeadSha };
+  return recovered && { ...recovered, observedHeadSha: candidateReadStarted ? observedHeadSha : subject.headSha };
 }
 
 // Posted rows already visit the closure watchdog. Visit the other routable

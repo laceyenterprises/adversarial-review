@@ -205,6 +205,13 @@ exit, the controller reports the close result's `outcome` and uses its
 `postRemediationSha` when available. A missing or unreadable outcome falls back
 to `controller-shell-ended`.
 
+The standalone merge controller writes a version 1 `close-result.json` when
+factory custody defers its push or merge. `status` is `75`, `outcome` is
+`factory-custody-held`, and `stage` is `push` or `merge`. The recorded head is
+the source head before a push and the published head before a merge.
+`factoryCustody` records the surface, repository, policy generation and reason.
+The supervisor uses the receipt to record an uncharged retry.
+
 | Field | Meaning |
 |---|---|
 | `schemaVersion` | `1` |

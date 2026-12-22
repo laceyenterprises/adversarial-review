@@ -7735,6 +7735,8 @@ repositories only:
   unconfirmed committers (`kb-repository-declaration`);
 - every remediation, hammer, merge-agent, cap re-head, repair and size-update
   dispatch uses `iq` with the source agent resolved by `findingBatchKbSource`;
+  the AMA hammer passes `--task-kind coding` with its decision-only completion
+  shape and terminal-audit requirement.
   an ambiguous or unresolvable agent holds with
   `batch-kb-source-agent-unattributable` as an operator next action. Cap re-head
   reports the attribution detail with the hold. A transient read defers the cap

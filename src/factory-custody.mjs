@@ -24,13 +24,23 @@ const policyOptions = { timeout: 3_000, killSignal: 'SIGKILL', maxBuffer: 16_384
 export const FACTORY_CUSTODY_HOLD = 'factory-custody-held';
 const previouslyScopedConfigs = new Set();
 const configRetryClock = new Int32Array(new SharedArrayBuffer(4));
+const unknownScopes = new Map();
+const unknownScopeTtlMs = 1_000;
 
 function configFileIdentity(path) {
   if (!path) return null;
-  const file = statSync(path, { throwIfNoEntry: false });
-  if (!file && !lstatSync(path, { throwIfNoEntry: false })) return null;
-  if (!file?.isFile()) throw new Error('custody config is not a readable regular file');
-  return `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+  try {
+    const target = statSync(path, { throwIfNoEntry: false });
+    const file = target || lstatSync(path, { throwIfNoEntry: false });
+    if (!file) return null;
+    return `${target?.isFile() ? 'file' : 'invalid'}:${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+  } catch (error) {
+    return `invalid:${error.code || 'unknown'}`;
+  }
+}
+
+function custodyConfigPaths(topPath) {
+  return [topPath, localSibling(topPath), profileOverlaySibling(topPath)];
 }
 
 // Arrays are observed scope; null is unknown and forces a repository policy
@@ -39,16 +49,19 @@ export function factoryCustodyExclusions(env = process.env, fallback = []) {
   if (fallback === null) return null;
   const topPath = env.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;
   const key = JSON.stringify([topPath, env.AGENT_OS_PROFILE || '']);
-  const paths = [topPath, localSibling(topPath), profileOverlaySibling(topPath)];
+  const paths = custodyConfigPaths(topPath);
+  let before = paths.map(configFileIdentity);
+  if (!env.AGENT_OS_CONFIG_PATH && !previouslyScopedConfigs.has(key)
+    && fallback.length === 0 && before.every(identity => identity === null)) return [];
+  let identity = JSON.stringify(before);
+  const cached = unknownScopes.get(key);
+  if (cached?.identity === identity && cached.expires > performance.now()) return null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const before = paths.map(configFileIdentity);
-      if (!before[0]) {
-        if (attempt === 0 && !env.AGENT_OS_CONFIG_PATH && !previouslyScopedConfigs.has(key)
-          && fallback.length === 0 && before.every(identity => identity === null)) return [];
-      } else {
+      if (before[0] && before.every(file => !file?.startsWith('invalid:'))) {
         const exclusions = loadConfigCached({ topPath, env }).get('factory_custody.excluded_repositories', []);
         if (paths.every((path, i) => configFileIdentity(path) === before[i])) {
+          unknownScopes.delete(key);
           if (exclusions.length) {
             if (previouslyScopedConfigs.size >= 16) previouslyScopedConfigs.delete(previouslyScopedConfigs.values().next().value);
             previouslyScopedConfigs.add(key);
@@ -59,8 +72,14 @@ export function factoryCustodyExclusions(env = process.env, fallback = []) {
     } catch { /* The policy owner handles unreadable or invalid config. */ }
     // The same reader serves synchronous transports and async admission.
     // Only a failed or unstable read incurs this bounded replacement grace.
-    if (attempt === 0) Atomics.wait(configRetryClock, 0, 0, 50);
+    if (attempt === 0) {
+      Atomics.wait(configRetryClock, 0, 0, 50);
+      before = paths.map(configFileIdentity);
+      identity = JSON.stringify(before);
+    }
   }
+  if (unknownScopes.size >= 16) unknownScopes.delete(unknownScopes.keys().next().value);
+  unknownScopes.set(key, { identity, expires: performance.now() + unknownScopeTtlMs });
   return null;
 }
 
@@ -107,10 +126,17 @@ function readPolicy(command, args, options) {
   }));
 }
 
-// Admission can reuse a recent positive proof for this repository and host
-// policy process. Only admission shares flights. Transport always reads live.
+// Admission shares flights and briefly caches policy decisions. Transport
+// always reads live and invalidates admission on a changed decision or generation.
 const admissions = new Map();
 const admissionTtlMs = 5_000;
+function invalidateAdmission(key, decision) {
+  const cached = admissions.get(key);
+  if (cached && (cached.allowed !== Boolean(decision.allowed) || cached.generation !== decision.generation)) {
+    admissions.delete(key);
+  }
+}
+
 export async function factoryCustodyHold(target, surface, { env = process.env, run = readPolicy,
   signal, admission = false, fallbackExclusions, exclusions = factoryCustodyExclusions(env, fallbackExclusions) } = {}) {
   const repository = factoryCustodyRepository(target);
@@ -127,24 +153,28 @@ export async function factoryCustodyHold(target, surface, { env = process.env, r
     } catch { return assess(repository); }
   };
   const key = `${command}\0${repository}`;
-  if (unknown || !admission || signal || run !== readPolicy || env !== process.env) {
+  if (!admission || signal || run !== readPolicy || env !== process.env) {
     const decision = await read();
-    const cached = admissions.get(key);
-    if (run === readPolicy && env === process.env && cached &&
-        (!decision.allowed || cached.generation !== decision.generation)) admissions.delete(key);
+    if (run === readPolicy && env === process.env) invalidateAdmission(key, decision);
     return report(decision, surface, unknown);
   }
+  const topPath = env.AGENT_OS_CONFIG_PATH || DEFAULT_TOP_LEVEL_PATH;
+  const scope = JSON.stringify([unknown, topPath, env.AGENT_OS_PROFILE || '',
+    custodyConfigPaths(topPath).map(configFileIdentity)]);
   const existing = admissions.get(key);
-  if (existing && existing.expires > performance.now()) return report(await existing.proof, surface);
+  if (existing?.scope === scope && existing.expires > performance.now()) {
+    return report(await existing.proof, surface, unknown);
+  }
   if (admissions.size >= 256) admissions.delete(admissions.keys().next().value);
-  const entry = { expires: Infinity };
+  const entry = { scope, expires: Infinity };
   entry.proof = read().then(decision => {
     entry.generation = decision.generation;
-    entry.expires = decision.allowed ? performance.now() + admissionTtlMs : 0;
+    entry.allowed = Boolean(decision.allowed);
+    entry.expires = decision.allowed || unknown ? performance.now() + admissionTtlMs : 0;
     return decision;
   });
   admissions.set(key, entry);
-  return report(await entry.proof, surface);
+  return report(await entry.proof, surface, unknown);
 }
 
 function refuse(hold) {
@@ -159,10 +189,14 @@ export async function requireFactoryCustody(target, surface, options) {
 function requireFactoryCustodySync(target, surface, exclusions) {
   const repository = factoryCustodyRepository(target);
   if (!factoryCustodyApplies(repository, exclusions)) return;
-  const result = repository ? spawnSync(...policyCommand(repository, process.env), {
+  if (!repository) return refuse(report(assess(repository), surface, exclusions === null));
+  const [command, args] = policyCommand(repository, process.env);
+  const result = spawnSync(command, args, {
     ...policyOptions, stdio: ['ignore', 'pipe', 'ignore'],
-  }) : undefined;
-  refuse(report(assess(repository, result), surface, exclusions === null));
+  });
+  const decision = assess(repository, result);
+  invalidateAdmission(`${command}\0${repository}`, decision);
+  refuse(report(decision, surface, exclusions === null));
 }
 
 // Walk executable definitions and skip nested selections, variable defaults,

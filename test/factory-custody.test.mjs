@@ -226,6 +226,45 @@ printf '{"repository":"example/other","generation":"${'a'.repeat(64)}","reason":
   await assert.doesNotReject(() => checkGhFactoryWrite(['pr', 'merge', '7', '--repo', 'example/other']));
 });
 
+test('unknown custody scope shares the retry grace and caches admission until the evidence changes', async t => {
+  const { dir, topPath } = custodyConfig(t);
+  const prior = process.env.AGENT_OS_DEPLOY_CHECKOUT;
+  process.env.AGENT_OS_DEPLOY_CHECKOUT = dir;
+  t.after(() => {
+    if (prior === undefined) delete process.env.AGENT_OS_DEPLOY_CHECKOUT;
+    else process.env.AGENT_OS_DEPLOY_CHECKOUT = prior;
+  });
+  const bin = join(dir, 'modules/worker-pool/bin');
+  mkdirSync(bin, { recursive: true });
+  const calls = join(dir, 'calls');
+  const policy = join(bin, 'hq');
+  writeFileSync(policy, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$(dirname "$0")/../../../calls"\nexit 75\n',
+    { mode: 0o700 });
+  writeFileSync(topPath, 'version: 1\nfactory_custody: [');
+  const wait = t.mock.method(Atomics, 'wait', () => 'timed-out');
+  const admit = surface => factoryCustodyHold('example/pilot', surface, { admission: true });
+  const count = () => readFileSync(calls, 'utf8').trim().split('\n').length;
+  for (const surface of ['review-admission', 'closer-admission']) {
+    const evidence = JSON.parse(await admit(surface));
+    assert.equal(evidence.reason, 'custody-config-unavailable');
+    assert.equal(evidence.surface, surface);
+  }
+  assert.equal(wait.mock.callCount(), 1);
+  assert.equal(count(), 1);
+  assert.throws(() => checkGhFactoryWriteSync(['pr', 'merge', '7', '--repo', 'example/pilot']),
+    { code: 'FACTORY_CUSTODY_HELD' });
+  assert.equal(wait.mock.callCount(), 1);
+  assert.equal(count(), 2);
+  writeFileSync(topPath, 'version: 1\nfactory_custody: [broken');
+  assert.ok(await admit('review-admission'));
+  assert.equal(wait.mock.callCount(), 2);
+  assert.equal(count(), 3);
+  writeFileSync(topPath, 'version: 1\nfactory_custody:\n  excluded_repositories: []\n');
+  assert.equal(await admit('review-admission'), null);
+  assert.equal(wait.mock.callCount(), 2);
+  assert.equal(count(), 3);
+});
+
 test('metered reconciliation reads skip unavailable custody config', async t => {
   const { topPath } = custodyConfig(t);
   rmSync(topPath);

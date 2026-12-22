@@ -1259,13 +1259,16 @@ The shared transient retry limit applies; exhaustion records
 `failure.code="hq-conflicted-base-probe-retries-exhausted"` with the original
 error message and `remediationWorker.state="never-spawned"`.
 
-## Publication custody retries
+## Custody retries
 
-A `factory-custody-held` publication retry keeps its workspace and commit
-evidence in `remediationPlan.retryHistory`. When a pre-spawn policy recheck is
-also held, it refreshes the latest entry's timestamps and policy evidence
-while preserving the original worker and publication evidence. The interval
-between that entry's `requeuedAt` and `retryAfter` drives the next backoff.
+A `factory-custody-held` publication retry records available workspace and
+commit evidence in `remediationPlan.retryHistory`. `retryMetadata.commitRetentionUnproven`
+is true when an unpublished commit was reported but no reusable checkout or
+rescue bundle was confirmed. Repeated unspawned holds refresh the latest entry
+of the same kind, preserving the original worker and publication evidence.
+DIRTY pre-spawn holds carry `retryMetadata.dirtyMergeResolution.outcome: held`.
+The interval between that entry's `requeuedAt` and `retryAfter` drives the next
+backoff.
 No extra round or transient retry is charged.
 
 ## Native workflow publication evidence (WFDRIFT-01)

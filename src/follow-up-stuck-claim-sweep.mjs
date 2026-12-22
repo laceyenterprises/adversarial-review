@@ -1282,13 +1282,7 @@ async function applyPreSpawnLifecycleGate({
       const custodyHeld = err?.code === 'FACTORY_CUSTODY_HELD';
       if (custodyHeld || isDirtyMergeTransientExhaustedError(err)) {
         const requeuedAtMs = Date.parse(nowIso);
-        const history = job.remediationPlan?.retryHistory || [];
-        let delayMs = 60_000;
-        for (let i = history.length - 1; custodyHeld && i >= 0 && delayMs < 30 * 60_000
-          && history[i].retryMetadata?.code === FACTORY_CUSTODY_HOLD; i--) {
-          delayMs = Math.min(2 * delayMs, 30 * 60_000);
-        }
-        const retryAfter = new Date((Number.isFinite(requeuedAtMs) ? requeuedAtMs : Date.now()) + delayMs).toISOString();
+        const retryAfter = new Date((Number.isFinite(requeuedAtMs) ? requeuedAtMs : Date.now()) + 60_000).toISOString();
         const phase = err?.dirtyTransientPhase || 'unknown';
         const attempts = err?.dirtyTransientAttempts
           || err?.dirtyFetchAttempts
@@ -1320,10 +1314,11 @@ async function applyPreSpawnLifecycleGate({
           allowDirectWorkerRetry: true,
           retryAfterOverride: retryAfter,
           chargeRetryBudget: !custodyHeld,
+          custodyRecheck: custodyHeld,
         });
         log.warn?.(
           `[follow-up-remediation ${nowIso}] ${custodyHeld ? 'factory-custody-held' : 'dirty-pr-transient-requeued'} jobId=${job?.jobId} ` +
-          `phase=${phase} attempts=${attempts || 'unknown'} retryAfter=${retryAfter}`
+          `phase=${phase} attempts=${attempts || 'unknown'} retryAfter=${requeued.job.remediationPlan.retryAfter}`
         );
         return { action: 'requeued', job: requeued.job, jobPath: requeued.jobPath,
           reason: custodyHeld ? code : 'dirty-merge-transient-failed' };

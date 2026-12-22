@@ -6,6 +6,8 @@
 // precheck behavior that prevents a repeat.
 
 import test from 'node:test';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
+import { readPrRoundLedger } from '../src/pr-round-ledger.mjs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -13,6 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   buildFollowUpJob,
+  claimNextFollowUpJob,
   getFollowUpJobDir,
   markFollowUpJobStopped,
   writeFollowUpJob,
@@ -978,13 +981,14 @@ test('applyPreSpawnLifecycleGate: exhausted transient DIRTY setup requeues inste
   assert.match(logs[0], /dirty-pr-transient-requeued/);
 });
 
-for (const [priorHolds, retryAfter] of [[1, '05:04'], [8, '05:32']]) test(
-  `applyPreSpawnLifecycleGate: DIRTY custody backoff after ${priorHolds} holds skips Git and refunds the round`, async t => {
+test('DIRTY custody rechecks back off without adding receipts or ledger writes', async t => {
   const rootDir = makeRoot();
   const workspaceDir = path.join(rootDir, 'workspace');
   mkdirSync(path.join(workspaceDir, '.git'), { recursive: true });
   const { job, jobPath } = seedInProgressJob(rootDir, {
     jobId: 'laceyenterprises__agent-os-pr-1232-dirty-held', prNumber: 1232,
+    jobUpdates: { remediationWorker: null, workspaceDir, branch: 'feature/held', baseBranch: 'main' },
+    plan: { currentRound: 1, transientRetries: 2 },
   });
   const priorEnv = { AGENT_OS_CONFIG_PATH: process.env.AGENT_OS_CONFIG_PATH, AGENT_OS_DEPLOY_CHECKOUT: process.env.AGENT_OS_DEPLOY_CHECKOUT };
   process.env.AGENT_OS_CONFIG_PATH = path.join(rootDir, 'config.yaml');
@@ -1000,24 +1004,37 @@ for (const [priorHolds, retryAfter] of [[1, '05:04'], [8, '05:32']]) test(
   const bin = path.join(rootDir, 'modules/worker-pool/bin');
   mkdirSync(bin, { recursive: true });
   writeFileSync(path.join(bin, 'hq'), '#!/bin/sh\nexit 75\n', { mode: 0o700 });
-  job.remediationPlan = { ...job.remediationPlan, currentRound: 2, transientRetries: 2,
-    retryHistory: Array.from({ length: priorHolds }, () => ({ round: 2, retryMetadata: { code: 'factory-custody-held' } })) };
-  writeFollowUpJob(jobPath, job);
-  const result = await applyPreSpawnLifecycleGate({
-    rootDir, job: { ...job, baseBranch: 'main', branch: 'feature/held' }, jobPath, workspaceDir,
-    resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', mergeStateStatus: 'DIRTY' }),
-    execFileImpl: async () => assert.fail('custody hold must precede the fetch and trial merge'),
-    now: () => '2026-06-01T05:02:00.000Z',
-    log: { warn() {} },
-  });
-  assert.equal(result.action, 'requeued');
-  assert.equal(result.reason, 'factory-custody-held');
-  const pending = readJobAtPath(result.jobPath);
-  assert.equal(pending.status, 'pending');
-  assert.equal(pending.remediationPlan.currentRound, job.remediationPlan.currentRound - 1);
-  assert.equal(pending.remediationPlan.transientRetries, job.remediationPlan.transientRetries);
-  assert.equal(pending.remediationPlan.retryAfter, `2026-06-01T${retryAfter}:00.000Z`);
-  assert.equal(pending.remediationPlan.retryHistory.at(-1).retryMetadata.code, 'factory-custody-held');
+  const db = openReviewStateDb(rootDir);
+  t.after(() => db.close());
+  ensureReviewStateSchema(db);
+  const passes = db.prepare("SELECT status, ended_at FROM reviewer_passes WHERE pass_kind = 'remediation'");
+  const ledger = () => readPrRoundLedger(rootDir, { repo: job.repo, prNumber: job.prNumber });
+  let claimed = { job, jobPath };
+  let claimedAt = '2026-06-01T05:02:00.000Z';
+  for (const minutes of [1, 2, 4, 8, 16, 30, 30]) {
+    const result = await applyPreSpawnLifecycleGate({
+      rootDir, ...claimed, workspaceDir,
+      resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', mergeStateStatus: 'DIRTY' }),
+      execFileImpl: async () => assert.fail('custody hold must precede the fetch and trial merge'),
+      now: () => claimedAt,
+      log: { warn() {} },
+    });
+    assert.equal(result.action, 'requeued');
+    assert.equal(result.reason, 'factory-custody-held');
+    const pending = readJobAtPath(result.jobPath);
+    const plan = pending.remediationPlan;
+    assert.equal(pending.status, 'pending');
+    assert.equal(plan.currentRound, 0);
+    assert.equal(plan.transientRetries, 2);
+    assert.equal(Date.parse(plan.retryAfter) - Date.parse(claimedAt), minutes * 60_000);
+    assert.equal(plan.retryHistory.length, 1);
+    assert.equal(plan.retryHistory[0].retryMetadata.dirtyMergeResolution.outcome, 'held');
+    assert.deepEqual(passes.all(), []);
+    assert.deepEqual(ledger(), []);
+    claimedAt = plan.retryAfter;
+    claimed = claimNextFollowUpJob({ rootDir, claimedAt });
+    assert.ok(claimed);
+  }
 });
 
 test('applyPreSpawnLifecycleGate: DIRTY conflict writes spec-guided hammer prompt', async () => {

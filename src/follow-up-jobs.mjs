@@ -3250,16 +3250,19 @@ function requeueInProgressFollowUpJobForRetry({
   const nextTransientRetries = priorTransientRetries + (chargeRetryBudget ? 1 : 0);
   const requeuedAtMs = parseIsoTimestamp(requeuedAt) ?? Date.now();
   const retryHistory = currentJob.remediationPlan?.retryHistory || [];
-  const publicationHold = retryMetadata?.code === FACTORY_CUSTODY_HOLD && !retryMetadata.dirtyMergeResolution;
+  const custodyHold = retryMetadata?.code === FACTORY_CUSTODY_HOLD;
+  const dirtyHold = retryMetadata?.dirtyMergeResolution?.outcome === 'held';
   const lastRetry = retryHistory.at(-1);
-  const repeatedHold = publicationHold && custodyRecheck && !effectiveWorker
-    && lastRetry?.retryMetadata?.code === FACTORY_CUSTODY_HOLD && !lastRetry.retryMetadata.dirtyMergeResolution;
+  const repeatedHold = custodyHold && custodyRecheck && !effectiveWorker
+    && lastRetry?.retryMetadata?.code === FACTORY_CUSTODY_HOLD
+    && (dirtyHold ? lastRetry.retryMetadata.dirtyMergeResolution?.outcome === 'held'
+      : !lastRetry.retryMetadata.dirtyMergeResolution);
   // The previous delay survives restarts in the existing retry timestamps.
   const priorDelay = repeatedHold
     ? Date.parse(lastRetry.retryAfter) - Date.parse(lastRetry.requeuedAt)
     : 0;
   const custodyDelay = Math.min(30 * 60_000, Math.max(60_000, Number.isFinite(priorDelay) ? 2 * priorDelay : 0));
-  const overrideRetryAfterMs = publicationHold
+  const overrideRetryAfterMs = custodyHold
     ? requeuedAtMs + custodyDelay
     : retryAfterOverride ? parseIsoTimestamp(retryAfterOverride) : null;
   const effectiveOverrideRetryAfterMs = retryMetadata?.code === 'quota-exhausted'

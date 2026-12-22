@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, symlinkSync, chmodSync, existsSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,7 +138,7 @@ function fixture(t, { changeFragments = false, baseTestPath } = {}) {
       baseBranch: 'main', branch: 'topic', previousHead, pushCommand: 'git', env: fixtureEnv } };
 }
 
-test('publisher CLI reports a custody hold and reconciliation refunds the round with the local head intact', async t => {
+for (const moved of [false, true]) test(`publisher custody hold refunds the round with checkout ${moved ? 'moved' : 'intact'}`, async t => {
   const f = fixture(t);
   const prior = Object.fromEntries(['HQ_ROOT', 'ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT']
     .map(key => [key, process.env[key]]));
@@ -172,6 +172,8 @@ test('publisher CLI reports a custody hold and reconciliation refunds the round 
   const failure = JSON.parse(readFileSync(failurePath, 'utf8'));
   assert.equal(failure.code, 'factory-custody-held');
   assert.equal(failure.localCommit, candidate);
+  const movedPath = join(f.root, 'moved');
+  if (moved) renameSync(f.work, movedPath);
   const reconciled = await reconcileFollowUpJob({ rootDir: f.root, ...spawned, isWorkerRunning: () => false,
     resolvePRLifecycleImpl: async () => ({ source: 'live', prState: 'open', headSha: f.previousHead }),
     postCommentImpl: async () => assert.fail('a policy hold needs no failure comment'),
@@ -183,6 +185,8 @@ test('publisher CLI reports a custody hold and reconciliation refunds the round 
   assert.equal(reconciled.job.remediationPlan.retryHistory.at(-1).retryMetadata.localCommit, candidate);
   const plan = reconciled.job.remediationPlan;
   const firstHold = plan.retryHistory.at(-1);
+  assert.equal(firstHold.retryMetadata.resumeWorkspace, !moved);
+  assert.equal(firstHold.retryMetadata.commitRetentionUnproven, moved ? true : undefined);
   const db = openReviewStateDb(f.root);
   t.after(() => db.close());
   const passes = db.prepare("SELECT status, ended_at FROM reviewer_passes WHERE pass_kind = 'remediation'");
@@ -198,6 +202,7 @@ test('publisher CLI reports a custody hold and reconciliation refunds the round 
   assert.deepEqual(repeatedPlan.retryHistory.at(-1).worker, firstHold.worker);
   assert.deepEqual(repeatedPlan.retryHistory.at(-1).retryMetadata, firstHold.retryMetadata);
   assert.deepEqual(passes.all(), originalPasses);
+  if (moved) renameSync(movedPath, f.work);
   assert.equal(f.git('rev-parse', 'HEAD'), candidate);
   assert.equal(f.git('--git-dir', f.remote, 'rev-parse', 'refs/heads/topic'), f.previousHead);
 });

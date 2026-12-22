@@ -55,7 +55,8 @@ export async function settlePublicationCustodyHold({
   rootDir, job, jobPath, worker, hqRoot, failure, workspaceDir, requeuedAt, execFileImpl, log,
 }) {
   const { localCommit, expectedRemoteSha } = failure;
-  const selected = localCommit !== expectedRemoteSha && localCommit !== job.revisionRef
+  const unpublished = Boolean(localCommit && localCommit !== expectedRemoteSha && localCommit !== job.revisionRef);
+  const selected = unpublished
     ? await inspectRetainedSource({ job, workspaceDir, commitSha: localCommit, execFileImpl, log }) : null;
   let rescue;
   if (selected && worker.dispatchMode === 'hq') {
@@ -64,6 +65,7 @@ export async function settlePublicationCustodyHold({
         jobId: job.jobId, commitSha: localCommit, observedAt: requeuedAt, expectedRemoteSha, checkoutTipOnly: true, execFileImpl });
     } catch { log.warn?.(`[follow-up-remediation] Could not bundle held publication for ${job.jobId}; keeping checkout evidence.`); }
   }
+  const resumeWorkspace = Boolean(selected) && worker.dispatchMode !== 'hq';
   try {
     return withFollowUpJobLock(join(rootDir, 'data', 'follow-up-jobs'), () => {
       const current = readFollowUpJob(jobPath);
@@ -76,7 +78,8 @@ export async function settlePublicationCustodyHold({
       }
       return requeueRemediationCustodyHold({ rootDir, jobPath, requeuedAt,
         evidence: { localCommit, expectedRemoteSha, workspaceDir: selected,
-          resumeWorkspace: Boolean(selected) && worker.dispatchMode !== 'hq', factoryCustody: failure.factoryCustody,
+          resumeWorkspace, factoryCustody: failure.factoryCustody,
+          ...(unpublished && !resumeWorkspace && !rescue?.preserved && { commitRetentionUnproven: true }),
           ...(rescue?.preserved && { rescue }) } });
     });
   } catch (error) {

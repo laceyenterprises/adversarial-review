@@ -1597,13 +1597,9 @@ async function pollOnceWithinBudget(
     } catch (err) {
       console.error('[watcher] health probe finalize failed:', err?.message || err);
     }
-    // Review-freshness liveness pager. RCA: the 2026-07-14 and 2026-07-26/27
-    // review stalls both read as "green" because reviewer dispatch succeeded
-    // while no review actually landed. This pages the pipeline's own alert
-    // channel keyed on the real MAX(posted_at) in SQLite — never a maskable
-    // per-PR status — whenever no review has posted within the freshness window
-    // while open PRs still await one. Fail-open: a pager fault never breaks the
-    // tick.
+    // The July 2026 stalls looked green because dispatch succeeded without a posted review.
+    // Page on the real MAX(posted_at) in SQLite while open PRs await review, outside
+    // per-PR status. A pager fault leaves the tick running.
     await runTtmTrackerWatcherTick({ db, rootDir: ROOT, hqRoot: resolveHqRoot(process.env),
       logger: console, deliverAlertFn: defaultDeliverAlert, stuckPageReadBudget });
     try {

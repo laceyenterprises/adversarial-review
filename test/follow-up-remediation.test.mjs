@@ -13997,7 +13997,7 @@ test('TKT-2218 cancellation receipt commit rechecks current custody and preserve
 // source agent. Synthetic repository, agent and PR names only.
 const KB_HEAD = 'a'.repeat(40);
 
-function kbRemediationFixture(t, agents) {
+function kbRemediationFixture(t, agents, dispatchContext) {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'kb-remediation-'));
   const kbRoot = mkdtempSync(path.join(tmpdir(), 'kb-remediation-policy-'));
   t.after(() => { rmSync(rootDir, { recursive: true, force: true }); rmSync(kbRoot, { recursive: true, force: true }); });
@@ -14005,17 +14005,19 @@ function kbRemediationFixture(t, agents) {
   const writePolicy = sourceAgents => writeFileSync(path.join(kbRoot, 'modules', 'worker-pool', 'kb-repos.json'),
     JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents }));
   writePolicy(agents);
-  const settings = { HQ_REPO_ROOT: kbRoot, HQ_PARENT_SESSION: 'session:test', HQ_PROJECT: 'adversarial-review' };
+  const settings = { HQ_REPO_ROOT: kbRoot, ...dispatchContext };
   for (const [key, value] of Object.entries(settings)) {
     const previous = process.env[key];
-    process.env[key] = value;
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
     t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
   }
   return { rootDir, writePolicy };
 }
 
-async function consumeKbJob(t, { messages, agents, read }) {
-  const { rootDir, writePolicy } = kbRemediationFixture(t, agents);
+async function consumeKbJob(t, { messages, agents, read, dispatchContext = {
+  HQ_PARENT_SESSION: 'session:test', HQ_PROJECT: 'adversarial-review',
+} }) {
+  const { rootDir, writePolicy } = kbRemediationFixture(t, agents, dispatchContext);
   const { githubOwnerTokens } = await import('../src/github-owner-token.mjs');
   const { resetKbRepositoryMemoForTesting } = await import('../src/kb-repository.mjs');
   t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
@@ -14025,6 +14027,7 @@ async function consumeKbJob(t, { messages, agents, read }) {
     domainId: 'code-pr', prAuthor: 'iq', linearTicketId: null });
   const spawnCalls = [];
   const dispatches = [];
+  const warnings = [];
   const consume = (at = '2026-07-04T10:00:00.000Z') => withOAuthTestEnv(rootDir, () => consumeFollowUpJobsUntilCapacity({
     guardStackedBaseImpl: async () => null,
     rootDir,
@@ -14034,7 +14037,7 @@ async function consumeKbJob(t, { messages, agents, read }) {
     resolvePRLifecycleImpl: async () => null,
     selectRemediationReadRouteImpl: async () => null,
     credentialBrokerReadyImpl: async () => ({ ready: true }),
-    log: { log() {}, warn() {}, error() {} },
+    log: { log() {}, warn: message => warnings.push(message), error() {} },
     execFileImpl: async (command, args) => {
       if (command === 'gh' && args[0] === 'api' && String(args[1]).includes('/commits')) {
         if (read) return read();
@@ -14056,7 +14059,7 @@ async function consumeKbJob(t, { messages, agents, read }) {
     },
     spawnImpl: (...args) => { spawnCalls.push(args); return { pid: 9999, unref() {} }; },
   }));
-  return { rootDir, created, result: await consume(), spawnCalls, dispatches, consume, writePolicy };
+  return { rootDir, created, result: await consume(), spawnCalls, dispatches, consume, writePolicy, warnings };
 }
 
 const kbTrailer = agent => `Update notes\n\nKB-Source-Agent: ${agent}`;
@@ -14118,6 +14121,22 @@ test('KBCLOSE-01 correcting source policy rearms the same untagged job and dispa
   assert.equal(resumed.results[0].job.jobId, created.job.jobId);
   assert.equal(dispatches[0][dispatches[0].indexOf('--worker-class') + 1], 'iq');
   assert.equal(dispatches[0][dispatches[0].indexOf('--kb-source-agent') + 1], 'sample-writer');
+  assert.equal(dispatches[0][dispatches[0].indexOf('--parent-session') + 1], 'session:test');
+  assert.equal(dispatches[0][dispatches[0].indexOf('--project') + 1], 'adversarial-review');
+});
+
+test('KB remediation supplies watcher dispatch attribution when the base environment lacks it', async t => {
+  const { result, dispatches, warnings } = await consumeKbJob(t, {
+    messages: [kbTrailer('sample-writer')],
+    agents: { 'sample-writer': { permittedRepos: ['sample-kb'] } },
+    dispatchContext: { HQ_PARENT_SESSION: undefined, HQ_PROJECT: undefined },
+  });
+  assert.equal(result.spawned, 1, warnings.join('\n'));
+  const args = dispatches[0];
+  assert.equal(args[args.indexOf('--parent-session') + 1], 'session:adversarial-review:watcher');
+  assert.equal(args[args.indexOf('--project') + 1], 'pr-merge-orchestration');
+  assert.equal(args[args.indexOf('--worker-class') + 1], 'iq');
+  assert.equal(args[args.indexOf('--kb-source-agent') + 1], 'sample-writer');
 });
 
 test('KBCLOSE-01 a KB remediation round dispatches as iq with the source agent on the direct transport', async t => {

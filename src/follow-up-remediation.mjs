@@ -3289,8 +3289,10 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const laneRuntimeMode = remediationLaneRuntimeMode(workerClass, runtimeMode, { env: jobEnv });
     const accountBoundHandoff = !remediatorRouting.pooled && laneRuntimeMode !== runtimeMode;
     const remediationMode = remediatorRouting.pooled ? 'os' : laneRuntimeMode;
-    if (claimed.job.closureHandoff?.reason === 'final-fix-all') {
-      assertHqDispatchOwnerMatches(jobEnv);
+    const finalFixAll = claimed.job.closureHandoff?.reason === 'final-fix-all';
+    if (finalFixAll) assertHqDispatchOwnerMatches(jobEnv);
+    // KB rounds bypass OSG routing and use the existing watcher dispatch identity.
+    if (finalFixAll || kbSourceAgent) {
       jobEnv.HQ_PARENT_SESSION ||= 'session:adversarial-review:watcher';
       jobEnv.HQ_PROJECT ||= 'pr-merge-orchestration';
     }

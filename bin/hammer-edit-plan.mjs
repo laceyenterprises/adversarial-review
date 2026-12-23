@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { publicationRoot } from '../src/ama/hammer-publication-ownership.mjs';
-import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { execGhWithRetry } from '../src/gh-cli.mjs';
+import { fetchHammerReview } from '../src/github-api.mjs';
 import { checkHammerEditPlan, refuseHammerReviewEvidence } from '../src/ama/hammer-edit-plan.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
@@ -53,21 +52,14 @@ Blocking in-place repair uses the blocking shape with editKind "in-place".
 Only exit 0 from a plan check permits an edit; help performs no plan check.
 `;
 
-async function readReview(repo, pr, reviewId) {
-  const { stdout } = await execGhWithRetry({
-    hammerToken: true, args: ['api', `repos/${repo}/pulls/${pr}/reviews/${reviewId}`], timeoutMs: loadAwareTimeoutMs(15_000),
-  });
-  return JSON.parse(stdout);
-}
-
 export function editPlanExitCode(result) {
   return { allow: 0, defer: 20, correct: 21 }[result.action] ?? 1;
 }
 
 export async function main(argv = process.argv.slice(2), {
-  readReviewImpl = readReview, captureImpl = captureReadyFindings,
+  readReviewImpl = fetchHammerReview, captureImpl = captureReadyFindings,
   loadPolicy = loadEffectiveMergeAuthorityConfig, assertOwner = assertFindingDisputeOwner,
-  rootDir, env = process.env,
+  rootDir, env = process.env, fetchImpl,
 } = {}) {
   const [repo, pr, reviewId, planFile, ...extra] = argv;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '') || !/^[1-9]\d*$/.test(pr || '')
@@ -94,7 +86,7 @@ export async function main(argv = process.argv.slice(2), {
       ? plan.reviewedHead.toLowerCase() : reviewedHead;
   }
   rootDir ??= env.HAM_ROOT_DIR || publicationRoot;
-  const review = await readReviewImpl(repo, pr, reviewId);
+  const review = await readReviewImpl(repo, pr, reviewId, { env, fetchImpl });
   const policy = loadPolicy({ rootDir, repo, prNumber: Number(pr) });
   if (!policy) throw Error('merge-policy-unavailable');
   const result = checkHammerEditPlan(review, plan, {

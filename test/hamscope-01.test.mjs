@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../bin/hammer-edit-plan.mjs';
+import { fetchHammerReview } from '../src/github-api.mjs';
 import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
 import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
 import { amaAllAuthoritativeReviewerLogins } from '../src/ama/reviewer-authority.mjs';
@@ -88,6 +89,62 @@ test('an advisory-only author-line plan records a pending deferral without an ed
   assert.deepEqual(db.prepare('SELECT head_sha, reason, outcome FROM finding_backlog').get(),
     { head_sha: head, reason: result.reason, outcome: null });
   assert.equal(readFileSync(authorFile, 'utf8'), before);
+});
+
+test('the default Hammer review read preserves literal escapes when recording a deferral', async t => {
+  const { rootDir, db, planFile } = fixture(t);
+  const exactBody = body.replace('routing table can', String.raw`routing table containing \u0000 can`);
+  db.prepare('UPDATE reviewer_passes SET body_md=?').run(exactBody);
+  const entitledToken = 'fixture-hammer-token';
+  const options = {
+    rootDir,
+    env: { HAM_REVIEWED_SHA: head, HAMMER_LACEY_GH_TOKEN: entitledToken, GH_TOKEN: 'ambient-fixture' },
+    loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+  };
+  const args = [repo, '7', '1', planFile];
+  await assert.rejects(main(args, {
+    ...options,
+    readReviewImpl: async () => ({ ...review, body: exactBody.replaceAll(String.raw`\u0000`, String.raw`\^@`) }),
+  }), /findings-capture-not-current: version-mismatch/);
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 0);
+
+  let reads = 0;
+  const result = await main(args, {
+    ...options,
+    fetchImpl: async (url, request) => {
+      reads += 1;
+      assert.equal(url, `https://api.github.com/repos/${repo}/pulls/7/reviews/1`);
+      assert.equal(request.method, 'GET');
+      assert.equal(new Headers(request.headers).get('authorization'), `token ${entitledToken}`);
+      return Response.json({ ...review, body: exactBody });
+    },
+  });
+  assert.equal(reads, 1);
+  assert.equal(result.backlogRecorded, true);
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 1);
+});
+
+test('an unmanaged Hammer review read prefers GH_TOKEN and falls back to GITHUB_TOKEN', async () => {
+  for (const ghToken of ['explicit-fixture', undefined]) {
+    const env = { GITHUB_TOKEN: 'fallback-fixture', ...(ghToken && { GH_TOKEN: ghToken }) };
+    const result = await fetchHammerReview(repo, 7, 1, {
+      env,
+      fetchImpl: async (_url, request) => {
+        assert.equal(new Headers(request.headers).get('authorization'), `token ${ghToken || env.GITHUB_TOKEN}`);
+        return Response.json(review);
+      },
+    });
+    assert.deepEqual(result, review);
+  }
+});
+
+test('a Hammer review read rejects malformed response payloads', async () => {
+  for (const response of [new Response('<html>proxy error</html>'), Response.json(null), Response.json([])]) {
+    await assert.rejects(fetchHammerReview(repo, 7, 1, {
+      env: { GH_TOKEN: 'fixture-token' },
+      fetchImpl: async () => response,
+    }), /Invalid GitHub response: expected a review object/);
+  }
 });
 
 test('open-PR deferrals become overdue only after the source merges', t => {

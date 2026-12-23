@@ -1,6 +1,6 @@
 import { githubEnvForTarget, githubOwnerTokens } from './github-owner-token.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
-import { parseGhApiHttpEnvelope } from './metered-gh.mjs';
+import { meteredExecFile, parseGhApiHttpEnvelope } from './metered-gh.mjs';
 import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -688,6 +688,8 @@ function buildGhEnv(env = process.env) {
     'TMPDIR',
     'GH_TOKEN',
     'GITHUB_TOKEN',
+    'GH_ENTERPRISE_TOKEN',
+    'GITHUB_ENTERPRISE_TOKEN',
     'GH_CONFIG_DIR',
     'GH_HOST',
     'GITHUB_HOST',
@@ -818,8 +820,8 @@ async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
     const baseUrl = host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
     let timeoutSignal;
     try {
-      const token = auth || (await execFileImpl('gh', ['auth', 'token', '--hostname', host], {
-        env: ghEnv, timeout, killSignal: 'SIGKILL', signal,
+      const token = auth || (await meteredExecFile(execFileImpl, 'gh', ['auth', 'token', '--hostname', host], {
+        env: ghEnv, repoCredentialResolved: true, timeout, killSignal: 'SIGKILL', signal,
       })).stdout.trim();
       const client = createWatcherOctokit({ auth: token });
       timeoutSignal = AbortSignal.timeout(timeout);

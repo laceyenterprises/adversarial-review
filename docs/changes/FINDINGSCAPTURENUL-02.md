@@ -13,8 +13,10 @@ All three cases now reach the merge boundary and persist their advisory
 findings. REST JSON decoding preserves an actual NUL in the body string,
 and the local SQLite capture preserves it through the comparison.
 
-Exact review reads retry transient `gh auth token` failures within the existing
-read retry budget. For GitHub Enterprise hosts, the reader uses the host's
-CLI credential and REST endpoint. GitHub.com uses repository-scoped routing.
+Exact review reads use the shared GitHub CLI meter for `gh auth token` and
+retry transient failures within the existing read retry budget. For GitHub
+Enterprise hosts, the reader uses the host's CLI credential and REST endpoint,
+including Enterprise token environment variables. GitHub.com uses
+repository-scoped routing.
 The exact-head POST extracts only the review ID and commit ID before `gh`
 renders stdout, keeping review body escapes out of the capture receipt.

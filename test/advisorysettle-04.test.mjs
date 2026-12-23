@@ -161,13 +161,14 @@ test('exact review reads retry a timed-out gh token lookup', async t => {
 
 test('enterprise exact review reads skip github.com owner routing', async t => {
   const route = t.mock.method(githubOwnerTokens, 'routedOwner', () => 'sample');
-  const lookup = t.mock.fn(async (command, args) => {
+  const lookup = t.mock.fn(async (command, args, { env }) => {
     assert.equal(command, 'gh');
     assert.deepEqual(args, ['auth', 'token', '--hostname', 'ghe.example.com']);
-    return { stdout: 'enterprise-token\n' };
+    assert.equal(env.GH_ENTERPRISE_TOKEN, 'enterprise-token');
+    return { stdout: `${env.GH_ENTERPRISE_TOKEN}\n` };
   });
   const reviews = await fetchReviewBodiesForHead(lookup, repo, prNumber, H2, {
-    preserveBodyBytes: true, env: { GH_HOST: 'ghe.example.com' },
+    preserveBodyBytes: true, env: { GH_HOST: 'ghe.example.com', GH_ENTERPRISE_TOKEN: 'enterprise-token' },
     fetchImpl: async (url, { headers }) => {
       assert.equal(new URL(url).origin, 'https://ghe.example.com');
       assert.equal(new URL(url).pathname, `/api/v3/repos/${repo}/pulls/${prNumber}/reviews`);

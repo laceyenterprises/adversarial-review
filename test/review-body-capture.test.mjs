@@ -290,8 +290,11 @@ for (const [label, text] of [['a literal Unicode escape', '\\u0000'], ['an actua
           `repos/${pass.repo}/pulls/${pass.prNumber}/reviews`, '--input', '-', '--jq', '{id, commit_id}']);
         storedReview = JSON.stringify({ id: 502, ...JSON.parse(input) });
         const { id, commit_id } = JSON.parse(storedReview);
-        const stdout = JSON.stringify({ id, commit_id }).replaceAll('\\u0000', '^@').replaceAll('\\u001b', '^[');
-        return { stdout, stderr: '' };
+        const renderStdout = json => json.replaceAll('\\u0000', '^@').replaceAll('\\u001b', '^[');
+        const receipt = JSON.stringify({ id, commit_id });
+        assert.notEqual(renderStdout(storedReview), storedReview);
+        assert.equal(renderStdout(receipt), receipt);
+        return { stdout: renderStdout(receipt), stderr: '' };
       },
     }));
     const verifiedBody = JSON.parse(storedReview).body;

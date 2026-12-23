@@ -13,8 +13,8 @@ import { reconcileHammerWriterHold, writerHoldDrainElapsed, writerHoldOpenUnchan
   pageHammerWriterHold, readHammerWriterHold } from './hammer-writer-hold.mjs';
 import { inspectMergeLease, readMergeLeaseHolders } from './merge-lease.mjs';
 import { requiresNonBlockingRemediation } from './effective-policy.mjs';
-import { classifyCheckRollup, missingRequiredContexts } from '../checks-summary.mjs';
-import { startMissingRequiredWorkflows } from '../ci-recovery.mjs';
+import { classifyCheckRollup } from '../checks-summary.mjs';
+import { hasUnreservedMissingRequiredContexts, startMissingRequiredWorkflows } from '../ci-recovery.mjs';
 
 /**
  * MSM-03 — daemon clean-path merge ("Path B").
@@ -756,7 +756,9 @@ async function attemptDaemonCleanMergeInner({
   const preLeaseUnknown = !preEligibility.eligible && isUnknownMergeabilityOnly(preEligibility.reasons);
   const missingOnly = (gate, eligibility) => gate.prState === 'OPEN' && !gate.isDraft
     && eligibility.reasons.length === 1 && eligibility.reasons[0] === 'ci-not-green'
-    && missingRequiredContexts(gate.requiredChecks, dispatchCheckContexts).length > 0;
+    && gate.candidateHead === validatedHead
+    && hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, headSha: validatedHead,
+      rollup: gate.requiredChecks, requiredContexts: dispatchCheckContexts });
   const preLeaseMissing = missingOnly(preLease, preEligibility);
   if (!preEligibility.eligible && !preLeaseUnknown && !preLeaseMissing) {
     const docsReviewRequired = docsFastPath && preLease.candidateHead === validatedHead

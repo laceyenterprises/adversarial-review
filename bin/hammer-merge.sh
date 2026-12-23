@@ -880,6 +880,25 @@ EOF_HAM_PROTECTIVE_PREDECESSORS
   return 0
 }
 
+# Preserve the controller's merge-phase diagnostics during a predicate refresh.
+ham_merge_refresh_predicate() {
+  local HAM_CLOSE_STAGE HAM_PROCEDURE_STEP HAM_PHASE_OUTCOME
+  declare -F ham_close_build_predicate >/dev/null && ham_close_build_predicate
+}
+
+ham_merge_reacquire_lease() {
+  local status=0
+  HAM_LEASE_PROBE_TRANSIENT=0
+  ham_acquire_merge_lease || status=$?
+  if [ "$status" -ne 0 ] && [ "${HAM_LEASE_PROBE_TRANSIENT:-0}" -eq 1 ]; then
+    ham_append_terminal_audit deferred merge-lease-timeout || return 1
+    HAM_PHASE_OUTCOME=parked:merge-lease-timeout
+    return 20
+  fi
+  # Acquisition owns the contention audit and normalizes CLI timeout 75.
+  return "$status"
+}
+
 ham_dispatch_missing_ci() {
   local gate_timeout
   [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ] || return 0
@@ -887,13 +906,12 @@ ham_dispatch_missing_ci() {
   [ "${HAM_PUBLISHED_AUDIT_HEAD:-}" = "$POST_REMEDIATION_SHA" ] || return 0
   jq -e '.dispatchRollup | arrays' "$HAM_GATE_JSON" >/dev/null || return 0
   if [ "${HAM_MERGE_LEASE_HELD:-0}" -ne 1 ]; then
-    ham_acquire_merge_lease || return $?
+    ham_merge_reacquire_lease || return $?
   fi
   [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ] || return 0
-  ham_dispatch_attempted_head="$POST_REMEDIATION_SHA"
   if [ "$ham_wait_only" -eq 1 ] &&
     { [ "${HAM_VERDICT_READY_FILE:-}" != "${HAM_VERDICT_FILE:-}" ] || [ -z "${HAM_VERDICT_READY_FILE:-}" ]; }; then
-    declare -F ham_close_build_predicate >/dev/null && ham_close_build_predicate || return 0
+    ham_merge_refresh_predicate || return 0
   fi
   [ "${HAM_PUBLISHED_AUDIT_HEAD:-}" = "$POST_REMEDIATION_SHA" ] &&
     [ -n "${HAM_VERDICT_READY_FILE:-}" ] && [ "$HAM_VERDICT_READY_FILE" = "$HAM_VERDICT_FILE" ] &&
@@ -910,6 +928,7 @@ ham_dispatch_missing_ci() {
   if [ "$writer_hold" -ne 0 ]; then return 0; fi
   gate_timeout=$((HAM_REMOTE_CI_DEADLINE - $(date +%s)))
   [ "$gate_timeout" -gt 0 ] || return 0
+  ham_dispatch_attempted_head="$POST_REMEDIATION_SHA"
   HAM_DISPATCH_GATE="$HAM_GATE_JSON" HAM_DISPATCH_LEASE="$HAM_MERGE_LEASE_ID" HAM_DISPATCH_BASE="$BASE_BRANCH" \
     /usr/bin/perl -e 'alarm shift; exec @ARGV' "$gate_timeout" "$HAM_NODE_BIN" --input-type=module <<'NODE'
 import { readFileSync } from 'node:fs';
@@ -1105,19 +1124,7 @@ while :; do
 done
 HAM_CI_WAIT_ACTIVE=0
 if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && [ "${HAM_MERGE_LEASE_HELD:-0}" -ne 1 ]; then
-  if ham_acquire_merge_lease; then
-    :
-  else
-    HAM_REACQUIRE_EXIT=$?
-    if [ "${HAM_LEASE_PROBE_TRANSIENT:-0}" -eq 1 ]; then
-      ham_append_terminal_audit deferred merge-lease-timeout || return 1
-      HAM_PHASE_OUTCOME=parked:merge-lease-timeout
-      return 20
-    fi
-    # Acquisition owns the contention audit and normalizes CLI timeout 75 to
-    # parked exit 20. Preserve its outcome instead of appending a failure here.
-    return "$HAM_REACQUIRE_EXIT"
-  fi
+  ham_merge_reacquire_lease || return $?
 fi
 if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files validated-head "$(jq -r '.mergeable // empty' "$HAM_GATE_JSON")" "$(jq -r '.mergeStateStatus // empty' "$HAM_GATE_JSON")"; then
   # Queue service can outlast CI patience. A ready unchanged head can proceed;
@@ -1197,7 +1204,7 @@ if [ "$ham_ci_retry_needs_validation" -eq 1 ] && [ "$HAM_ALREADY_MERGED_VALIDATE
 fi
 if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] &&
   ! jq -e --arg head "$POST_REMEDIATION_SHA" '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null; then
-  if ! declare -F ham_close_build_predicate >/dev/null || ! ham_close_build_predicate ||
+  if ! ham_merge_refresh_predicate ||
     ! jq -e --arg head "$POST_REMEDIATION_SHA" '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null; then
     ham_append_terminal_audit failed-without-merge predicate-not-eligible || true
     ham_release_merge_lease

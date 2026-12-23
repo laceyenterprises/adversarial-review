@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ciRecoveryStateDir, startMissingRequiredWorkflows } from '../src/ci-recovery.mjs';
+import { ciRecoveryStateDir, hasUnreservedMissingRequiredContexts, startMissingRequiredWorkflows } from '../src/ci-recovery.mjs';
 import { rekeyRepositoryValue } from '../src/repository-state-files.mjs';
 import { requiredWorkflowGitHub, workflowFile } from './helpers/required-workflow-fixture.mjs';
 
@@ -21,7 +21,7 @@ function fixture(t) {
     execFileImpl: gh.execFileImpl, logger: { info() {}, warn() {} }, ...extra });
   const receipts = () => readdirSync(ciRecoveryStateDir(rootDir)).map(name =>
     JSON.parse(readFileSync(join(ciRecoveryStateDir(rootDir), name), 'utf8')));
-  return { start, gh, receipts };
+  return { start, gh, receipts, rootDir };
 }
 
 test('selects one literal job in a dispatchable workflow, with one shared start per exact head', async t => {
@@ -39,6 +39,23 @@ test('selects one literal job in a dispatchable workflow, with one shared start 
   assert.deepEqual(gh.posts, [head], 'a stale head has no second start');
   await start({ headSha: next });
   assert.deepEqual(gh.posts, [head, next]);
+});
+
+test('admission reads legacy reservations without moving them and admits other missing contexts', async t => {
+  const { start, rootDir } = fixture(t);
+  const options = { rootDir, repo, prNumber: 7, headSha: head, rollup: [leakScan], requiredContexts: ['unit-tests'] };
+  const current = ciRecoveryStateDir(rootDir);
+  assert.equal(hasUnreservedMissingRequiredContexts(options), true);
+  assert.equal(existsSync(current), false);
+  await start();
+  const legacy = join(rootDir, 'dispatch', 'ci-recovery');
+  mkdirSync(join(rootDir, 'dispatch'), { recursive: true });
+  renameSync(current, legacy);
+  assert.equal(hasUnreservedMissingRequiredContexts(options), false);
+  assert.equal(hasUnreservedMissingRequiredContexts({ ...options, requiredContexts: ['unit-tests', 'integration'] }), true);
+  assert.equal(hasUnreservedMissingRequiredContexts({ ...options, headSha: next }), true);
+  assert.equal(existsSync(current), false);
+  assert.ok(readdirSync(legacy).length > 0);
 });
 
 test('a fork, late report, moved head, or lost lease prevents a start', async t => {

@@ -10,7 +10,7 @@ import { handoffDigest } from './queue-handoff.mjs';
 import { hasCompletedUnknownValidationEvidence, unknownValidationCiGate } from '../ama/local-validation-unknown.mjs';
 import { resolveQueueGitAdapter } from './queue-git.mjs';
 import { verifyQueueDerivation } from './queue-rebase-proof.mjs';
-import { missingRequiredContexts } from '../checks-summary.mjs';
+import { hasUnreservedMissingRequiredContexts } from '../ci-recovery.mjs';
 import { readQueueEvidence } from './queue-read.mjs';
 import { queueWaitMs } from './queue-wait.mjs';
 import { queueTime } from './queue-store.mjs';
@@ -378,8 +378,9 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
     async startRequiredWorkflows({ entry, fence, checks }) {
       if (!startMissingWorkflows) return;
       const requiredContexts = checks.requiredSet.source?.configured ?? [];
-      if (!missingRequiredContexts(checks.results, requiredContexts).length) return;
       if (Date.parse(now()) >= Date.parse(entry.patience.deadline)) return;
+      if (!hasUnreservedMissingRequiredContexts({ rootDir: store.rootDir, repo: entry.lane.repository,
+        prNumber: entry.prNumber, headSha: entry.candidate, rollup: checks.results, requiredContexts })) return;
       current(entry, fence);
       await evaluate(entry, entry.patience.deadline, { fence, checks, requiredContexts });
     },

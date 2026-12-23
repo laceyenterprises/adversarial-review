@@ -60,10 +60,14 @@ function migrateLegacyReservation(rootDir, name, path) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
+function reservationFileName(identity) {
+  return `${createHash('sha256').update(identity).digest('hex')}.json`;
+}
+
 function reservationPath(rootDir, identity) {
   const dir = ciRecoveryStateDir(rootDir);
   mkdirSync(dir, { recursive: true });
-  const name = `${createHash('sha256').update(identity).digest('hex')}.json`;
+  const name = reservationFileName(identity);
   const path = join(dir, name);
   migrateLegacyReservation(rootDir, name, path);
   // Early versions stored only the digest, so their identity cannot be
@@ -74,7 +78,7 @@ function reservationPath(rootDir, identity) {
     for (const alias of repositoryNames(rootDir, repo)) {
       if (alias.toLowerCase() === repo.toLowerCase()) continue;
       const oldIdentity = identity.replace(`:${repo}:`, `:${alias.toLowerCase()}:`);
-      const oldName = `${createHash('sha256').update(oldIdentity).digest('hex')}.json`;
+      const oldName = reservationFileName(oldIdentity);
       if (resolveRepositoryName(rootDir, alias).toLowerCase() !== repo.toLowerCase()
         && (existsSync(join(dir, oldName)) || existsSync(join(legacyCiRecoveryStateDir(rootDir), oldName)))) {
         throw new Error(`Ambiguous legacy CI reservation for reused repository name: ${alias}`);
@@ -220,6 +224,30 @@ function dispatchableWorkflows(tree) {
   });
 }
 
+function requiredWorkflowIdentity(repo, prNumber, headSha, context) {
+  return `required-workflow:${repo.toLowerCase()}:${prNumber}:${headSha.toLowerCase()}:${context.toLowerCase()}`;
+}
+
+// Admission only. Check the legacy locations without migrating them. The
+// dispatch path still owns migration and the exclusive reservation.
+export function hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, headSha, rollup, requiredContexts }) {
+  const missing = missingRequiredContexts(rollup, requiredContexts);
+  if (!missing.length || !rootDir || !/^[\w.-]+\/[\w.-]+$/.test(repo)
+    || !Number.isSafeInteger(prNumber) || !/^[a-f0-9]{40}$/i.test(headSha)) return false;
+  try {
+    const canonical = resolveRepositoryName(rootDir, repo);
+    const aliases = new Set(repositoryNames(rootDir, canonical).map(name => name.toLowerCase()));
+    const isReserved = (name, context) => {
+      const file = reservationFileName(requiredWorkflowIdentity(name, prNumber, headSha, context));
+      return [legacyCiRecoveryStateDir(rootDir), ciRecoveryStateDir(rootDir)].some(dir =>
+        statSync(join(dir, file), { throwIfNoEntry: false }) !== undefined);
+    };
+    return missing.some(context => ![...aliases].some(name => isReserved(name, context)));
+  } catch {
+    return false;
+  }
+}
+
 // One shared at-most-once dispatch budget. Reserve before the POST and retain
 // the reservation even if the response is lost or GitHub refuses the request.
 // Reports from this function are never evidence of green CI.
@@ -244,7 +272,7 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
   repo = resolveRepositoryName(rootDir, repo).toLowerCase();
   headSha = headSha.toLowerCase();
   const requests = missingRequiredContexts(rollup, requiredContexts).map(context => ({
-    context, identity: `required-workflow:${repo}:${prNumber}:${headSha}:${context.toLowerCase()}`,
+    context, identity: requiredWorkflowIdentity(repo, prNumber, headSha, context),
   })).filter(({ identity }) => !readReservation(reservationPath(rootDir, identity)));
   if (!requests.length) return [];
   const [owner, name] = repo.split('/');

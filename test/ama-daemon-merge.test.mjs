@@ -209,18 +209,22 @@ test('daemon starts a missing required workflow under the lease and waits for gr
     const h = makeHarness({ liveGate: { ...liveGate, candidateHead: liveHead } });
     const lease = { leaseId: 'leased', repo: 'o/r', base: 'main', holderPr: 7, holderHead: head };
     let held = false;
+    const acquire = t.mock.fn(() => { held = true; return { acquired: true, lease }; });
     const result = await attemptDaemonCleanMerge(baseArgs(h, { rootDir, hqRoot: rootDir, liveGate,
       validatedHead: head, reviewState: cleanReview({ headSha: head }), requiredCheckContexts: ['unit-tests'],
       getNextAction: () => nextAction, execFileImpl: gh.execFileImpl,
-      acquireLeaseImpl: () => { held = true; return { acquired: true, lease }; },
+      acquireLeaseImpl: acquire,
       inspectMergeLeaseImpl: () => ({ lease: held ? lease : null, holderLiveness: 'live', pastDeadline: false }),
       releaseLeaseImpl: () => { held = false; },
     }));
-    return { result, merges: h.calls.merge };
+    return { result, merges: h.calls.merge, acquisitions: acquire.mock.callCount(), liveReads: h.calls.fetchLiveGate };
   };
   assert.equal((await attempt()).result.reason, 'pending-required-checks');
   assert.deepEqual(gh.posts, [HEAD]);
-  assert.equal((await attempt()).merges, 0, 'a new invocation keeps the existing reservation');
+  const reserved = await attempt();
+  assert.equal(reserved.merges, 0);
+  assert.equal(reserved.acquisitions, 0, 'a reserved context must not reacquire the merge lease');
+  assert.equal(reserved.liveReads, 0, 'a reserved context must not read the in-lease gate');
   assert.equal((await attempt({ checks: [leakScan, unit('FAILURE')] })).merges, 0);
   assert.equal((await attempt({ checks: [leakScan, unit('SUCCESS')], nextAction: null, liveHead: OTHER_HEAD })).merges, 0);
   assert.deepEqual(gh.posts, [HEAD]);

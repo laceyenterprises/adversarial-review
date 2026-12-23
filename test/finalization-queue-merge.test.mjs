@@ -87,8 +87,13 @@ for (const outcome of ['SUCCESS', 'FAILURE', 'moved']) {
     const gh = requiredWorkflowGitHub({ repo: p.entry.lane.repository, head: p.entry.candidate, baseSha: p.entry.exactBase });
     gh.files[0].object.text = gh.files[0].object.text.replace('unit-tests', 'unit');
     const startMissingWorkflows = args => startMissingRequiredWorkflows({ ...args, rootDir: p.f.root, execFileImpl: gh.execFileImpl });
+    const read = t.mock.fn(p.live.read);
+    const verify = t.mock.fn(args => p.options.gitAdapter.verify(args));
+    const check = t.mock.fn(p.options.identitySurface.check);
+    const start = t.mock.fn(startMissingWorkflows);
     const poll = () => createQueueChecksService({ ...p.options,
-      startRequiredWorkflows: p.service({ startMissingWorkflows }).startRequiredWorkflows,
+      startRequiredWorkflows: p.service({ liveAdapter: { read }, gitAdapter: { verify },
+        identitySurface: { check }, startMissingWorkflows: start }).startRequiredWorkflows,
     }).poll({ fence: p.a.fence, entryId: p.entry.entryId });
     p.world.fork = true;
     assert.equal((await poll()).phase, 'waiting-checks');
@@ -99,7 +104,11 @@ for (const outcome of ['SUCCESS', 'FAILURE', 'moved']) {
     assert.deepEqual(gh.posts, []);
     p.world.conclusion = null;
     assert.equal((await poll()).phase, 'waiting-checks');
+    assert.equal(start.mock.callCount(), 1);
+    const preflight = [read, verify, check, start];
+    const before = preflight.map(fn => fn.mock.callCount());
     assert.equal((await poll()).phase, 'waiting-checks', 'a new executor instance retains the dispatch reservation');
+    assert.deepEqual(preflight.map(fn => fn.mock.callCount()), before, 'a reserved context skips dispatch-only preflight');
     assert.deepEqual(gh.posts, [p.entry.candidate]);
     if (outcome === 'moved') p.world.mergedHead = 'f'.repeat(40);
     else p.world.conclusion = outcome;

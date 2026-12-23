@@ -207,7 +207,7 @@ import {
   sameFullReviewHead,
 } from './daemon-merge.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
-import { missingRequiredContexts } from '../checks-summary.mjs';
+import { hasUnreservedMissingRequiredContexts } from '../ci-recovery.mjs';
 import { resolveCloserDispatchHarness, resolveHarnessAfterResolverError } from './harness-fallback.mjs';
 import { codexWorkerAccountPolicy } from '../role-config.mjs';
 import { logCodexWorkerDispatch } from '../codex-account-routing.mjs';
@@ -6779,7 +6779,8 @@ async function maybeDispatchAmaCloserAttempt({
         }
         const requiredCheckContexts = resolveRequiredCheckContextsFromCfg(cfg, { repository: repo });
         if (certifiedPark && verdict.trace?.ciGreen?.conclusion === 'PENDING'
-          && !missingRequiredContexts(prMetadata?.statusCheckRollup, requiredCheckContexts).length) {
+          && !hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, headSha: queuedHead,
+            rollup: prMetadata?.statusCheckRollup, requiredContexts: requiredCheckContexts })) {
           return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
             reason: 'hammer-merge-ready-checks-pending', recoveryWait: true, nextActionShared: sharedNextAction });
         }

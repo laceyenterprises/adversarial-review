@@ -7,7 +7,10 @@ when they hold authority for an otherwise eligible merge head. They find the
 unique workflow that accepts manual dispatch and declares the job's literal
 reported name. A shared durable reservation limits starts per PR head and
 context, including after a lease handoff or restart. The regular check poll
-still requires a green result on the live head before merge.
+still requires a green result on the live head before merge. Once every
+missing context on that head has a reservation, later daemon and queue polls
+skip workflow-start preflight and continue ordinary CI observation. Hammer
+retries temporary pre-dispatch holds within the existing CI wait deadline.
 
 The daemon carries the live base SHA from its GitHub rollup into dispatch
 preflight. A base advance leaves the start available for the next eligible

@@ -146,7 +146,10 @@ sleep() {
         increment=$((${fixtureClockStart} + ${ciWaitSeconds} - ${finalReadLeadSeconds} - value))
       fi ;;
     workflow-*)
-      if [ "$value" -ge $((${fixtureClockStart} + 60)) ]; then
+      # The green case needs another poll after the temporary predicate refusal.
+      local workflow_cutoff=60
+      if [ "$SCENARIO" = workflow-green ]; then workflow_cutoff=180; fi
+      if [ "$value" -ge $((${fixtureClockStart} + workflow_cutoff)) ]; then
         increment=$((${fixtureClockStart} + ${ciWaitSeconds} - value))
       fi ;;
   esac
@@ -247,6 +250,13 @@ source "$FIXTURE_DIR/clock-functions.sh"
 ham_fixture_completion() { :; }
 if [[ "$SCENARIO" = workflow-* ]]; then
   ham_close_build_predicate() {
+    HAM_CLOSE_STAGE=predicate
+    export HAM_PROCEDURE_STEP=predicate
+    HAM_PHASE_OUTCOME=predicate-build-failed
+    if [ "$SCENARIO" = workflow-green ] && [ ! -f "$FIXTURE_DIR/predicate-refused-once" ]; then
+      touch "$FIXTURE_DIR/predicate-refused-once"
+      return 1
+    fi
     HAM_VERDICT_FILE="$FIXTURE_DIR/refreshed-verdict"
     HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
     "$REAL_NODE" "$FIXTURE_HELPER" initial-predicate > "$HAM_VERDICT_FILE"
@@ -309,8 +319,14 @@ if [[ "$SCENARIO" = prepredicate-* || "\${FIXTURE_WAIT_ONLY:-0}" = 1 ]]; then
   else
     export HAM_PUSHED_HEAD="$HAM_PRODUCED_HEAD"
   fi
+  HAM_CLOSE_STAGE=ci-wait
+  export HAM_PROCEDURE_STEP=ci-wait
   source "$FIXTURE_DIR/hammer-merge.sh" --wait-ci
   status=$?
+  if [ "$SCENARIO" = workflow-green ]; then
+    [ -f "$FIXTURE_DIR/predicate-refused-once" ] &&
+      [ "$HAM_CLOSE_STAGE" = ci-wait ] && [ "$HAM_PROCEDURE_STEP" = ci-wait ] || exit 99
+  fi
   echo "wait=$status outcome=$HAM_PHASE_OUTCOME remote=\${HAM_REMOTE_CI_STATUS:-} held=$HAM_MERGE_LEASE_HELD"
   [ "$status" -eq 0 ] || exit "$status"
   "$REAL_NODE" -e 'require("node:fs").writeFileSync(process.env.FIXTURE_DIR+"/exported-head", process.env.POST_REMEDIATION_SHA)'

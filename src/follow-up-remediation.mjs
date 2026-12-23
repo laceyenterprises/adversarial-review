@@ -37,7 +37,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { resolveDeployCheckout } from './deploy-root.mjs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { loadAppSdkConnect } from './app-sdk-loader.mjs';
@@ -772,10 +772,19 @@ function remediationWorkspaceRootCandidates(rootDir, env = process.env) {
   return [...candidates];
 }
 
-function isLegitimateStoredWorkspaceRoot(rootDir, absolutePath, env = process.env) {
+function isLegitimateStoredWorkspaceRoot(rootDir, absolutePath, env, hqWorker) {
   const allowedRoots = remediationWorkspaceRootCandidates(rootDir, env);
   if (allowedRoots.some((candidate) => isPathInsideOrEqual(candidate, absolutePath))) {
     return true;
+  }
+  const hqRoot = String(env.HQ_ROOT || '').trim();
+  if (hqRoot && hqWorker?.dispatchMode === 'hq' && hqWorker.workerClass === KB_WORKER_CLASS
+    && isAbsolute(hqWorker.workspaceDir || '') && dirname(resolve(hqWorker.workspaceDir)) === absolutePath) {
+    const workersRoot = resolve(hqRoot, 'workers');
+    if (dirname(absolutePath) === workersRoot
+      && resolveRealPath(absolutePath) === join(resolveRealPath(resolve(hqRoot)), 'workers', basename(absolutePath))) {
+      return true;
+    }
   }
   return hasPathSuffixSegments(absolutePath, HQ_REMEDIATION_WORKSPACE_SEGMENTS);
 }
@@ -962,6 +971,7 @@ function resolveStoredWorkspaceRoot(rootDir, storedPath, {
   allowMissing = true,
   env = process.env,
   log = console,
+  hqWorker = null,
 } = {}) {
   if (!storedPath) {
     return null;
@@ -971,7 +981,7 @@ function resolveStoredWorkspaceRoot(rootDir, storedPath, {
   const absolutePath = isAbsolute(value)
     ? resolve(value)
     : resolveJobRelativePath(rootDir, value, { label: 'workspaceRoot', allowMissing });
-  if (!isLegitimateStoredWorkspaceRoot(rootDir, absolutePath, env)) {
+  if (!isLegitimateStoredWorkspaceRoot(rootDir, absolutePath, env, hqWorker)) {
     log.warn?.(
       `[follow-up-remediation] Ignoring persisted workspaceRoot outside allowed remediation roots: ${absolutePath}`
     );
@@ -1041,9 +1051,11 @@ function buildReconciliationPaths(rootDir, job) {
     launchRequestId: replyStorageKey,
   });
   const storedWorkspaceRoot = worker.workspaceRoot || job.workspaceRoot || null;
-  const workspaceRootDir = resolveStoredWorkspaceRoot(rootDir, storedWorkspaceRoot)
+  const storedWorkspaceDir = job.workspaceDir || worker.workspaceDir || null;
+  const hqWorker = worker.workspaceRoot && storedWorkspaceDir === worker.workspaceDir ? worker : null;
+  const workspaceRootDir = resolveStoredWorkspaceRoot(rootDir, storedWorkspaceRoot, { hqWorker })
     || resolveRemediationWorkspaceRoot({ rootDir });
-  const workspaceDir = resolveWorkerStoredPath(rootDir, job.workspaceDir || worker.workspaceDir || null, {
+  const workspaceDir = resolveWorkerStoredPath(rootDir, storedWorkspaceDir, {
     label: 'workspaceDir',
     workspaceRootDir,
   });
@@ -4206,6 +4218,7 @@ export {
   resolveAdversarialReviewAppMode,
   shouldUseHqIntegration,
   resolveJobRelativePath,
+  buildReconciliationPaths,
   resolveStoredWorkspaceRoot,
   resolveWorkerStoredPath,
   resolveReplyStorageKey,

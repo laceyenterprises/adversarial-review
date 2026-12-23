@@ -75,6 +75,7 @@ import {
   resetOAuthPreflightCache,
   resolveClaudeCodeCliPath,
   resolveJobRelativePath,
+  buildReconciliationPaths,
   resolveStoredWorkspaceRoot,
   resolveWorkerStoredPath,
   resolveReplyStorageKey,
@@ -9036,11 +9037,38 @@ test('consumeNextFollowUpJob dispatches gemini through broker-backed hq without 
   }
 });
 
-for (const recoveredModel of ['codex', 'gemini', 'remediator-gemini']) {
+test('KB HQ reconciliation rejects absolute workspaces outside the allowed roots', async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'kb-remediation-reconcile-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const hqRoot = path.join(rootDir, 'hq');
+  const workerRoot = path.join(hqRoot, 'workers', 'iq-prupdate-sample-kb-fixture-72');
+  const outsideRoot = path.join(rootDir, 'outside');
+  mkdirSync(outsideRoot);
+  mkdirSync(path.dirname(workerRoot), { recursive: true });
+  symlinkSync(outsideRoot, workerRoot, 'dir');
+
+  await withHqRootEnv(hqRoot, () => {
+    for (const workspaceRoot of [outsideRoot, workerRoot]) {
+      const workspaceDir = path.join(workspaceRoot, 'sample-kb');
+      const job = makeJob({ repo: 'sample/sample-kb', workspaceDir, remediationWorker: {
+        dispatchMode: 'hq', dispatchId: 'dispatch_kb_fixture', workerClass: 'iq', workspaceRoot, workspaceDir,
+      } });
+      assert.throws(() => buildReconciliationPaths(rootDir, job), {
+        message: 'Invalid workspaceDir: absolute path escapes remediation workspace root',
+      });
+    }
+  });
+});
+
+for (const recoveredModel of ['codex', 'gemini', 'remediator-gemini', 'iq']) {
 test(`reconcileFollowUpJob recovers ${recoveredModel} HQ remediation across daemon bounce and completes from its reply`, async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'adversarial-review-'));
-  const { claimed } = makeQueuedJob(rootDir, { prNumber: 72, linearTicketId: 'TKT-272' });
+  const isKb = recoveredModel === 'iq';
+  const { claimed } = makeQueuedJob(rootDir, {
+    prNumber: 72, linearTicketId: 'TKT-272', ...(isKb ? { repo: 'sample/sample-kb' } : {}),
+  });
   const hqRoot = path.join(rootDir, 'hq');
+  const kbWorkspaceRoot = path.join(hqRoot, 'workers', 'iq-prupdate-sample-kb-fixture-72');
   const { replyPath } = prepareCanonicalReply(rootDir, claimed.job, { hqRoot });
   const promptPath = path.join(rootDir, 'data', 'follow-up-jobs', 'workspaces', claimed.job.jobId, '.adversarial-follow-up', 'prompt.md');
   mkdirSync(path.dirname(promptPath), { recursive: true });
@@ -9051,14 +9079,16 @@ test(`reconcileFollowUpJob recovers ${recoveredModel} HQ remediation across daem
     spawnedAt: '2026-04-21T10:01:00.000Z',
     worker: {
       model: recoveredModel,
-      ...(recoveredModel !== 'codex' ? { workerClass: 'remediator-gemini' } : {}),
+      ...(recoveredModel !== 'codex' ? { workerClass: isKb ? 'iq' : 'remediator-gemini' } : {}),
       state: 'spawned',
       dispatchMode: 'hq',
       completionShape: 'branch-push',
       launchRequestId: 'lrq_arp04_recovery',
       dispatchId: 'dispatch_arp04_recovery',
       hqRoot,
-      workspaceDir: path.join(hqRoot, 'adversarial-review', 'follow-up-workspaces', claimed.job.jobId),
+      ...(isKb
+        ? { workspaceRoot: kbWorkspaceRoot, workspaceDir: path.join(kbWorkspaceRoot, 'sample-kb') }
+        : { workspaceDir: path.join(hqRoot, 'adversarial-review', 'follow-up-workspaces', claimed.job.jobId) }),
       promptPath,
       replyPath,
       outputPath: null,

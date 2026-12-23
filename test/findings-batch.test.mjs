@@ -126,6 +126,19 @@ ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'
   }
 });
 
+test('a project-root finding waits when there are no pack slugs to check', async t => {
+  const { runFindingBatches } = await import('../src/findings-batch.mjs');
+  const { rootDir, db, pass } = fixture(t);
+  pass(1, body.replace('src/result.mjs', 'projects/INDEX.md'));
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+  const readPackLiveness = t.mock.fn(async () => []);
+  await runFindingBatches({ db, rootDir, day: '2026-01-02', now: fixtureNow,
+    env: { HQ_ROOT: rootDir }, readPackLiveness });
+  assert.equal(readPackLiveness.mock.callCount(), 0);
+  assert.deepEqual(db.prepare('SELECT batch_id, live_pack_deferred FROM finding_backlog').all()
+    .map(row => ({ ...row })), [{ batch_id: null, live_pack_deferred: 1 }]);
+});
+
 test('batch jobs own advisory-only and mixed feedback, and durably record applied or declined advice', async t => {
   const { claimFindingBatches, settleFindingBatch, runFindingBatches } = await import('../src/findings-batch.mjs');
   for (const mixed of [false, true]) for (const applied of [false, true]) {

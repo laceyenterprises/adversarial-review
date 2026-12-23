@@ -200,6 +200,7 @@ async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs
   }
   const inactivePacks = new Map();
   for (const [repo, paths] of repos) {
+    if (paths.size === 0) continue;
     try {
       const verdicts = await readPackLiveness({ repo, plannedSpecPaths: [...paths], env, logger });
       if (!Array.isArray(verdicts)) continue;
@@ -207,8 +208,11 @@ async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs
         slugs: new Set(verdicts.filter(pack => pack.live === false).map(pack => pack.slug)),
         complete: verdicts.length === paths.size && verdicts.every(pack => typeof pack.live === 'boolean'),
       });
-    } catch {
-      logger.warn?.(`[finding-batch] pack liveness unavailable for ${repo}`);
+    } catch (error) {
+      const reason = error?.code === 'DEFAULT_BRANCH_SHA_UNAVAILABLE' ? 'default branch SHA unavailable'
+        : error?.timedOut || error?.killed || error?.code === 'ETIMEDOUT' ? 'liveness read timed out'
+        : 'liveness read failed';
+      logger.warn?.(`[finding-batch] pack liveness unavailable for ${repo}: ${reason}`);
     }
   }
   return inactivePacks;
@@ -219,8 +223,10 @@ async function readDefaultBranchPackLiveness({ repo, plannedSpecPaths, env, logg
   const { stdout } = await execGhWithRetry({ env, log: logger, args: ['api', `repos/${repo}/commits/HEAD`, '--jq', '.sha'],
     timeoutMs: loadAwareTimeoutMs(15_000) });
   const baseRef = stdout.trim();
-  if (!/^[a-f0-9]{40}$/i.test(baseRef)) throw Error('default branch SHA unavailable');
-  return resolveSpecEditPackLiveness({ repo, baseRef, changedPaths: [], plannedSpecPaths });
+  if (!/^[a-f0-9]{40}$/i.test(baseRef)) {
+    throw Object.assign(new Error('default branch SHA unavailable'), { code: 'DEFAULT_BRANCH_SHA_UNAVAILABLE' });
+  }
+  return resolveSpecEditPackLiveness({ repo, baseRef, changedPaths: [], plannedSpecPaths, env, logger });
 }
 
 // Immediate assignment is the CAS: every open finding gets one durable owner,

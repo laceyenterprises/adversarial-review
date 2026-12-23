@@ -587,6 +587,8 @@ defaults to `0` and is set to `1` when a claim defers the finding. Deferred
 findings stay unowned and eligible after the merge-age window expires.
 Files directly under `projects/` have no pack slug and also wait when the
 repository's liveness observation is unavailable.
+A repository with only root-level project findings has no pack slugs to check,
+so those findings wait without a liveness request.
 `finding_batches.deferred_findings_json` is a nullable snapshot of the same
 repository's deferred finding IDs and paths. Both worker prompts use it, and
 the publication prompt asks the publisher to include the list in the PR body.

@@ -6,6 +6,10 @@ claim can pick up their findings after the resolver confirms the pack is
 inactive, including after the normal merge-age window. The prepare and
 publication prompts carry the deferred findings so the PR body can list them.
 
+A repository with only root-level `projects/` findings defers them without a
+GitHub probe. Plan and tree reads use the batch caller’s GitHub environment and
+logger, and liveness read failures include a bounded diagnostic.
+
 The read-only investigation used `resolveSpecEditPackLiveness` in
 `src/live-pack-cross-edit.mjs`, which the hammer calls from
 `bin/guard-forbidden-paths.mjs`. The worker's scoped observation was disabled,

@@ -73,12 +73,23 @@ if (args[0] === 'advance-base') {
     (['pending', 'ci-clean-pending'].includes(process.env.SCENARIO) && state.checkReads === 1);
   if (process.env.SCENARIO === 'ci-absent-conflict-moved') state.head = state.foreign;
   const absentConflict = process.env.SCENARIO.startsWith('ci-absent-conflict');
-  const checks = absentConflict || process.env.SCENARIO === 'initial-unknown' ? [] : [{ name: 'fixture-test', status: pending ? 'IN_PROGRESS' : 'COMPLETED',
+  let checks = absentConflict || process.env.SCENARIO === 'initial-unknown' ? [] : [{ name: 'fixture-test', status: pending ? 'IN_PROGRESS' : 'COMPLETED',
     conclusion: pending ? null : 'SUCCESS' }];
+  const outcome = process.env.SCENARIO === 'workflow-new' ? 'green'
+    : process.env.SCENARIO.startsWith('workflow-') ? process.env.SCENARIO.slice('workflow-'.length) : null;
+  const requiredContexts = outcome ? ['unit-tests'] : [];
+  if (outcome) {
+    checks = [{ name: 'leak-scan', conclusion: 'SUCCESS' }];
+    if (outcome === 'reported') checks.push({ name: 'unit-tests', status: 'QUEUED' });
+    if (state.dispatchHead && outcome === 'moved') state.head = state.foreign;
+    if (state.dispatchHead && ['green', 'red'].includes(outcome)) {
+      checks.push({ name: 'unit-tests', conclusion: outcome === 'green' ? 'SUCCESS' : 'FAILURE' });
+    }
+  }
   const mergeStateStatus = process.env.SCENARIO === 'initial-unknown' ? 'UNKNOWN' : process.env.SCENARIO.startsWith('ci-clean-') ? 'CLEAN' : state.behind ? 'BEHIND' : 'CLEAN';
   const mergeable = process.env.SCENARIO === 'initial-unknown' ? 'UNKNOWN' : !state.retried && (process.env.SCENARIO === 'ci-disjoint-conflict' || absentConflict) ? 'CONFLICTING' : 'MERGEABLE';
   const verdict = evaluateMergeEligibility({ verdict: 'settled-success', leaseHeld: true,
-    requiredChecks: checks, branchProtectionRequired: process.env.HAM_BRANCH_PROTECTION_REQUIRED === 'true', mergeable,
+    requiredChecks: checks, requiredCheckContexts: requiredContexts, branchProtectionRequired: process.env.HAM_BRANCH_PROTECTION_REQUIRED === 'true', mergeable,
     requiresUpToDateBranch: process.env.HAM_REQUIRES_UP_TO_DATE !== '0',
     mergeStateStatus, prState: 'OPEN', labels: [], candidateHead: state.head, validatedHead: expected });
   log('checks', { at: Number(readFileSync(join(dir, 'clock'), 'utf8')), head: expected, held: existsSync(join(dir, 'lease-held')), conclusion: classifyCheckRollup(checks) });
@@ -93,13 +104,17 @@ if (args[0] === 'advance-base') {
   save();
   console.log(JSON.stringify({ ok: verdict.eligible, reasons: verdict.reasons, state: 'OPEN',
     headMatches: state.head === expected, liveHead: state.head, expectedHead: expected,
-    checksConclusion: classifyCheckRollup(checks), mergeable, mergeStateStatus, reviewValidatedAt: '2026-01-01T00:00:00Z' }));
+    checksConclusion: classifyCheckRollup(checks, { requiredContexts }), mergeable, mergeStateStatus,
+    ...(outcome && { requiredContexts, baseSha: state.base,
+      ...(!checks.some(check => check.name === 'unit-tests') && { dispatchRollup: checks }) }),
+    reviewValidatedAt: '2026-01-01T00:00:00Z' }));
 } else if (args[0] === 'initial-predicate') {
   const at = Number(readFileSync(join(dir, 'clock'), 'utf8'));
   if (process.env.SCENARIO === 'prepredicate-green') assert.ok(at >= 1700000060);
   assert.ok(existsSync(join(dir, 'lease-held')));
   log('initial-predicate', { at, head: state.head });
-  console.log(JSON.stringify({ eligible: true,
+  const workflowPending = process.env.SCENARIO.startsWith('workflow-') && !state.dispatchHead;
+  console.log(JSON.stringify({ eligible: !workflowPending, ...(workflowPending && { reasons: ['ci-not-green'] }),
     trace: { headMatch: { current: state.head }, branchProtection: { required: false } } }));
 } else if (args[0] === 'predicate') {
   const { hammerRangeMatches } = await import('../../src/ama/hammer-head-validation.mjs');
@@ -125,7 +140,21 @@ if (args[0] === 'advance-base') {
 } else if (args[0] === 'gh') {
   args.shift();
   log('gh', args);
-  if (args[0] === 'api' && args[1] === 'graphql' && args.some(arg => arg.includes('updatePullRequestBranch'))) {
+  if (args[0] === 'api' && args.includes('--hostname') && process.env.SCENARIO.startsWith('workflow-')) {
+    const { requiredWorkflowGitHub, workflowFile } = await import('../helpers/required-workflow-fixture.mjs');
+    const gh = requiredWorkflowGitHub({ repo: 'fixture/repo', head: state.head, baseSha: state.base });
+    if (process.env.SCENARIO === 'workflow-fork') gh.fork = true;
+    if (process.env.SCENARIO === 'workflow-missing') gh.files = [];
+    if (process.env.SCENARIO === 'workflow-ambiguous') gh.files.push(workflowFile('other.yml'));
+    const { stdout } = await gh.execFileImpl('gh', args);
+    if (gh.posts.length) {
+      assert.ok(existsSync(join(dir, 'lease-held')));
+      state.dispatchHead = gh.posts[0];
+      log('required-workflow', state.dispatchHead);
+      save();
+    }
+    console.log(stdout);
+  } else if (args[0] === 'api' && args[1] === 'graphql' && args.some(arg => arg.includes('updatePullRequestBranch'))) {
     assert.ok(args.some(arg => arg.includes('updateMethod: REBASE')));
     assert.ok(args.includes(`head=${state.head}`));
     assert.ok(args.includes('id=synthetic-pr'));

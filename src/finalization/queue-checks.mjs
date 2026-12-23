@@ -35,7 +35,7 @@ export function createQueueInfrastructurePageAdapter({ deliverAlert, env }) {
   } };
 }
 
-export function createQueueChecksService({ store, owner, checkReader, liveAdapter, gitAdapter, pageAdapter,
+export function createQueueChecksService({ store, owner, checkReader, liveAdapter, gitAdapter, pageAdapter, startRequiredWorkflows,
   now = () => new Date().toISOString(), load } = {}) {
   const receipts = resolveQueueAdmissionAdapters(store);
   // Initial reads and post-expiry bookkeeping must never borrow the connection's
@@ -158,6 +158,9 @@ export function createQueueChecksService({ store, owner, checkReader, liveAdapte
       if (classified.kind === 'red' || classified.reason === 'queue-branch-policy-unsupported') {
         const result = progress(entry, fence, 'returned-to-closer', classified.reason, { checks });
         await release(fence); return result;
+      }
+      if (!expired && classified.reason.startsWith('missing-required-check:')) {
+        await startRequiredWorkflows?.({ entry, fence, checks });
       }
       if (expired || Date.parse(now()) >= Date.parse(entry.patience.deadline)) return park(entry, fence, classified.reason, checks);
       return progress(entry, fence, 'waiting-checks', classified.reason, { checks });

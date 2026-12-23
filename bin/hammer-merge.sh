@@ -208,6 +208,11 @@ fi
 
 # Wait-only mode establishes no merge authority. The full predicate remains
 # mandatory on the subsequent normal invocation.
+ham_verdict_allows_ci_wait() {
+  jq -e --arg head "$POST_REMEDIATION_SHA" '
+    .trace.headMatch.current == $head and
+    (.eligible == true or .reasons == ["ci-not-green"])' "$HAM_VERDICT_FILE" >/dev/null 2>&1
+}
 if [ "$ham_wait_only" -eq 0 ]; then
 # ama-check exits zero for both eligible and ineligible verdicts. Require its
 # exact-head decision and the successful in-lease audit publish independently.
@@ -224,8 +229,7 @@ if [ "${HAM_PUBLISHED_AUDIT_HEAD:-}" != "${POST_REMEDIATION_SHA:-}" ] || [ -z "$
   ham_release_merge_lease
   return 20
 fi
-if ! jq -e --arg head "$POST_REMEDIATION_SHA" \
-  '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null 2>&1; then
+if ! ham_verdict_allows_ci_wait; then
   echo "HAM hard-blocker: predicate is not eligible for the validated head" >&2
   ham_append_terminal_audit failed-without-merge predicate-not-eligible || true
   ham_release_merge_lease
@@ -370,17 +374,18 @@ ham_refresh_github_gate_once() {
   /usr/bin/perl -e 'alarm shift; exec @ARGV' "$gate_timeout" "$HAM_NODE_BIN" --input-type=module <<'NODE' > "$HAM_GATE_JSON"
 import { fetchHammerPr } from '<<ROOT_DIR>>/src/hammer-pr-read.mjs';
 import { createHistoryReader } from '<<ROOT_DIR>>/src/ama/history-reader.mjs';
-import { fetchCiCost } from '<<ROOT_DIR>>/src/ama/ci-cost.mjs';
+import { ciCostMode, fetchCiCost } from '<<ROOT_DIR>>/src/ama/ci-cost.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '<<ROOT_DIR>>/src/ama/effective-policy.mjs';
 import { execGhWithRetry } from '<<ROOT_DIR>>/src/gh-cli.mjs';
 import { evaluateMergeEligibility } from '<<ROOT_DIR>>/src/ama/merge-eligibility.mjs';
 import { externalContributionBlockReason } from '<<ROOT_DIR>>/src/watcher-title-guardrails.mjs';
-import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from '<<ROOT_DIR>>/src/checks-summary.mjs';
+import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems, missingRequiredContexts } from '<<ROOT_DIR>>/src/checks-summary.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { closerReviewProof } from '<<ROOT_DIR>>/src/ama/closer-review-proof.mjs';
 import { tenureHeadNeedsReview } from '<<ROOT_DIR>>/src/pr-tenure.mjs';
 import { resolveRequiredCheckContextsFromCfg } from '<<ROOT_DIR>>/src/ama/required-check-contexts.mjs';
+import { isMergeDisabledForRepository } from '<<ROOT_DIR>>/src/merge-disabled-repositories.mjs';
 import { finalizedUnknownDefersToCi, readUnknownValidationReceipt, unknownValidationCiGate } from '<<ROOT_DIR>>/src/ama/local-validation-unknown.mjs';
 
 const repo = '<<REPO>>';
@@ -392,7 +397,8 @@ const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: '<<ROOT_DIR>>', repo, p
 // MRQ-20: a declared required context that has not reported reads PENDING.
 const requiredContexts = resolveRequiredCheckContextsFromCfg(cfg, { repository: repo });
 const rollup = await fetchHammerPr(repo, prNumber, { withReviews: snapshot =>
-  reviewProofRequired && classifyCheckRollup(snapshot.checks || [], { requiredContexts }) === 'SUCCESS'
+  reviewProofRequired && (classifyCheckRollup(snapshot.checks || [], { requiredContexts }) === 'SUCCESS'
+    || missingRequiredContexts(snapshot.checks, requiredContexts).length > 0)
     && snapshot.state === 'OPEN' && snapshot.headSha === expectedHead,
 });
 const checks = Array.isArray(rollup.checks)
@@ -435,6 +441,9 @@ const mergeable = String(rollup.mergeable || '').toUpperCase() === 'MERGEABLE';
 const notBehind = String(rollup.mergeStateStatus || '').toUpperCase() !== 'BEHIND';
 const state = String(rollup.state || '').toUpperCase();
 const open = state === 'OPEN';
+const missing = open && headMatches && rollup.isDraft === false && rollup.title?.trim()
+  && cfg?.autonomousMergeExecutionEnabled !== false && !isMergeDisabledForRepository(cfg, repo)
+  && missingRequiredContexts(rollup.checks ?? rollup.statusCheckRollup, requiredContexts).length > 0;
 // MSM-02: checks, mergeability and head matching use the shared predicate.
 // The shell holds the lease and ama-check established the verdict upstream.
 // HAMLATEAUDIT-01 also rechecks that verdict's review evidence here: unchanged
@@ -445,16 +454,17 @@ const open = state === 'OPEN';
 // BEHIND-but-MERGEABLE validated head is eligible instead of forcing a
 // churn-inducing rebase. Fail closed: any value other than '0' keeps the block.
 const requiresUpToDateBranch = process.env.HAM_REQUIRES_UP_TO_DATE !== '0';
-const ciCost = checksConclusion === 'SUCCESS' ? await fetchCiCost({ repo, prNumber, headSha: expectedHead, rootDir: '<<ROOT_DIR>>',
+const ciCost = checksConclusion === 'SUCCESS' || (missing && ciCostMode() === 'blocking') ? await fetchCiCost({ repo, prNumber, headSha: expectedHead, rootDir: '<<ROOT_DIR>>',
   get: createHistoryReader(),
 }) : null;
 let terminalReviewProof = null;
 let reviewValidatedAt = null;
 let terminalHeadAuthority = null;
-if (reviewProofRequired && checksConclusion === 'SUCCESS' && open && headMatches) {
+if (reviewProofRequired && (checksConclusion === 'SUCCESS' || missing) && open && headMatches) {
   const verdict = JSON.parse(readFileSync(process.env.HAM_REVIEW_VERDICT_FILE, 'utf8'));
   reviewValidatedAt = verdict.trace?.hamTerminalRemediation?.auditComment?.createdAt ?? null;
-  if (verdict.eligible === true && verdict.trace?.hamTerminalRemediation?.ok === true) {
+  if ((verdict.eligible === true || (verdict.reasons?.length === 1 && verdict.reasons[0] === 'ci-not-green'))
+    && verdict.trace?.hamTerminalRemediation?.ok === true) {
     terminalHeadAuthority = verdict.trace?.headMatch?.terminalAuthority ?? null;
   }
   terminalReviewProof = await closerReviewProof({
@@ -513,11 +523,16 @@ console.log(JSON.stringify({
   expectedHead,
   liveHead: rollup.headSha || rollup.headRefOid || null,
   baseRefName: rollup.baseRefName || null,
+  baseSha: rollup.baseRefOid || null,
   mergeable: rollup.mergeable || null,
   mergeStateStatus: rollup.mergeStateStatus || null,
   checksCount: checks.length,
   checksConclusion,
   requiredContexts,
+  ...(missing && eligibility.reasons.every(reason => reason === 'ci-not-green' || reason === 'stale-review-head')
+    ? { dispatchRollup: latestCheckRollupItems(checks).map(
+      ({ __typename, name, context, status, conclusion, state }) => ({ __typename, name, context, status, conclusion, state })) }
+    : {}),
   localValidationUnknown: unknownValidation,
   badChecks,
 }, null, 2));
@@ -697,359 +712,7 @@ ham_validate_ci_retry() {
   HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
 }
 
-# The hammer does NOT run a local test battery or the PPH pre-push CI mirror as a
-# merge gate. GitHub required checks are the SOLE CI authority: the poll loop
-# below waits (bounded) for the required gate to go green on this exact head and
-# never merges a red or not-yet-green gate. Set the audit status once so the
-# localCiStatus audit-JSON sites populate an honest value.
-HAM_LOCAL_CI_STATUS=local-battery-skipped-github-required-gate-authoritative
-
-if [ "${HAM_CI_WAIT_HEAD:-}" != "$POST_REMEDIATION_SHA" ]; then
-  HAM_REMOTE_CI_STARTED_AT=""
-  HAM_CI_BASE_RETRY=0
-fi
-HAM_CI_WAIT_ACTIVE=0
-# Scale once and share one absolute deadline across pre-predicate/merge and rebase.
-if [ -z "${HAM_REMOTE_CI_STARTED_AT:-}" ]; then
-HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS=$("$HAM_NODE_BIN" <<ROOT_DIR>>/bin/load-aware-timeout.mjs "$HAM_REMOTE_CI_WAIT_SECONDS" 2>/dev/null || true)
-case "$HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS" in
-  ''|*[!0-9]*|0) HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS="$HAM_REMOTE_CI_WAIT_SECONDS" ;;
-esac
-HAM_REMOTE_CI_STARTED_AT=$(date +%s)
-HAM_REMOTE_CI_DEADLINE=$(( HAM_REMOTE_CI_STARTED_AT + HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS ))
-fi
-HAM_CI_WAIT_HEAD="$POST_REMEDIATION_SHA"
-if [ "$ham_review_wait" -eq 1 ]; then
-  local ham_conflict_progress="" ham_conflict_since=0 ham_next_conflict_progress ham_review_now
-  local ham_conflict_idle_seconds=120
-  HAM_PHASE_OUTCOME=required-checks-pending
-  echo "HAM remote CI: waiting for required checks on ${POST_REMEDIATION_SHA}" >&2
-  while [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ]; do
-    if ham_refresh_github_gate_once "$HAM_REMOTE_CI_DEADLINE"; then
-      if ! jq -e '(.headMatches or .previousHead) and .open' "$HAM_GATE_JSON" >/dev/null; then
-        HAM_PHASE_OUTCOME=head-changed
-        break
-      fi
-      case "$(jq -r '.conclusion' "$HAM_GATE_JSON")" in
-        SUCCESS) HAM_PHASE_OUTCOME=ci-settled; break ;;
-        PENDING)
-          ham_next_conflict_progress=$(jq -r '
-            select(.headMatches == true and .open == true)
-            | .conflictProgress | strings | select(test("^[a-f0-9]{64}$"))' "$HAM_GATE_JSON")
-          ham_review_now=$(date +%s)
-          if [ "$ham_next_conflict_progress" != "$ham_conflict_progress" ]; then
-            ham_conflict_progress="$ham_next_conflict_progress"
-            ham_conflict_since="$ham_review_now"
-          elif [ -n "$ham_conflict_progress" ] \
-            && [ "$((ham_review_now - ham_conflict_since))" -ge "$ham_conflict_idle_seconds" ]; then
-            echo 'HAM remote CI: conflicting published head made no check progress; proceeding to exact-head review handoff' >&2
-            break
-          fi ;;
-        null) echo 'HAM remote CI: no required contexts declared for this repository' >&2; break ;;
-        *) HAM_PHASE_OUTCOME=github-gate-red; break ;;
-      esac
-    else
-      ham_conflict_progress=""
-    fi
-    ham_wait_for_check_poll "$HAM_REMOTE_CI_DEADLINE" || break
-    # The next gate read performs the actual poll using this cadence.
-    HAM_LAST_CHECK_POLL_AT=0
-  done
-  rm -f "$HAM_GATE_JSON"
-  [ "$HAM_PHASE_OUTCOME" = ci-settled ]
-  return $?
-fi
-while :; do
-HAM_REMOTE_CI_STATUS=waiting
-HAM_CI_WAIT_ACTIVE=1
-HAM_REMOTE_CI_GATE_READ_FAILURES=0
-# The first wait is lease-free. The single retry retains its acquired lease
-# through CI so another cooperating merger cannot overtake it.
-HAM_ALREADY_MERGED_VALIDATED_HEAD=0
-if [ "$HAM_CI_BASE_RETRY" -eq 0 ] && [ "${HAM_CI_SETTLED_HEAD:-}" != "$POST_REMEDIATION_SHA" ]; then
-  ham_release_merge_lease --yield || return 1
-fi
-while :; do
-  if [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
-    ham_ci_timeout
-    return 20
-  fi
-  HAM_REQUIRED_CHECKS_WAITED_SECONDS=$(( $(date +%s) - HAM_REMOTE_CI_STARTED_AT ))
-  if ! ham_refresh_github_gate; then
-    if [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
-      ham_ci_timeout
-      return 20
-    fi
-    HAM_REMOTE_CI_GATE_READ_FAILURES=$((HAM_REMOTE_CI_GATE_READ_FAILURES + 1))
-    HAM_REMOTE_CI_STATUS=gate-read-transient-failure
-    if [ "$HAM_REMOTE_CI_GATE_READ_FAILURES" -ge "$HAM_REMOTE_CI_GATE_READ_FAILURE_LIMIT" ] || [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
-      echo "HAM hard-blocker: unable to read GitHub gate through src/github-api.mjs adapter after ${HAM_REMOTE_CI_GATE_READ_FAILURES} consecutive failures" >&2
-      ham_append_terminal_audit failed-without-merge github-gate-read-failed || true
-      ham_mark_merge_lease_retryable_abort github-gate-read-failed
-      ham_release_merge_lease
-      return 1
-    fi
-    echo "HAM remote CI: transient GitHub gate read failure ${HAM_REMOTE_CI_GATE_READ_FAILURES}/${HAM_REMOTE_CI_GATE_READ_FAILURE_LIMIT}; retrying within remote CI wait window" >&2
-    ham_ci_sleep "$HAM_REMOTE_CI_POLL_SECONDS" || true
-    continue
-  fi
-  HAM_REMOTE_CI_GATE_READ_FAILURES=0
-  if ham_already_merged_validated_head; then
-    echo "HAM preflight: PR is already merged at validated head; proceeding to post-merge validation" >&2
-    HAM_REMOTE_CI_STATUS=already-merged-at-validated-head
-    HAM_ALREADY_MERGED_VALIDATED_HEAD=1
-    HAM_PRE_MERGE_ELIGIBLE=1
-    break
-  fi
-  if ham_live_head_moved; then
-    echo "HAM race: live PR head moved off validated head; releasing lease without merge or re-dispatch" >&2
-    HAM_REMOTE_CI_STATUS=live-head-moved
-    ham_append_terminal_audit superseded live-head-moved-before-merge || true
-    ham_release_merge_lease
-    return 20
-  fi
-  if jq -e '.terminalReviewProof.ok == false' "$HAM_GATE_JSON" >/dev/null; then
-    HAM_PHASE_OUTCOME=$(jq -r '.terminalReviewProof.reason' "$HAM_GATE_JSON")
-    ham_append_terminal_audit deferred "$HAM_PHASE_OUTCOME" || true
-    ham_release_merge_lease
-    return 20
-  fi
-  if [ "$ham_wait_only" -eq 0 ] && ham_required_gate_conflict_only; then
-    ham_yield_for_final_conflict
-    return $?
-  fi
-  # CONFLICTBEFORECI-01: admit positive conflict to the existing bounded
-  # repair path before absent CI can stall it. Reacquisition below repeats
-  # cancellation, hold and exact-head fences before any source mutation.
-  if [ "$HAM_CI_BASE_RETRY" -eq 0 ] && jq -e '.state == "OPEN" and .headMatches == true and
-    (.mergeable == "CONFLICTING" or .mergeStateStatus == "DIRTY")' "$HAM_GATE_JSON" >/dev/null; then
-    HAM_REMOTE_CI_STATUS=conflict-before-ci
-    break
-  fi
-  if { [ "$ham_wait_only" -eq 1 ] && jq -e '.state == "OPEN" and .headMatches == true and .checksConclusion == "SUCCESS"' "$HAM_GATE_JSON" >/dev/null; } || ham_required_gate_ok || { [ "$HAM_CI_BASE_RETRY" -eq 0 ] &&
-    jq -e '.state == "OPEN" and .headMatches == true and .checksConclusion == "SUCCESS" and
-      .mergeStateStatus == "BEHIND" and
-      (.reasons | length > 0 and all(.[]; . == "pr-not-mergeable"))' "$HAM_GATE_JSON" >/dev/null &&
-    ham_base_touches_pr_files validated-head "$(jq -r '.mergeable // empty' "$HAM_GATE_JSON")" "$(jq -r '.mergeStateStatus // empty' "$HAM_GATE_JSON")"; }; then
-    HAM_REMOTE_CI_STATUS=remote-ci-green
-    break
-  fi
-  if ham_required_gate_red; then
-    echo "HAM hard-blocker: GitHub required gate is red for validated head" >&2
-    cat "$HAM_GATE_JSON" >&2
-    HAM_REMOTE_CI_STATUS=remote-ci-red
-    ham_append_terminal_audit failed-without-merge github-gate-red || true
-    ham_release_merge_lease
-    return 20
-  fi
-  # Pending checks retain the full CI wait window even when mergeability's
-  # shorter sampling budget is spent. The CI deadline still bounds this wait.
-  if ham_required_gate_mergeability_unknown && ! ham_live_head_moved \
-    && jq -e '.state == "OPEN"' "$HAM_GATE_JSON" >/dev/null && {
-    { [ "$HAM_CI_BASE_RETRY" -eq 0 ] && jq -e '.checksConclusion == "SUCCESS"' "$HAM_GATE_JSON" >/dev/null; } \
-      || [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]
-  }; then
-    ham_defer_unknown_mergeability
-    return 20
-  fi
-  if [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
-    ham_ci_timeout
-    return 20
-  fi
-  # Remote CI does not own the serialized merge lane. Reacquisition below
-  # repeats the live exact-head gate before any merge attempt. Keep the
-  # yield retryable; only the later predicate refusal consumes the cap.
-  if [ "$HAM_CI_BASE_RETRY" -eq 0 ] && [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ]; then
-    ham_release_merge_lease --yield || return 1
-  fi
-  echo "HAM remote CI: waiting for required checks on ${POST_REMEDIATION_SHA}" >&2
-  ham_ci_sleep "$HAM_REMOTE_CI_POLL_SECONDS" || true
-done
-HAM_CI_WAIT_ACTIVE=0
-if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && [ "${HAM_MERGE_LEASE_HELD:-0}" -ne 1 ]; then
-  if ham_acquire_merge_lease; then
-    :
-  else
-    HAM_REACQUIRE_EXIT=$?
-    if [ "${HAM_LEASE_PROBE_TRANSIENT:-0}" -eq 1 ]; then
-      ham_append_terminal_audit deferred merge-lease-timeout || return 1
-      HAM_PHASE_OUTCOME=parked:merge-lease-timeout
-      return 20
-    fi
-    # Acquisition owns the contention audit and normalizes CLI timeout 75 to
-    # parked exit 20. Preserve its outcome instead of appending a failure here.
-    return "$HAM_REACQUIRE_EXIT"
-  fi
-fi
-if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files validated-head "$(jq -r '.mergeable // empty' "$HAM_GATE_JSON")" "$(jq -r '.mergeStateStatus // empty' "$HAM_GATE_JSON")"; then
-  # Queue service can outlast CI patience. A ready unchanged head can proceed;
-  # a source mutation needs remaining time to validate its result.
-  if [ -n "${HAM_REMOTE_CI_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
-    ham_ci_timeout
-    return 20
-  fi
-  if [ "$HAM_CI_BASE_RETRY" -eq 1 ]; then
-    # Non-cooperating writers can still move the base while we own the lease.
-    ham_mark_merge_lease_retryable_abort base-advanced
-    ham_append_terminal_audit deferred retry-base-not-contained || true
-    ham_release_merge_lease
-    return 20
-  fi
-  HAM_CI_BASE_RETRY=1
-  echo "HAM base advanced during first CI wait; rebasing and validating once under the merge lease" >&2
-  HAM_REBASED_ONTO_BASE_SHA="${HAM_CURRENT_BASE_SHA:-}"
-  if ham_rebase_head --ci-retry; then
-    ham_ci_retry_needs_validation=1
-    if ! ham_renew_ci_retry_lease; then
-      ham_append_terminal_audit failed-without-merge merge-lease-lost || true
-      ham_release_merge_lease
-      return 20
-    fi
-    # Preserve serialization for a short new-head CI run, never a load-scaled
-    # validation hold. The configured wall-clock ceiling only SHORTENS the original
-    # deadline; 120 seconds is the default and minimum. Pending CI defers via
-    # the existing exact-head recovery receipt;
-    # it never authorizes another rewrite, a reset CI budget or a merge.
-    HAM_CI_RETRY_WAIT_SECONDS="${HAM_CI_RETRY_WAIT_SECONDS:-120}"
-    if [[ ! "$HAM_CI_RETRY_WAIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]] \
-      || [ "$HAM_CI_RETRY_WAIT_SECONDS" -lt 120 ]; then
-      HAM_CI_RETRY_WAIT_SECONDS=120
-    fi
-    HAM_CI_RETRY_DEADLINE=$(( $(date +%s) + HAM_CI_RETRY_WAIT_SECONDS ))
-    if [ "$HAM_REMOTE_CI_DEADLINE" -gt "$HAM_CI_RETRY_DEADLINE" ]; then
-      HAM_REMOTE_CI_DEADLINE="$HAM_CI_RETRY_DEADLINE"
-    fi
-    # New head, new CI evidence and predicate. Publication follows green CI.
-    HAM_VERDICT_READY_FILE=""
-    HAM_PUBLISHED_AUDIT_HEAD=""
-    continue
-  else
-    HAM_CI_REBASE_EXIT=$?
-    if [ "$HAM_PHASE_OUTCOME" = factory-custody-held ]; then
-      ham_append_terminal_audit deferred "$HAM_PHASE_OUTCOME" || true
-      return "$HAM_CI_REBASE_EXIT"
-    fi
-    # Once publication moves the head, the controller owns any handoff retry.
-    if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "<<REVIEWED_SHA>>" ]; then
-      return "$HAM_CI_REBASE_EXIT"
-    fi
-    ham_append_terminal_audit failed-without-merge "$HAM_PHASE_OUTCOME" || true
-    ham_release_merge_lease
-    return "$HAM_CI_REBASE_EXIT"
-  fi
-fi
-break
-done
-HAM_CI_WAIT_HEAD="$POST_REMEDIATION_SHA"
-if [ "$ham_wait_only" -eq 1 ]; then
-  # The caller refreshes all predicate inputs and re-publishes the audit if
-  # the shared base retry established a different head.
-  ham_pr --json number,headRefOid,state,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,author,baseRefName > "<<RUN_DIR>>/pr-after.json" || { HAM_PHASE_OUTCOME=ci-wait-pr-refresh-failed; return 1; }
-  rm -f "$HAM_MERGE_STDOUT" "$HAM_MERGE_STDERR" "$HAM_GATE_JSON" "$HAM_POST_MERGE_JSON" "$HAM_POST_MERGE_STDERR"
-  HAM_CI_SETTLED_HEAD="$POST_REMEDIATION_SHA"
-  HAM_PHASE_OUTCOME=ci-settled
-  return 0
-fi
-if [ "$ham_ci_retry_needs_validation" -eq 1 ] && [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
-  if ! ham_validate_ci_retry; then
-    ham_append_terminal_audit failed-without-merge "$HAM_PHASE_OUTCOME" || true
-    ham_release_merge_lease
-    return 20
-  fi
-fi
-HAM_PRE_MERGE_ELIGIBLE=1
-
-HAM_MERGE_ATTEMPTS=0
-HAM_MERGE_EXIT=1
-if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -eq 1 ]; then
-  HAM_MERGE_EXIT=0
-else
-  HAM_PRE_MERGE_ATTEMPT_FILE=$(mktemp "${HAM_MERGE_TMP_PREFIX}.pre-merge-attempt.XXXXXX") || { ham_release_merge_lease; return 1; }
-  jq -n \
-    --arg reviewedHead "<<REVIEWED_SHA>>" \
-    --arg validatedHead "$POST_REMEDIATION_SHA" \
-    --arg mergeMethod "<<MERGE_METHOD>>" \
-    --arg rebasedOntoBase "${HAM_REBASED_ONTO_BASE_SHA:-}" \
-    --arg localCiStatus "${HAM_LOCAL_CI_STATUS:-unknown}" \
-    --arg remoteCiStatus "${HAM_REMOTE_CI_STATUS:-unknown}" \
-    --arg remediatedFindings "$HAM_REMEDIATED_FINDINGS" \
-    --arg failingTestsFixed "${HAM_FAILING_TESTS_FIXED:-}" \
-    --argjson rebaseAttempts "${HAM_REBASE_ATTEMPTS:-0}" \
-    --argjson eligibilityTrace "$(cat "$HAM_VERDICT_FILE")" \
-    --argjson githubGate "$(cat "$HAM_GATE_JSON")" \
-    '{
-      preMergeEligible: true,
-      attemptPhase: "before-hammer-gh-pr-merge",
-      headMatchEvidence: "ham_terminal_remediation_validated",
-      reviewedHead: $reviewedHead,
-      validatedHead: $validatedHead,
-      mergeMethod: $mergeMethod,
-      rebasedOntoBase: $rebasedOntoBase,
-      localCiStatus: $localCiStatus,
-      remoteCiStatus: $remoteCiStatus,
-      remediatedFindings: $remediatedFindings,
-      failingTestsFixed: $failingTestsFixed,
-      rebaseAttempts: $rebaseAttempts,
-      eligibilityTrace: $eligibilityTrace,
-      githubGate: $githubGate
-    }' > "$HAM_PRE_MERGE_ATTEMPT_FILE"
-  "$HAM_NODE_BIN" <<ROOT_DIR>>/bin/ama-audit.mjs append \
-    --hq-root <<HQ_ROOT>> \
-    --root-dir <<ROOT_DIR>> --lease-head <<TARGET_REMEDIATION_SHA>> \
-    --repo <<REPO>> \
-    --pr <<PR_NUMBER>> \
-    --head "$POST_REMEDIATION_SHA" \
-    --outcome in_progress \
-    --closure-authority ham-terminal-remediation \
-    --reviewer <<REVIEWER>> --risk-class <<RISK_CLASS>> \
-    --attempt-json "$HAM_PRE_MERGE_ATTEMPT_FILE" || { ham_release_merge_lease; return 1; }
-  rm -f "$HAM_PRE_MERGE_ATTEMPT_FILE"
-  ham_fire_watcher_merge_wake
-fi
-if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
-  HAM_MERGE_ATTEMPTS=1
-  if ! ham_refresh_github_gate; then
-    echo "HAM merge gate read failed after bounded retries" >&2
-    ham_append_terminal_audit failed-without-merge github-gate-read-failed || true
-    ham_mark_merge_lease_retryable_abort github-gate-read-failed
-    ham_release_merge_lease
-    return 1
-  fi
-  if ham_already_merged_validated_head; then
-    echo "HAM merge gate: PR is already merged at validated head; proceeding to post-merge validation" >&2
-    HAM_MERGE_EXIT=0
-    HAM_ALREADY_MERGED_VALIDATED_HEAD=1
-  fi
-fi
-if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
-  if ham_live_head_moved; then
-    echo "HAM race: live PR head moved off validated head before merge retry; releasing lease without merge or re-dispatch" >&2
-    ham_append_terminal_audit superseded live-head-moved-before-merge || true
-    ham_release_merge_lease
-    return 20
-  fi
-  if jq -e '.terminalReviewProof.ok == false' "$HAM_GATE_JSON" >/dev/null; then
-    ham_append_terminal_audit deferred "$(jq -r '.terminalReviewProof.reason' "$HAM_GATE_JSON")" || true
-    ham_release_merge_lease
-    return 20
-  fi
-  if ! ham_required_gate_ok; then
-    if ham_required_gate_conflict_only; then
-      ham_yield_for_final_conflict
-      return $?
-    fi
-    if ham_required_gate_mergeability_unknown && ! ham_required_gate_red \
-      && ! ham_live_head_moved && jq -e '.state == "OPEN"' "$HAM_GATE_JSON" >/dev/null; then
-      ham_defer_unknown_mergeability
-      return 20
-    fi
-    echo "HAM hard-blocker: GitHub required gate stopped being green before merge" >&2
-    cat "$HAM_GATE_JSON" >&2
-    ham_append_terminal_audit failed-without-merge github-gate-not-green || true
-    ham_release_merge_lease
-    return 20
-  fi
-
+ham_check_merge_admission() {
   HAM_MERGE_CAPABILITY_ENFORCEMENT="${AGENT_OS_ROLES_ADVERSARIAL_MERGE_AUTHORITY_MERGE_CAPABILITY_ENFORCEMENT:-${MERGE_CAPABILITY_ENFORCEMENT:-observe}}"
   ham_normalize_merge_token_class() {
     printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]_' '[:lower:]-'
@@ -1213,6 +876,435 @@ if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
 $HAM_PROTECTIVE_PREDECESSORS
 EOF_HAM_PROTECTIVE_PREDECESSORS
   fi
+
+  return 0
+}
+
+# Preserve the controller's merge-phase diagnostics during a predicate refresh.
+ham_merge_refresh_predicate() {
+  local HAM_CLOSE_STAGE HAM_PROCEDURE_STEP HAM_PHASE_OUTCOME
+  declare -F ham_close_build_predicate >/dev/null && ham_close_build_predicate
+}
+
+ham_merge_reacquire_lease() {
+  local status=0
+  HAM_LEASE_PROBE_TRANSIENT=0
+  ham_acquire_merge_lease || status=$?
+  if [ "$status" -ne 0 ] && [ "${HAM_LEASE_PROBE_TRANSIENT:-0}" -eq 1 ]; then
+    ham_append_terminal_audit deferred merge-lease-timeout || return 1
+    HAM_PHASE_OUTCOME=parked:merge-lease-timeout
+    return 20
+  fi
+  # Acquisition owns the contention audit and normalizes CLI timeout 75.
+  return "$status"
+}
+
+ham_dispatch_missing_ci() {
+  local gate_timeout
+  [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ] || return 0
+  [ "$ham_dispatch_attempted_head" != "$POST_REMEDIATION_SHA" ] || return 0
+  [ "${HAM_PUBLISHED_AUDIT_HEAD:-}" = "$POST_REMEDIATION_SHA" ] || return 0
+  jq -e '.dispatchRollup | arrays' "$HAM_GATE_JSON" >/dev/null || return 0
+  if [ "${HAM_MERGE_LEASE_HELD:-0}" -ne 1 ]; then
+    ham_merge_reacquire_lease || return $?
+  fi
+  [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ] || return 0
+  if [ "$ham_wait_only" -eq 1 ] &&
+    { [ "${HAM_VERDICT_READY_FILE:-}" != "${HAM_VERDICT_FILE:-}" ] || [ -z "${HAM_VERDICT_READY_FILE:-}" ]; }; then
+    ham_merge_refresh_predicate || return 0
+  fi
+  [ "${HAM_PUBLISHED_AUDIT_HEAD:-}" = "$POST_REMEDIATION_SHA" ] &&
+    [ -n "${HAM_VERDICT_READY_FILE:-}" ] && [ "$HAM_VERDICT_READY_FILE" = "$HAM_VERDICT_FILE" ] &&
+    ham_verdict_allows_ci_wait || return 0
+  "$HAM_NODE_BIN" <<ROOT_DIR>>/bin/stacked-base-check.mjs <<ROOT_DIR>> <<REPO>> <<PR_NUMBER>> || return 0
+  if ham_base_touches_pr_files validated-head "$(jq -r '.mergeable // empty' "$HAM_GATE_JSON")" "$(jq -r '.mergeStateStatus // empty' "$HAM_GATE_JSON")"; then
+    return 0
+  fi
+  ham_check_merge_admission || return $?
+  local base_sha writer_hold=0
+  base_sha=$(jq -er '.baseSha | strings' "$HAM_GATE_JSON") || return 0
+  "$HAM_NODE_BIN" "<<ROOT_DIR>>/bin/hammer-writer-hold.mjs" "<<HQ_ROOT>>" "<<REPO>>" "<<PR_NUMBER>>" \
+    "$POST_REMEDIATION_SHA" "$base_sha" "$BASE_BRANCH" "<<ROOT_DIR>>" "$HAM_MERGE_LEASE_ID" || writer_hold=$?
+  if [ "$writer_hold" -ne 0 ]; then return 0; fi
+  gate_timeout=$((HAM_REMOTE_CI_DEADLINE - $(date +%s)))
+  [ "$gate_timeout" -gt 0 ] || return 0
+  ham_dispatch_attempted_head="$POST_REMEDIATION_SHA"
+  HAM_DISPATCH_GATE="$HAM_GATE_JSON" HAM_DISPATCH_LEASE="$HAM_MERGE_LEASE_ID" HAM_DISPATCH_BASE="$BASE_BRANCH" \
+    /usr/bin/perl -e 'alarm shift; exec @ARGV' "$gate_timeout" "$HAM_NODE_BIN" --input-type=module <<'NODE'
+import { readFileSync } from 'node:fs';
+import { startMissingRequiredWorkflows } from '<<ROOT_DIR>>/src/ci-recovery.mjs';
+import { inspectMergeLease } from '<<ROOT_DIR>>/src/ama/merge-lease.mjs';
+const rootDir = '<<ROOT_DIR>>';
+const repo = '<<REPO>>';
+const prNumber = Number('<<PR_NUMBER>>');
+const base = process.env.HAM_DISPATCH_BASE;
+const gate = JSON.parse(readFileSync(process.env.HAM_DISPATCH_GATE, 'utf8'));
+await startMissingRequiredWorkflows({ rootDir, repo, prNumber, base, baseSha: gate.baseSha, headSha: gate.expectedHead,
+  rollup: gate.dispatchRollup, requiredContexts: gate.requiredContexts, hammerToken: true,
+  stillOwns: () => {
+    const { lease, holderLiveness, pastDeadline } = inspectMergeLease({ rootDir, repo, base });
+    return lease?.leaseId === process.env.HAM_DISPATCH_LEASE && Number(lease.holderPr) === prNumber
+      && lease.holderHead === gate.expectedHead && holderLiveness === 'live' && !pastDeadline;
+  },
+});
+NODE
+  # A bounded dispatch with an unknown response leaves CI pending.
+  return 0
+}
+
+# The hammer does NOT run a local test battery or the PPH pre-push CI mirror as a
+# merge gate. GitHub required checks are the SOLE CI authority: the poll loop
+# below waits (bounded) for the required gate to go green on this exact head and
+# never merges a red or not-yet-green gate. Set the audit status once so the
+# localCiStatus audit-JSON sites populate an honest value.
+HAM_LOCAL_CI_STATUS=local-battery-skipped-github-required-gate-authoritative
+
+if [ "${HAM_CI_WAIT_HEAD:-}" != "$POST_REMEDIATION_SHA" ]; then
+  HAM_REMOTE_CI_STARTED_AT=""
+  HAM_CI_BASE_RETRY=0
+fi
+HAM_CI_WAIT_ACTIVE=0
+# Scale once and share one absolute deadline across pre-predicate/merge and rebase.
+if [ -z "${HAM_REMOTE_CI_STARTED_AT:-}" ]; then
+HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS=$("$HAM_NODE_BIN" <<ROOT_DIR>>/bin/load-aware-timeout.mjs "$HAM_REMOTE_CI_WAIT_SECONDS" 2>/dev/null || true)
+case "$HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS" in
+  ''|*[!0-9]*|0) HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS="$HAM_REMOTE_CI_WAIT_SECONDS" ;;
+esac
+HAM_REMOTE_CI_STARTED_AT=$(date +%s)
+HAM_REMOTE_CI_DEADLINE=$(( HAM_REMOTE_CI_STARTED_AT + HAM_REMOTE_CI_EFFECTIVE_WAIT_SECONDS ))
+fi
+HAM_CI_WAIT_HEAD="$POST_REMEDIATION_SHA"
+local ham_dispatch_attempted_head=""
+if [ "$ham_review_wait" -eq 1 ]; then
+  local ham_conflict_progress="" ham_conflict_since=0 ham_next_conflict_progress ham_review_now
+  local ham_conflict_idle_seconds=120
+  HAM_PHASE_OUTCOME=required-checks-pending
+  echo "HAM remote CI: waiting for required checks on ${POST_REMEDIATION_SHA}" >&2
+  while [ "$(date +%s)" -lt "$HAM_REMOTE_CI_DEADLINE" ]; do
+    if ham_refresh_github_gate_once "$HAM_REMOTE_CI_DEADLINE"; then
+      if ! jq -e '(.headMatches or .previousHead) and .open' "$HAM_GATE_JSON" >/dev/null; then
+        HAM_PHASE_OUTCOME=head-changed
+        break
+      fi
+      case "$(jq -r '.conclusion' "$HAM_GATE_JSON")" in
+        SUCCESS) HAM_PHASE_OUTCOME=ci-settled; break ;;
+        PENDING)
+          ham_next_conflict_progress=$(jq -r '
+            select(.headMatches == true and .open == true)
+            | .conflictProgress | strings | select(test("^[a-f0-9]{64}$"))' "$HAM_GATE_JSON")
+          ham_review_now=$(date +%s)
+          if [ "$ham_next_conflict_progress" != "$ham_conflict_progress" ]; then
+            ham_conflict_progress="$ham_next_conflict_progress"
+            ham_conflict_since="$ham_review_now"
+          elif [ -n "$ham_conflict_progress" ] \
+            && [ "$((ham_review_now - ham_conflict_since))" -ge "$ham_conflict_idle_seconds" ]; then
+            echo 'HAM remote CI: conflicting published head made no check progress; proceeding to exact-head review handoff' >&2
+            break
+          fi ;;
+        null) echo 'HAM remote CI: no required contexts declared for this repository' >&2; break ;;
+        *) HAM_PHASE_OUTCOME=github-gate-red; break ;;
+      esac
+    else
+      ham_conflict_progress=""
+    fi
+    ham_wait_for_check_poll "$HAM_REMOTE_CI_DEADLINE" || break
+    # The next gate read performs the actual poll using this cadence.
+    HAM_LAST_CHECK_POLL_AT=0
+  done
+  rm -f "$HAM_GATE_JSON"
+  [ "$HAM_PHASE_OUTCOME" = ci-settled ]
+  return $?
+fi
+while :; do
+HAM_REMOTE_CI_STATUS=waiting
+HAM_CI_WAIT_ACTIVE=1
+HAM_REMOTE_CI_GATE_READ_FAILURES=0
+# The first wait is lease-free except at the missing-workflow start boundary.
+# The single base retry retains its lease.
+HAM_ALREADY_MERGED_VALIDATED_HEAD=0
+if [ "$HAM_CI_BASE_RETRY" -eq 0 ] && [ "${HAM_CI_SETTLED_HEAD:-}" != "$POST_REMEDIATION_SHA" ]; then
+  ham_release_merge_lease --yield || return 1
+fi
+while :; do
+  if [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
+    ham_ci_timeout
+    return 20
+  fi
+  HAM_REQUIRED_CHECKS_WAITED_SECONDS=$(( $(date +%s) - HAM_REMOTE_CI_STARTED_AT ))
+  if ! ham_refresh_github_gate; then
+    if [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
+      ham_ci_timeout
+      return 20
+    fi
+    HAM_REMOTE_CI_GATE_READ_FAILURES=$((HAM_REMOTE_CI_GATE_READ_FAILURES + 1))
+    HAM_REMOTE_CI_STATUS=gate-read-transient-failure
+    if [ "$HAM_REMOTE_CI_GATE_READ_FAILURES" -ge "$HAM_REMOTE_CI_GATE_READ_FAILURE_LIMIT" ] || [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
+      echo "HAM hard-blocker: unable to read GitHub gate through src/github-api.mjs adapter after ${HAM_REMOTE_CI_GATE_READ_FAILURES} consecutive failures" >&2
+      ham_append_terminal_audit failed-without-merge github-gate-read-failed || true
+      ham_mark_merge_lease_retryable_abort github-gate-read-failed
+      ham_release_merge_lease
+      return 1
+    fi
+    echo "HAM remote CI: transient GitHub gate read failure ${HAM_REMOTE_CI_GATE_READ_FAILURES}/${HAM_REMOTE_CI_GATE_READ_FAILURE_LIMIT}; retrying within remote CI wait window" >&2
+    ham_ci_sleep "$HAM_REMOTE_CI_POLL_SECONDS" || true
+    continue
+  fi
+  HAM_REMOTE_CI_GATE_READ_FAILURES=0
+  if ham_already_merged_validated_head; then
+    echo "HAM preflight: PR is already merged at validated head; proceeding to post-merge validation" >&2
+    HAM_REMOTE_CI_STATUS=already-merged-at-validated-head
+    HAM_ALREADY_MERGED_VALIDATED_HEAD=1
+    HAM_PRE_MERGE_ELIGIBLE=1
+    break
+  fi
+  if ham_live_head_moved; then
+    echo "HAM race: live PR head moved off validated head; releasing lease without merge or re-dispatch" >&2
+    HAM_REMOTE_CI_STATUS=live-head-moved
+    ham_append_terminal_audit superseded live-head-moved-before-merge || true
+    ham_release_merge_lease
+    return 20
+  fi
+  if jq -e '.terminalReviewProof.ok == false' "$HAM_GATE_JSON" >/dev/null; then
+    HAM_PHASE_OUTCOME=$(jq -r '.terminalReviewProof.reason' "$HAM_GATE_JSON")
+    ham_append_terminal_audit deferred "$HAM_PHASE_OUTCOME" || true
+    ham_release_merge_lease
+    return 20
+  fi
+  if [ "$ham_wait_only" -eq 0 ] && ham_required_gate_conflict_only; then
+    ham_yield_for_final_conflict
+    return $?
+  fi
+  # CONFLICTBEFORECI-01: admit positive conflict to the existing bounded
+  # repair path before absent CI can stall it. Reacquisition below repeats
+  # cancellation, hold and exact-head fences before any source mutation.
+  if [ "$HAM_CI_BASE_RETRY" -eq 0 ] && jq -e '.state == "OPEN" and .headMatches == true and
+    (.mergeable == "CONFLICTING" or .mergeStateStatus == "DIRTY")' "$HAM_GATE_JSON" >/dev/null; then
+    HAM_REMOTE_CI_STATUS=conflict-before-ci
+    break
+  fi
+  if { [ "$ham_wait_only" -eq 1 ] && jq -e '.state == "OPEN" and .headMatches == true and .checksConclusion == "SUCCESS"' "$HAM_GATE_JSON" >/dev/null; } || ham_required_gate_ok || { [ "$HAM_CI_BASE_RETRY" -eq 0 ] &&
+    jq -e '.state == "OPEN" and .headMatches == true and .checksConclusion == "SUCCESS" and
+      .mergeStateStatus == "BEHIND" and
+      (.reasons | length > 0 and all(.[]; . == "pr-not-mergeable"))' "$HAM_GATE_JSON" >/dev/null &&
+    ham_base_touches_pr_files validated-head "$(jq -r '.mergeable // empty' "$HAM_GATE_JSON")" "$(jq -r '.mergeStateStatus // empty' "$HAM_GATE_JSON")"; }; then
+    HAM_REMOTE_CI_STATUS=remote-ci-green
+    break
+  fi
+  if ham_required_gate_red; then
+    echo "HAM hard-blocker: GitHub required gate is red for validated head" >&2
+    cat "$HAM_GATE_JSON" >&2
+    HAM_REMOTE_CI_STATUS=remote-ci-red
+    ham_append_terminal_audit failed-without-merge github-gate-red || true
+    ham_release_merge_lease
+    return 20
+  fi
+  ham_dispatch_missing_ci || return $?
+  # Pending checks retain the full CI wait window even when mergeability's
+  # shorter sampling budget is spent. The CI deadline still bounds this wait.
+  if ham_required_gate_mergeability_unknown && ! ham_live_head_moved \
+    && jq -e '.state == "OPEN"' "$HAM_GATE_JSON" >/dev/null && {
+    { [ "$HAM_CI_BASE_RETRY" -eq 0 ] && jq -e '.checksConclusion == "SUCCESS"' "$HAM_GATE_JSON" >/dev/null; } \
+      || [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]
+  }; then
+    ham_defer_unknown_mergeability
+    return 20
+  fi
+  if [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
+    ham_ci_timeout
+    return 20
+  fi
+  # Remote CI does not own the serialized merge lane. Reacquisition below
+  # repeats the live exact-head gate before any merge attempt. Keep the
+  # yield retryable; only the later predicate refusal consumes the cap.
+  if [ "$HAM_CI_BASE_RETRY" -eq 0 ] && [ "${HAM_MERGE_LEASE_HELD:-0}" -eq 1 ]; then
+    ham_release_merge_lease --yield || return 1
+  fi
+  echo "HAM remote CI: waiting for required checks on ${POST_REMEDIATION_SHA}" >&2
+  ham_ci_sleep "$HAM_REMOTE_CI_POLL_SECONDS" || true
+done
+HAM_CI_WAIT_ACTIVE=0
+if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && [ "${HAM_MERGE_LEASE_HELD:-0}" -ne 1 ]; then
+  ham_merge_reacquire_lease || return $?
+fi
+if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files validated-head "$(jq -r '.mergeable // empty' "$HAM_GATE_JSON")" "$(jq -r '.mergeStateStatus // empty' "$HAM_GATE_JSON")"; then
+  # Queue service can outlast CI patience. A ready unchanged head can proceed;
+  # a source mutation needs remaining time to validate its result.
+  if [ -n "${HAM_REMOTE_CI_DEADLINE:-}" ] && [ "$(date +%s)" -ge "$HAM_REMOTE_CI_DEADLINE" ]; then
+    ham_ci_timeout
+    return 20
+  fi
+  if [ "$HAM_CI_BASE_RETRY" -eq 1 ]; then
+    # Non-cooperating writers can still move the base while we own the lease.
+    ham_mark_merge_lease_retryable_abort base-advanced
+    ham_append_terminal_audit deferred retry-base-not-contained || true
+    ham_release_merge_lease
+    return 20
+  fi
+  HAM_CI_BASE_RETRY=1
+  echo "HAM base advanced during first CI wait; rebasing and validating once under the merge lease" >&2
+  HAM_REBASED_ONTO_BASE_SHA="${HAM_CURRENT_BASE_SHA:-}"
+  if ham_rebase_head --ci-retry; then
+    ham_ci_retry_needs_validation=1
+    if ! ham_renew_ci_retry_lease; then
+      ham_append_terminal_audit failed-without-merge merge-lease-lost || true
+      ham_release_merge_lease
+      return 20
+    fi
+    # Preserve serialization for a short new-head CI run, never a load-scaled
+    # validation hold. The configured wall-clock ceiling only SHORTENS the original
+    # deadline; 120 seconds is the default and minimum. Pending CI defers via
+    # the existing exact-head recovery receipt;
+    # it never authorizes another rewrite, a reset CI budget or a merge.
+    HAM_CI_RETRY_WAIT_SECONDS="${HAM_CI_RETRY_WAIT_SECONDS:-120}"
+    if [[ ! "$HAM_CI_RETRY_WAIT_SECONDS" =~ ^[1-9][0-9]{0,5}$ ]] \
+      || [ "$HAM_CI_RETRY_WAIT_SECONDS" -lt 120 ]; then
+      HAM_CI_RETRY_WAIT_SECONDS=120
+    fi
+    HAM_CI_RETRY_DEADLINE=$(( $(date +%s) + HAM_CI_RETRY_WAIT_SECONDS ))
+    if [ "$HAM_REMOTE_CI_DEADLINE" -gt "$HAM_CI_RETRY_DEADLINE" ]; then
+      HAM_REMOTE_CI_DEADLINE="$HAM_CI_RETRY_DEADLINE"
+    fi
+    # New head, new CI evidence and predicate. Publication follows green CI.
+    HAM_VERDICT_READY_FILE=""
+    HAM_PUBLISHED_AUDIT_HEAD=""
+    continue
+  else
+    HAM_CI_REBASE_EXIT=$?
+    if [ "$HAM_PHASE_OUTCOME" = factory-custody-held ]; then
+      ham_append_terminal_audit deferred "$HAM_PHASE_OUTCOME" || true
+      return "$HAM_CI_REBASE_EXIT"
+    fi
+    # Once publication moves the head, the controller owns any handoff retry.
+    if [ -n "${HAM_PUSHED_HEAD:-}" ] && [ "$HAM_PUSHED_HEAD" != "<<REVIEWED_SHA>>" ]; then
+      return "$HAM_CI_REBASE_EXIT"
+    fi
+    ham_append_terminal_audit failed-without-merge "$HAM_PHASE_OUTCOME" || true
+    ham_release_merge_lease
+    return "$HAM_CI_REBASE_EXIT"
+  fi
+fi
+break
+done
+HAM_CI_WAIT_HEAD="$POST_REMEDIATION_SHA"
+if [ "$ham_wait_only" -eq 1 ]; then
+  # The caller refreshes all predicate inputs and re-publishes the audit if
+  # the shared base retry established a different head.
+  ham_pr --json number,headRefOid,state,isDraft,mergeable,mergeStateStatus,labels,statusCheckRollup,author,baseRefName > "<<RUN_DIR>>/pr-after.json" || { HAM_PHASE_OUTCOME=ci-wait-pr-refresh-failed; return 1; }
+  rm -f "$HAM_MERGE_STDOUT" "$HAM_MERGE_STDERR" "$HAM_GATE_JSON" "$HAM_POST_MERGE_JSON" "$HAM_POST_MERGE_STDERR"
+  HAM_CI_SETTLED_HEAD="$POST_REMEDIATION_SHA"
+  HAM_PHASE_OUTCOME=ci-settled
+  return 0
+fi
+if [ "$ham_ci_retry_needs_validation" -eq 1 ] && [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
+  if ! ham_validate_ci_retry; then
+    ham_append_terminal_audit failed-without-merge "$HAM_PHASE_OUTCOME" || true
+    ham_release_merge_lease
+    return 20
+  fi
+fi
+if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] &&
+  ! jq -e --arg head "$POST_REMEDIATION_SHA" '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null; then
+  if ! ham_merge_refresh_predicate ||
+    ! jq -e --arg head "$POST_REMEDIATION_SHA" '.eligible == true and .trace.headMatch.current == $head' "$HAM_VERDICT_FILE" >/dev/null; then
+    ham_append_terminal_audit failed-without-merge predicate-not-eligible || true
+    ham_release_merge_lease
+    return 20
+  fi
+fi
+HAM_PRE_MERGE_ELIGIBLE=1
+
+HAM_MERGE_ATTEMPTS=0
+HAM_MERGE_EXIT=1
+if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -eq 1 ]; then
+  HAM_MERGE_EXIT=0
+else
+  HAM_PRE_MERGE_ATTEMPT_FILE=$(mktemp "${HAM_MERGE_TMP_PREFIX}.pre-merge-attempt.XXXXXX") || { ham_release_merge_lease; return 1; }
+  jq -n \
+    --arg reviewedHead "<<REVIEWED_SHA>>" \
+    --arg validatedHead "$POST_REMEDIATION_SHA" \
+    --arg mergeMethod "<<MERGE_METHOD>>" \
+    --arg rebasedOntoBase "${HAM_REBASED_ONTO_BASE_SHA:-}" \
+    --arg localCiStatus "${HAM_LOCAL_CI_STATUS:-unknown}" \
+    --arg remoteCiStatus "${HAM_REMOTE_CI_STATUS:-unknown}" \
+    --arg remediatedFindings "$HAM_REMEDIATED_FINDINGS" \
+    --arg failingTestsFixed "${HAM_FAILING_TESTS_FIXED:-}" \
+    --argjson rebaseAttempts "${HAM_REBASE_ATTEMPTS:-0}" \
+    --argjson eligibilityTrace "$(cat "$HAM_VERDICT_FILE")" \
+    --argjson githubGate "$(cat "$HAM_GATE_JSON")" \
+    '{
+      preMergeEligible: true,
+      attemptPhase: "before-hammer-gh-pr-merge",
+      headMatchEvidence: "ham_terminal_remediation_validated",
+      reviewedHead: $reviewedHead,
+      validatedHead: $validatedHead,
+      mergeMethod: $mergeMethod,
+      rebasedOntoBase: $rebasedOntoBase,
+      localCiStatus: $localCiStatus,
+      remoteCiStatus: $remoteCiStatus,
+      remediatedFindings: $remediatedFindings,
+      failingTestsFixed: $failingTestsFixed,
+      rebaseAttempts: $rebaseAttempts,
+      eligibilityTrace: $eligibilityTrace,
+      githubGate: $githubGate
+    }' > "$HAM_PRE_MERGE_ATTEMPT_FILE"
+  "$HAM_NODE_BIN" <<ROOT_DIR>>/bin/ama-audit.mjs append \
+    --hq-root <<HQ_ROOT>> \
+    --root-dir <<ROOT_DIR>> --lease-head <<TARGET_REMEDIATION_SHA>> \
+    --repo <<REPO>> \
+    --pr <<PR_NUMBER>> \
+    --head "$POST_REMEDIATION_SHA" \
+    --outcome in_progress \
+    --closure-authority ham-terminal-remediation \
+    --reviewer <<REVIEWER>> --risk-class <<RISK_CLASS>> \
+    --attempt-json "$HAM_PRE_MERGE_ATTEMPT_FILE" || { ham_release_merge_lease; return 1; }
+  rm -f "$HAM_PRE_MERGE_ATTEMPT_FILE"
+  ham_fire_watcher_merge_wake
+fi
+if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
+  HAM_MERGE_ATTEMPTS=1
+  if ! ham_refresh_github_gate; then
+    echo "HAM merge gate read failed after bounded retries" >&2
+    ham_append_terminal_audit failed-without-merge github-gate-read-failed || true
+    ham_mark_merge_lease_retryable_abort github-gate-read-failed
+    ham_release_merge_lease
+    return 1
+  fi
+  if ham_already_merged_validated_head; then
+    echo "HAM merge gate: PR is already merged at validated head; proceeding to post-merge validation" >&2
+    HAM_MERGE_EXIT=0
+    HAM_ALREADY_MERGED_VALIDATED_HEAD=1
+  fi
+fi
+if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ]; then
+  if ham_live_head_moved; then
+    echo "HAM race: live PR head moved off validated head before merge retry; releasing lease without merge or re-dispatch" >&2
+    ham_append_terminal_audit superseded live-head-moved-before-merge || true
+    ham_release_merge_lease
+    return 20
+  fi
+  if jq -e '.terminalReviewProof.ok == false' "$HAM_GATE_JSON" >/dev/null; then
+    ham_append_terminal_audit deferred "$(jq -r '.terminalReviewProof.reason' "$HAM_GATE_JSON")" || true
+    ham_release_merge_lease
+    return 20
+  fi
+  if ! ham_required_gate_ok; then
+    if ham_required_gate_conflict_only; then
+      ham_yield_for_final_conflict
+      return $?
+    fi
+    if ham_required_gate_mergeability_unknown && ! ham_required_gate_red \
+      && ! ham_live_head_moved && jq -e '.state == "OPEN"' "$HAM_GATE_JSON" >/dev/null; then
+      ham_defer_unknown_mergeability
+      return 20
+    fi
+    echo "HAM hard-blocker: GitHub required gate stopped being green before merge" >&2
+    cat "$HAM_GATE_JSON" >&2
+    ham_append_terminal_audit failed-without-merge github-gate-not-green || true
+    ham_release_merge_lease
+    return 20
+  fi
+
+  ham_check_merge_admission || return $?
 
   ham_commit_message_abort() {
     ham_append_terminal_audit failed-without-merge "$1" || true

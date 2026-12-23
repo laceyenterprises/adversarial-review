@@ -14,9 +14,13 @@ import { promisify } from 'node:util';
 import { execGhWithRetry } from './gh-cli.mjs';
 import { maybeFireOperatorDecisionRequiredAlert } from './watcher-no-progress-lane.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
-import { adversarialOwnCheckContexts, checkItemState, isAdversarialOwnStatusContext, latestCheckRollupItems } from './checks-summary.mjs';
+import { adversarialOwnCheckContexts, checkItemState, isAdversarialOwnStatusContext, latestCheckRollupItems, missingRequiredContexts } from './checks-summary.mjs';
+import { load, JSON_SCHEMA } from 'js-yaml';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
 import { CLOSURE_RECOVERY_DEADLINE_MS } from './ama/closure-owner-expiry.mjs';
+import { isOperatorHeld } from './operator-hold-labels.mjs';
+import { labelsContainDuplicateFamilyHold } from './duplicate-family-gate.mjs';
+import { isGhAuthFailure } from './github-auth-error.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,21 +60,25 @@ function migrateLegacyReservation(rootDir, name, path) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
+function reservationFileName(identity) {
+  return `${createHash('sha256').update(identity).digest('hex')}.json`;
+}
+
 function reservationPath(rootDir, identity) {
   const dir = ciRecoveryStateDir(rootDir);
   mkdirSync(dir, { recursive: true });
-  const name = `${createHash('sha256').update(identity).digest('hex')}.json`;
+  const name = reservationFileName(identity);
   const path = join(dir, name);
   migrateLegacyReservation(rootDir, name, path);
   // Early versions stored only the digest, so their identity cannot be
   // reconstructed during bulk migration. Resolve the exact historical key
   // on access before spending another CI recovery budget.
-  const repo = /^(?:page|rerun|workflow-rerun|missing-ci):([^:]+):/.exec(identity)?.[1];
+  const repo = /^(?:page|rerun|workflow-rerun|missing-ci|required-workflow|required-workflow-file):([^:]+):/.exec(identity)?.[1];
   if (repo && !existsSync(path)) {
     for (const alias of repositoryNames(rootDir, repo)) {
       if (alias.toLowerCase() === repo.toLowerCase()) continue;
       const oldIdentity = identity.replace(`:${repo}:`, `:${alias.toLowerCase()}:`);
-      const oldName = `${createHash('sha256').update(oldIdentity).digest('hex')}.json`;
+      const oldName = reservationFileName(oldIdentity);
       if (resolveRepositoryName(rootDir, alias).toLowerCase() !== repo.toLowerCase()
         && (existsSync(join(dir, oldName)) || existsSync(join(legacyCiRecoveryStateDir(rootDir), oldName)))) {
         throw new Error(`Ambiguous legacy CI reservation for reused repository name: ${alias}`);
@@ -157,6 +165,198 @@ async function postReservation(claim, action) {
   writeFileSync(temporaryPath, JSON.stringify({ ...claim.record, state: 'posted' }), { mode: 0o600 });
   renameSync(temporaryPath, claim.path);
   return result;
+}
+
+const workflowInventory = `query($owner:String!, $repo:String!, $expression:String!) {
+  repository(owner:$owner, name:$repo) {
+    object(expression:$expression) {
+      __typename
+      ... on Tree { entries { name mode type object { ... on Blob { text isTruncated } } } }
+    }
+  }
+}`;
+
+const dispatchPreflight = `query($owner:String!, $repo:String!, $pr:Int!, $expression:GitObjectID!) {
+  repository(owner:$owner, name:$repo) {
+    pullRequest(number:$pr) {
+      state isDraft isCrossRepository headRefOid headRefName baseRefName baseRefOid mergeable
+      headRepository { nameWithOwner }
+      labels(first:100) { pageInfo { hasNextPage } nodes { name } }
+    }
+    object(oid:$expression) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first:100) {
+            pageInfo { hasNextPage }
+            nodes {
+              __typename
+              ... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { id } } }
+              ... on StatusContext { context state createdAt }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+function dispatchableWorkflows(tree) {
+  if (tree === null) return [];
+  if (tree?.__typename !== 'Tree' || !Array.isArray(tree.entries)) throw new Error('workflow-inventory-unreadable');
+  return tree.entries.filter(entry => /\.ya?ml$/.test(entry.name)).flatMap(entry => {
+    if (entry.type !== 'blob' || ![0o100644, 0o100755].includes(entry.mode)
+      || typeof entry.object?.text !== 'string' || entry.object.isTruncated !== false) {
+      throw new Error('workflow-file-unreadable');
+    }
+    const workflow = load(entry.object.text, { schema: JSON_SCHEMA });
+    const trigger = workflow?.on;
+    const events = typeof trigger === 'string' ? [trigger] : Array.isArray(trigger) ? trigger : Object.keys(trigger ?? {});
+    if (!events.includes('workflow_dispatch')) return [];
+    const names = Object.entries(workflow.jobs ?? {}).flatMap(([id, job]) => {
+      const name = job?.name ?? id;
+      // Matrix and reusable-workflow jobs do not declare a literal reported
+      // name here. Expressions can also depend on runtime inputs.
+      return job && !job.uses && !job.strategy?.matrix
+        && typeof name === 'string' && !name.includes('${{') ? [name] : [];
+    });
+    return [{ path: entry.name, names }];
+  });
+}
+
+function requiredWorkflowIdentity(repo, prNumber, headSha, context) {
+  return `required-workflow:${repo.toLowerCase()}:${prNumber}:${headSha.toLowerCase()}:${context.toLowerCase()}`;
+}
+
+// Admission only. Check the legacy locations without migrating them. The
+// dispatch path still owns migration and the exclusive reservation.
+export function hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, headSha, rollup, requiredContexts }) {
+  const missing = missingRequiredContexts(rollup, requiredContexts);
+  if (!missing.length || !rootDir || !/^[\w.-]+\/[\w.-]+$/.test(repo)
+    || !Number.isSafeInteger(prNumber) || !/^[a-f0-9]{40}$/i.test(headSha)) return false;
+  try {
+    const canonical = resolveRepositoryName(rootDir, repo);
+    const aliases = new Set(repositoryNames(rootDir, canonical).map(name => name.toLowerCase()));
+    const isReserved = (name, context) => {
+      const file = reservationFileName(requiredWorkflowIdentity(name, prNumber, headSha, context));
+      return [legacyCiRecoveryStateDir(rootDir), ciRecoveryStateDir(rootDir)].some(dir =>
+        statSync(join(dir, file), { throwIfNoEntry: false }) !== undefined);
+    };
+    return missing.some(context => ![...aliases].some(name => isReserved(name, context)));
+  } catch {
+    return false;
+  }
+}
+
+// One shared at-most-once dispatch budget. Reserve before the POST and retain
+// the reservation even if the response is lost or GitHub refuses the request.
+// Reports from this function are never evidence of green CI.
+export async function startMissingRequiredWorkflows(options) {
+  try {
+    return await withRepositoryStateCycle(options.rootDir, () => startRequiredWorkflowsWithinRepositoryState(options));
+  } catch {
+    (options.logger ?? console).warn?.('[required-workflow] workflow reservation unavailable');
+    return [];
+  }
+}
+
+async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNumber, headSha, base, baseSha,
+  rollup, requiredContexts = [], stillOwns, execFileImpl = execFileAsync, env = process.env, signal: parentSignal,
+  hammerToken = false, timeoutMs = 15_000, logger = console } = {}) {
+  if (!rootDir || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(prNumber)
+    || !/^[a-f0-9]{40}$/i.test(headSha) || typeof stillOwns !== 'function' || !(timeoutMs > 0)) return [];
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = parentSignal ? AbortSignal.any([parentSignal, timeout]) : timeout;
+  const available = () => !signal?.aborted && stillOwns();
+  if (!available()) return [];
+  repo = resolveRepositoryName(rootDir, repo).toLowerCase();
+  headSha = headSha.toLowerCase();
+  const requests = missingRequiredContexts(rollup, requiredContexts).map(context => ({
+    context, identity: requiredWorkflowIdentity(repo, prNumber, headSha, context),
+  })).filter(({ identity }) => !readReservation(reservationPath(rootDir, identity)));
+  if (!requests.length) return [];
+  const [owner, name] = repo.split('/');
+  const gh = (args, options) => meteredExecFile(execFileImpl, 'gh', ['api', '--hostname', 'github.com', ...args],
+    { env, signal, hammerToken, retryAuthFailure: false, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, ...options });
+  const read = async (query, expression, args = []) => {
+    const { stdout } = await gh(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`,
+      '-f', `repo=${name}`, '-f', `expression=${expression}`, ...args], { credentialTarget: ['api', `repos/${repo}`] });
+    const { data, errors } = JSON.parse(stdout);
+    if (errors?.length || !data?.repository) throw new Error('workflow-evidence-unavailable');
+    return data.repository;
+  };
+  const outcomes = [];
+  const record = (request, reason, workflow) => reserve(rootDir, request.identity, {
+    repo, prNumber, headSha, context: request.context, state: reason, ...(workflow && { workflow }),
+  });
+  const report = (request, reason) => {
+    outcomes.push({ context: request.context, reason });
+    logger?.info?.(`[required-workflow] ${repo}#${prNumber}@${headSha} ${request.context}: ${reason}`);
+  };
+  try {
+    const { object } = await read(workflowInventory, `${headSha}:.github/workflows`);
+    const workflows = dispatchableWorkflows(object);
+    const starts = new Map();
+    for (const request of requests) {
+      const matches = workflows.filter(workflow => workflow.names.includes(request.context));
+      if (matches.length !== 1) {
+        const reason = matches.length ? 'workflow-ambiguous' : 'workflow-not-found';
+        if (available() && record(request, reason).created) report(request, reason);
+        continue;
+      }
+      const { path } = matches[0];
+      if (!starts.has(path)) starts.set(path, []);
+      starts.get(path).push(request);
+    }
+    for (const [path, matches] of starts) {
+      if (!available()) break;
+      const { pullRequest: pr, object: commit } = await read(dispatchPreflight, headSha, ['-F', `pr=${prNumber}`]);
+      if (!available() || pr?.state !== 'OPEN' || pr.isDraft !== false || pr.isCrossRepository !== false
+        || pr.headRefOid !== headSha || pr.baseRefName !== base || !pr.headRefName || pr.mergeable !== 'MERGEABLE'
+        || (baseSha && pr.baseRefOid !== baseSha)
+        || pr.headRepository?.nameWithOwner?.toLowerCase() !== repo || commit?.oid !== headSha) break;
+      const labels = pr.labels?.nodes;
+      if (pr.labels?.pageInfo?.hasNextPage !== false || !Array.isArray(labels) || labels.some(label => !label?.name)
+        || isOperatorHeld(labels) || labelsContainDuplicateFamilyHold(labels)) break;
+      const contexts = commit.statusCheckRollup?.contexts;
+      if (commit.statusCheckRollup !== null && (!Array.isArray(contexts?.nodes) || contexts.pageInfo?.hasNextPage !== false
+        || contexts.nodes.some(node => !node?.name && !node?.context))) break;
+      const freshChecks = (contexts?.nodes ?? []).map(node => ({ ...node, app: node.checkSuite?.app }));
+      const stillMissing = new Set(missingRequiredContexts(freshChecks, requiredContexts).map(context => context.toLowerCase()));
+      const claims = matches.filter(request => stillMissing.has(request.context.toLowerCase()))
+        .map(request => ({ request, claim: record(request, 'reserved', path) }))
+        .filter(({ claim }) => claim.created);
+      if (!claims.length) continue;
+      const file = reserve(rootDir, `required-workflow-file:${repo}:${prNumber}:${headSha}:${path}`, {
+        repo, prNumber, headSha, workflow: path, state: 'reserved',
+      });
+      let reason = 'workflow-already-reserved';
+      let failure;
+      if (file.created) {
+        reason = 'started';
+        try {
+          await gh(['--method', 'POST', `repos/${repo}/actions/workflows/${encodeURIComponent(path)}/dispatches`,
+            '-f', `ref=${pr.headRefName}`], { beforeFactoryMutation() {
+            if (!available()) throw new Error('merge-ownership-lost');
+          } });
+        } catch (error) {
+          reason = available() ? 'workflow-start-failed' : 'workflow-start-unconfirmed';
+          const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(error?.stderr || error?.message || '')?.[1];
+          if (httpStatus) failure = `github-http-${httpStatus}`;
+          else if (isGhAuthFailure(error)) failure = 'github-authorization';
+          else if (error?.budgetDeferred) failure = 'github-budget-deferred';
+          else failure = reason === 'workflow-start-unconfirmed' ? 'dispatch-fence-ended' : 'dispatch-transport-error';
+        }
+      }
+      for (const { request, claim } of claims) {
+        writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: reason, failure }), { mode: 0o600 });
+        report(request, reason);
+      }
+    }
+  } catch {
+    logger?.warn?.(`[required-workflow] ${repo}#${prNumber}@${headSha}: workflow evidence or reservation unavailable`);
+  }
+  return outcomes;
 }
 
 async function pageCiOnceWithinRepositoryState({ rootDir, repo, prNumber, headSha, reason,
@@ -284,7 +484,7 @@ async function recoverFailedChecks({ rootDir, repo, prNumber, headSha,
 // next-action `observer` deadline) from first observation of the eligible head,
 // it gets one recovery. Only a pull_request `reopened` event can be re-emitted without a
 // new head SHA: a push, update-branch or empty commit changes the head, and
-// workflow_dispatch would run arbitrary repository workflows. So the recovery
+// this observer has no lease or specific required workflow to dispatch. The recovery
 // closes and immediately reopens the PR, then records the episode. A head that
 // still has no CI after the existing recovery window pages once. Nothing here
 // marks checks passing, merges, or touches review policy.

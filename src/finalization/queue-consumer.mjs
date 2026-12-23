@@ -51,8 +51,8 @@ export function createQueueConsumer({ rootDir, compose, readConfig = loadEffecti
     const inputs = { ...adapters, store, owner, policy, now };
     const admission = createQueueAdmissionService(inputs);
     const rebase = createQueueRebaseService(inputs);
-    const checks = createQueueChecksService(inputs);
     const merge = createQueueMergeService(inputs);
+    const checks = createQueueChecksService({ ...inputs, startRequiredWorkflows: merge.startRequiredWorkflows });
 
     if (policy.autonomousExecutionDisabled || store.executionHold()) return;
 

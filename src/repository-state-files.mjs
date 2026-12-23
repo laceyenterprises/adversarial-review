@@ -21,13 +21,11 @@ export function rekeyRepositoryValue(value, oldName, newName) {
     if (lower.startsWith(prUrlPrefix) && /^\d+$/.test(value.slice(prUrlPrefix.length))) {
       return `https://github.com/${newName}/pull/${value.slice(prUrlPrefix.length)}`;
     }
-    if ([`${oldLower}#`, `${oldLower}::`, `${oldLower}|`,
-      `page:${oldName.toLowerCase()}:`, `rerun:${oldName.toLowerCase()}:`,
-      `workflow-rerun:${oldName.toLowerCase()}:`].some(prefix => lower.startsWith(prefix))) {
-      if (lower.startsWith('page:') || lower.startsWith('rerun:') || lower.startsWith('workflow-rerun:')) {
-        const offset = value.indexOf(':') + 1;
-        return value.slice(0, offset) + newName.toLowerCase() + value.slice(offset + oldName.length);
-      }
+    const recoveryPrefix = /^(?:page|rerun|workflow-rerun|required-workflow|required-workflow-file):/.exec(lower)?.[0];
+    if (recoveryPrefix && lower.startsWith(`${recoveryPrefix}${oldLower}:`)) {
+      return value.slice(0, recoveryPrefix.length) + newName.toLowerCase() + value.slice(recoveryPrefix.length + oldName.length);
+    }
+    if ([`${oldLower}#`, `${oldLower}::`, `${oldLower}|`].some(prefix => lower.startsWith(prefix))) {
       return newName + value.slice(oldName.length);
     }
     // Some dedupe keys serialize an identity tuple rather than naming columns.

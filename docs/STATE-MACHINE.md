@@ -2924,7 +2924,10 @@ This lets the FIFO advance after a head change or external merge even when
 the PR never reaches the posted-review reservation wrapper. Holders and
 ordinary waiters retain their custody.
 The closer releases before its first remote-CI wait, including UNKNOWN/read
-retry waits, and reacquires before merge. At that boundary and before each click,
+retry waits, and reacquires before merge. On a missing required context, it may
+briefly reacquire to start the matching workflow after the other live gates pass.
+The start uses a durable reservation shared with the daemon and queue and
+returns to the existing wait. At the merge boundary and before each click,
 CLEAN and known non-strict MERGEABLE BEHIND heads retain their exact checks,
 even across overlapping-file base advances (HAMRESUMEOWED-01). A GitHub conflict
 or BEHIND blocked by strict/unknown protection triggers LEASEFAIR-02: one in-run rebase and fresh exact-head CI wait, retaining

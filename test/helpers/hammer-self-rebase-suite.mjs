@@ -60,10 +60,11 @@ function fixture(t, scenario) {
   const initialDisjoint = scenario === 'initial-disjoint';
   // Scenarios that exercise a later phase start with an independently reviewed
   // head. A successful mutation from that head ends the current close attempt.
-  const startsRebased = /^(ci-|prepredicate-|server-|local-validation-)/.test(scenario)
+  const startsRebased = /^(ci-|prepredicate-|server-|local-validation-|workflow-)/.test(scenario)
     || ['initial-unknown', 'no-op', 'initial-lease-drift', 'foreign', 'foreign-recovery'].includes(scenario);
   const disjoint = scenario.startsWith('ci-disjoint') || ['ci-old-reply', 'local-validation-disjoint-base'].includes(scenario);
-  const seedKey = JSON.stringify([initialDisjoint, startsRebased, disjoint]);
+  const alternateWorkflowHead = scenario === 'workflow-new';
+  const seedKey = JSON.stringify([initialDisjoint, startsRebased, disjoint, alternateWorkflowHead]);
   const seed = gitSeeds.get(seedKey);
   let ancestor, original, base, rebased, foreign, nextBase, nextRebased;
   if (seed) {
@@ -88,7 +89,8 @@ function fixture(t, scenario) {
     };
     ancestor = commit('base-old\nbody\nhammer-old\n');
     original = commit('base-old\nbody\nhammer-new\n', ancestor);
-    base = commit(initialDisjoint ? 'base-old\nbody\nhammer-old\n' : 'base-new\nbody\nhammer-old\n', ancestor, initialDisjoint);
+    base = commit(initialDisjoint ? 'base-old\nbody\nhammer-old\n' : 'base-new\nbody\nhammer-old\n',
+      ancestor, initialDisjoint || alternateWorkflowHead);
     rebased = initialDisjoint ? original : commit('base-new\nbody\nhammer-new\n', base);
     foreign = commit('foreign\n', rebased);
     nextBase = commit(disjoint ? 'base-new\nbody\nhammer-old\n' : 'base-new\nadvanced\nhammer-old\n', base, disjoint);
@@ -143,6 +145,13 @@ sleep() {
       if [ "$(wc -l < "$FIXTURE_DIR/sleeps")" -eq 1 ]; then
         increment=$((${fixtureClockStart} + ${ciWaitSeconds} - ${finalReadLeadSeconds} - value))
       fi ;;
+    workflow-*)
+      # The green case needs another poll after the temporary predicate refusal.
+      local workflow_cutoff=60
+      if [ "$SCENARIO" = workflow-green ]; then workflow_cutoff=180; fi
+      if [ "$value" -ge $((${fixtureClockStart} + workflow_cutoff)) ]; then
+        increment=$((${fixtureClockStart} + ${ciWaitSeconds} - value))
+      fi ;;
   esac
   printf '%s\\n' "$((value + increment))" > "$FIXTURE_DIR/clock"
 }
@@ -188,6 +197,10 @@ case "$1" in
     esac ;;
   --input-type=module)
     if [ -n "\${HAM_RETRY_LEASE_ID:-}" ]; then cat >/dev/null; [ -f "$FIXTURE_DIR/lease-held" ];
+    elif [ -n "\${HAM_DISPATCH_GATE:-}" ]; then
+      sed -e "s@^const rootDir = .*@const rootDir = process.env.FIXTURE_DISPATCH_ROOT || process.env.FIXTURE_DIR;@" \\
+        -e "s|^import { inspectMergeLease }.*|import { existsSync } from 'node:fs'; const inspectMergeLease = () => ({ holderLiveness: 'live', lease: existsSync(process.env.FIXTURE_DIR + '/lease-held') ? { leaseId: 'fixture-lease', holderPr: 42, holderHead: gate.expectedHead } : null });|" \\
+        | "$REAL_NODE" "$@"
     elif [ -n "\${HAM_ADMISSION_ROOT:-}\${HAM_CHECKS_ROOT:-}" ]; then exec "$REAL_NODE" "$@";
     elif [ -n "\${POST_REMEDIATION_SHA:-}" ]; then
       cat >/dev/null
@@ -235,6 +248,20 @@ esac
     const result = spawnSync('/bin/bash', ['-c', `
 source "$FIXTURE_DIR/clock-functions.sh"
 ham_fixture_completion() { :; }
+if [[ "$SCENARIO" = workflow-* ]]; then
+  ham_close_build_predicate() {
+    HAM_CLOSE_STAGE=predicate
+    export HAM_PROCEDURE_STEP=predicate
+    HAM_PHASE_OUTCOME=predicate-build-failed
+    if [ "$SCENARIO" = workflow-green ] && [ ! -f "$FIXTURE_DIR/predicate-refused-once" ]; then
+      touch "$FIXTURE_DIR/predicate-refused-once"
+      return 1
+    fi
+    HAM_VERDICT_FILE="$FIXTURE_DIR/refreshed-verdict"
+    HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
+    "$REAL_NODE" "$FIXTURE_HELPER" initial-predicate > "$HAM_VERDICT_FILE"
+  }
+fi
 if [ "$SCENARIO" = dirty ]; then echo dirty >> surface.txt; fi
 source "$FIXTURE_DIR/hammer-verify-head.sh"
 status=$?
@@ -292,8 +319,14 @@ if [[ "$SCENARIO" = prepredicate-* || "\${FIXTURE_WAIT_ONLY:-0}" = 1 ]]; then
   else
     export HAM_PUSHED_HEAD="$HAM_PRODUCED_HEAD"
   fi
+  HAM_CLOSE_STAGE=ci-wait
+  export HAM_PROCEDURE_STEP=ci-wait
   source "$FIXTURE_DIR/hammer-merge.sh" --wait-ci
   status=$?
+  if [ "$SCENARIO" = workflow-green ]; then
+    [ -f "$FIXTURE_DIR/predicate-refused-once" ] &&
+      [ "$HAM_CLOSE_STAGE" = ci-wait ] && [ "$HAM_PROCEDURE_STEP" = ci-wait ] || exit 99
+  fi
   echo "wait=$status outcome=$HAM_PHASE_OUTCOME remote=\${HAM_REMOTE_CI_STATUS:-} held=$HAM_MERGE_LEASE_HELD"
   [ "$status" -eq 0 ] || exit "$status"
   "$REAL_NODE" -e 'require("node:fs").writeFileSync(process.env.FIXTURE_DIR+"/exported-head", process.env.POST_REMEDIATION_SHA)'
@@ -303,7 +336,11 @@ if [[ "$SCENARIO" = prepredicate-* || "\${FIXTURE_WAIT_ONLY:-0}" = 1 ]]; then
   cp "$FIXTURE_DIR/leases" "$FIXTURE_DIR/leases-before-predicate"
   "$REAL_NODE" "$FIXTURE_HELPER" initial-predicate > "$FIXTURE_DIR/verdict" || exit $?
 else
-printf '{"eligible":true,"trace":{"headMatch":{"current":"%s"},"branchProtection":{"required":false}}}' "$HAM_PRODUCED_HEAD" > "$FIXTURE_DIR/verdict"
+if [[ "$SCENARIO" = workflow-* ]]; then
+  printf '{"eligible":false,"reasons":["ci-not-green"],"trace":{"headMatch":{"current":"%s"},"branchProtection":{"required":false}}}' "$HAM_PRODUCED_HEAD" > "$FIXTURE_DIR/verdict"
+else
+  printf '{"eligible":true,"trace":{"headMatch":{"current":"%s"},"branchProtection":{"required":false}}}' "$HAM_PRODUCED_HEAD" > "$FIXTURE_DIR/verdict"
+fi
 fi
 HAM_VERDICT_FILE="$FIXTURE_DIR/verdict"
 HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
@@ -797,5 +834,33 @@ export function registerHammerSelfRebaseTests(shard) {
     assert.equal(Number(readFileSync(join(f.dir, 'clock'), 'utf8')), fixtureClockStart + ciWaitSeconds);
     assert.equal(existsSync(join(f.dir, 'lease-held')), false);
   });
+  for (const outcome of ['green', 'red', 'moved', 'reported', 'fork', 'missing', 'ambiguous', 'restart']) {
+    test(`missing required workflow uses the hammer check cadence: ${outcome}`, t => {
+      const f = fixture(t, `workflow-${outcome}`);
+      const first = f.run(outcome === 'green' ? { FIXTURE_WAIT_ONLY: '1' } : {});
+      const output = first.stdout + first.stderr;
+      assert.equal(first.status, outcome === 'green' ? 0 : 20, output);
+      if (outcome === 'restart') {
+        writeFileSync(join(f.dir, 'clock'), String(fixtureClockStart));
+        const restarted = f.run();
+        assert.equal(restarted.status, 20, restarted.stdout + restarted.stderr);
+      }
+      const events = readFileSync(join(f.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+      assert.deepEqual(events.filter(e => e.kind === 'required-workflow').map(e => e.value),
+        ['green', 'red', 'moved', 'restart'].includes(outcome) ? [f.rebased] : [], output);
+      assert.equal(events.some(e => e.kind === 'gh' && e.value[1] === 'merge'), outcome === 'green');
+      if (outcome === 'red') assert.match(output, /GitHub required gate is red/);
+      if (outcome === 'moved') {
+        assert.match(output, /live-head-moved-before-merge/);
+        const next = fixture(t, 'workflow-new');
+        assert.notEqual(next.rebased, f.rebased);
+        const result = next.run({ FIXTURE_DISPATCH_ROOT: f.dir });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const nextEvents = readFileSync(join(next.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+        assert.deepEqual(nextEvents.filter(event => event.kind === 'required-workflow').map(event => event.value), [next.rebased]);
+      }
+      if (outcome === 'missing' || outcome === 'ambiguous') assert.match(output, new RegExp(outcome === 'missing' ? 'workflow-not-found' : 'workflow-ambiguous'));
+    });
+  }
   console.info(`Hammer self-rebase shard ${shard + 1}/3: ${registeredCount} of ${caseIndex} cases; select all three entrypoints for the complete suite.`);
 }

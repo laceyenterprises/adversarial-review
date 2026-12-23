@@ -6174,6 +6174,38 @@ On first startup after deployment, the watcher releases unresolved legacy holds 
 `ama_closer.legacy_validation_hold_released` with `action=discard-remediation`.
 Previously continued or resolved holds retain their original audit records.
 
+### Starting a missing required workflow
+
+When a configured required context has never reported on the exact head, the
+daemon, hammer or queue executor can start its workflow after the other merge
+gates pass. The daemon and hammer hold the merge lease when issuing the
+request. Queue v2 holds the current lane fence. The hammer returns to its
+existing check poll and yields the first-wait lease as usual. The daemon and
+queue use their existing passes to observe the result.
+
+The closer reads workflow definitions from that commit in one request. The
+match must be a single `.github/workflows/` file with `workflow_dispatch` and
+a job that declares the exact, literal check name. Matrix, expression-generated
+and reusable-workflow job names are outside this lookup. GitHub requires the
+workflow file to be registered on the default branch and the closer's existing
+credential to have Actions write permission. Fork PRs and contexts that have
+already reported keep their normal behavior.
+
+The closer rechecks the live PR head, base and check rollup before dispatching
+against the PR head branch. GitHub resolves the branch when it accepts the
+request. If the branch moves, only a check on the new head can satisfy its merge
+gate. An old workflow result cannot authorize a merge on the new head.
+[GitHub workflow dispatch event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
+
+Missing or ambiguous matches and failed or unacknowledged starts leave the
+context pending. Find the context and workflow outcome in the shared
+`data/ci-recovery/` reservations. A repeated pass or different closer reuses
+the reservation. The daemon and certified park read these reservations before
+entering the merge lease path. Queue v2 skips dispatch evaluation when every
+missing context is reserved on the candidate. Ordinary check observation
+continues on all paths. A head with a reported check, such as `leak-scan`, is outside
+the separate zero-CI close/reopen recovery.
+
 #### Restore an unreadable retry record
 
 The runtime owner first pauses closer admission and confirms no writer remains

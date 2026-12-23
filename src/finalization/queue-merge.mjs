@@ -10,6 +10,7 @@ import { handoffDigest } from './queue-handoff.mjs';
 import { hasCompletedUnknownValidationEvidence, unknownValidationCiGate } from '../ama/local-validation-unknown.mjs';
 import { resolveQueueGitAdapter } from './queue-git.mjs';
 import { verifyQueueDerivation } from './queue-rebase-proof.mjs';
+import { hasUnreservedMissingRequiredContexts } from '../ci-recovery.mjs';
 import { readQueueEvidence } from './queue-read.mjs';
 import { queueWaitMs } from './queue-wait.mjs';
 import { queueTime } from './queue-store.mjs';
@@ -82,7 +83,7 @@ export function resolveQueueMergeAdapter({ db }) {
 }
 
 export function createQueueMergeService({ store, owner, liveAdapter, checkReader, gitAdapter, identitySurface, mergeSurface,
-  policy, deliveryAdapters = {}, pageAdapter, now = () => new Date().toISOString(), load,
+  policy, deliveryAdapters = {}, pageAdapter, startMissingWorkflows, now = () => new Date().toISOString(), load,
   journalPreInvocation = () => true } = {}) {
   const receipts = resolveQueueAdmissionAdapters(store);
   const ledger = openFinalizationLedgerStore({ db: store.db });
@@ -178,7 +179,7 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
       'monitor-agent', 'monitor-hold', 'deliver'].includes(decision.nextAction)
       || state.workflow.unknown ? decision : null;
   }
-  async function evaluate(entry, deadline) {
+  async function evaluate(entry, deadline, dispatch = null) {
     if (brake()) return { phase: 'parked-hold', reason: 'autonomous-execution-disabled' };
     const ledgerState = fold(ledger.read(queueMergeSubject(entry)));
     if (ledgerState.finalized || ledgerState.terminal?.kind === 'closed') return { phase: 'parked-hold', reason: 'subject-ledger-terminal' };
@@ -190,23 +191,26 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
     const publication = entry.rebase?.publication;
     if (!publication || publication.head !== entry.candidate || publication.base !== entry.exactBase
       || entry.rebase.sourceReceiptDigest !== receiptDigest) return { phase: 'returned-to-closer', reason: 'disposition-currency-changed' };
-    const live = await read(liveAdapter, { entry, kind: 'final-merge' }, wait(deadline));
+    const live = await read(liveAdapter, { entry, kind: dispatch ? 'required-workflow' : 'final-merge' }, wait(deadline));
     const changed = lifecycle(entry, receipt, live);
     if (changed) return changed;
     let proof;
     try { proof = await verifyQueueDerivation({ entry: structuredClone(entry), git: git(), deadline }); }
     catch { return { phase: 'parked-infrastructure', reason: 'rebase-git-unavailable' }; }
     if (!proof) return { phase: 'returned-to-closer', reason: 'persisted-rebase-proof-unavailable' };
-    const checks = await read(checkReader, { entry, deadline }, wait(deadline));
+    const checks = dispatch?.checks ?? await read(checkReader, { entry, deadline }, wait(deadline));
     const classified = checks?.head === entry.candidate && checks?.base === entry.exactBase && checks.complete === true
       ? classifyQueueChecks(checks) : { kind: 'wait', reason: checks?.reason ?? 'checks-unreadable' };
+    if (dispatch && !classified.reason.startsWith('missing-required-check:')) return null;
     if (classified.kind === 'red') return { phase: 'returned-to-closer', reason: classified.reason, checks };
-    if (classified.kind !== 'green') return { phase: 'waiting-checks', reason: classified.reason, checks: checks ?? null };
+    if (classified.kind !== 'green' && !dispatch) return { phase: 'waiting-checks', reason: classified.reason, checks: checks ?? null };
     // MRQ-20: UNKNOWN local validation merges only on declared, green contexts;
     // the configured no-CI proof is never enough.
     if (receipt.evidence?.localValidation?.result === 'unknown') {
-      const gate = unknownValidationCiGate({ checks: checks.results, requiredContexts: checks.requiredSet.contexts });
-      if (!gate.ok) return { phase: 'returned-to-closer', reason: gate.reason, checks };
+      if (!dispatch) {
+        const gate = unknownValidationCiGate({ checks: checks.results, requiredContexts: checks.requiredSet.contexts });
+        if (!gate.ok) return { phase: 'returned-to-closer', reason: gate.reason, checks };
+      }
       // Clean admissions have no closer battery; their signed exact-head
       // review uses CI-only evidence, as at admission.
       if (receipt.kind !== 'clean' && !hasCompletedUnknownValidationEvidence(receipt.evidence.localValidation)) {
@@ -222,6 +226,17 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
     }
     if (identity?.ok !== true || !text(identity.login) || !PRODUCERS.includes(identity.producerClass) || !text(identity.sourceRef)) {
       return { phase: 'parked-infrastructure', reason: 'merge-identity-unavailable' };
+    }
+    if (dispatch) {
+      const { fence, requiredContexts } = dispatch;
+      if (live.subject.headRepository !== entry.lane.repository) return null;
+      const stillOwns = () => {
+        if (brake() || store.executionHold() || Date.parse(now()) >= Date.parse(deadline)) return false;
+        try { current(entry, fence); return true; } catch { return false; }
+      };
+      await startMissingWorkflows({ repo: entry.lane.repository, base: entry.lane.base, baseSha: entry.exactBase, prNumber: entry.prNumber,
+        headSha: entry.candidate, rollup: checks.results, requiredContexts, stillOwns, timeoutMs: wait(deadline) });
+      return null;
     }
     const handoff = receipt.input ?? receipt.handoff;
     const s = live.subject;
@@ -360,6 +375,15 @@ export function createQueueMergeService({ store, owner, liveAdapter, checkReader
   }
 
   return { adapterName: 'guarded-squash-merge-v1', deliver,
+    async startRequiredWorkflows({ entry, fence, checks }) {
+      if (!startMissingWorkflows) return;
+      const requiredContexts = checks.requiredSet.source?.configured ?? [];
+      if (Date.parse(now()) >= Date.parse(entry.patience.deadline)) return;
+      if (!hasUnreservedMissingRequiredContexts({ rootDir: store.rootDir, repo: entry.lane.repository,
+        prNumber: entry.prNumber, headSha: entry.candidate, rollup: checks.results, requiredContexts })) return;
+      current(entry, fence);
+      await evaluate(entry, entry.patience.deadline, { fence, checks, requiredContexts });
+    },
     async finalize({ fence, entryId }) {
       let entry = store.readEntry(entryId);
       if (!entry || !isDeepStrictEqual(entry.lane, resolveLaneKey(fence.lane))) throw new Error('foreign merge entry');

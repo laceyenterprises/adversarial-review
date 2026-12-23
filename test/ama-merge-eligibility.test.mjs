@@ -588,6 +588,6 @@ test('hammer in-lease merge reads CI-cost evidence once checks are green', () =>
   const source = readFileSync(new URL('../bin/hammer-merge.sh', import.meta.url), 'utf8');
   assert.match(source, /await fetchCiCost\(\{/);
   assert.match(source, /headSha: expectedHead/);
-  assert.match(source, /checksConclusion === 'SUCCESS' \? await fetchCiCost\(/);
+  assert.match(source, /checksConclusion === 'SUCCESS' \|\| \(missing && ciCostMode\(\) === 'blocking'\) \? await fetchCiCost\(/);
   assert.match(source, /ciCost,\s*reviewedHead: '<<REVIEWED_SHA>>'/);
 });

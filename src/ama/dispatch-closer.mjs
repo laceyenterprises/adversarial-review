@@ -207,6 +207,7 @@ import {
   sameFullReviewHead,
 } from './daemon-merge.mjs';
 import { resolveRequiredCheckContextsFromCfg } from './required-check-contexts.mjs';
+import { hasUnreservedMissingRequiredContexts } from '../ci-recovery.mjs';
 import { resolveCloserDispatchHarness, resolveHarnessAfterResolverError } from './harness-fallback.mjs';
 import { codexWorkerAccountPolicy } from '../role-config.mjs';
 import { logCodexWorkerDispatch } from '../codex-account-routing.mjs';
@@ -6776,7 +6777,10 @@ async function maybeDispatchAmaCloserAttempt({
               recoveryWait: !expired, needsOperator: expired });
           }
         }
-        if (certifiedPark && verdict.trace?.ciGreen?.conclusion === 'PENDING') {
+        const requiredCheckContexts = resolveRequiredCheckContextsFromCfg(cfg, { repository: repo });
+        if (certifiedPark && verdict.trace?.ciGreen?.conclusion === 'PENDING'
+          && !hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, headSha: queuedHead,
+            rollup: prMetadata?.statusCheckRollup, requiredContexts: requiredCheckContexts })) {
           return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
             reason: 'hammer-merge-ready-checks-pending', recoveryWait: true, nextActionShared: sharedNextAction });
         }
@@ -6814,6 +6818,11 @@ async function maybeDispatchAmaCloserAttempt({
             disabledRepositories: cfg?.disabledRepositories,
             rootDir,
             signal,
+            execFileImpl,
+            mergeEnv: env,
+            canStartMissingWorkflowsImpl: async () => !(await guardStackedBaseImpl({
+              rootDir, repo, prNumber, execFileImpl, signal, logger,
+            })),
             receiptProducerClass: 'closer-hammer',
             getNextAction: () => sharedNextAction.decision,
             repo,
@@ -6827,13 +6836,14 @@ async function maybeDispatchAmaCloserAttempt({
             branchProtectionRequiredContexts: Array.isArray(prMetadata?.branchProtection?.requiredContexts)
               ? prMetadata.branchProtection.requiredContexts
               : [],
-            requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
+            requiredCheckContexts,
             liveGate: {
               terminalReviewProof: initialTerminalReviewProof,
               ciCost: initialCiCost,
               strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
               candidateHead: initialRollup?.headSha || initialRollup?.headRefOid || '',
               requiredChecks: resolveRollupRequiredChecks(initialRollup) ?? [],
+              isDraft: initialRollup?.isDraft,
               mergeable: initialRollup?.mergeable || initialRollup?.mergeableState,
               mergeStateStatus: initialRollup?.mergeStateStatus,
               prState: String(initialRollup?.state || '').trim(),
@@ -6895,10 +6905,12 @@ async function maybeDispatchAmaCloserAttempt({
                 ciCost: cached && candidateHead === mergeHead ? initialCiCost : await readCiCost(candidateHead),
                 strictNonBlockingRemediation: cfg?.strictNonBlockingRemediation !== false,
                 candidateHead,
+                baseSha: rollup?.baseRefOid,
                 requiredChecks: resolveRollupRequiredChecks(rollup) ?? [],
                 mergeable: rollup?.mergeable,
                 mergeStateStatus: rollup?.mergeStateStatus,
                 prState: state,
+                isDraft: rollup?.isDraft,
                 merged: state.toUpperCase() === 'MERGED',
                 labels: Array.isArray(rollup?.labels) ? rollup.labels : [],
                 branchProtectionRequiredContexts: Array.isArray(prMetadata?.branchProtection?.requiredContexts)

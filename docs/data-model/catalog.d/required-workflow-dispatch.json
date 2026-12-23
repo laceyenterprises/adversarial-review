@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ci-recovery-required-workflow",
+      "title": "Exact-head required workflow dispatch reservation",
+      "path": "docs/data-model/ci-recovery-reservations.md",
+      "store": "<watcher rootDir>/data/ci-recovery/<sha256 of identity>.json",
+      "schemaSurface": "src/ci-recovery.mjs",
+      "owner": "adversarial-review merge executors",
+      "optionalFields": [
+        "required-workflow:<repo>:<prNumber>:<headSha>:<context> records the per-context outcome and optional workflow filename",
+        "required-workflow-file:<repo>:<prNumber>:<headSha>:<filename> reserves the single dispatch shared by that workflow's contexts"
+      ],
+      "compatibility": "Additive identities in the existing recovery reservation store. Context and file records retain their budget after request failure or restart. Older rerun, page and reopen reservations keep their existing meanings."
+    }
+  ]
+}

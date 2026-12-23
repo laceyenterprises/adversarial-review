@@ -75,6 +75,53 @@ function writeKbPolicy(rootDir, permittedRepos = [repo], policyAgent = 'sample-w
     } }));
 }
 
+test('scheduled batches defer live and unavailable packs, then claim terminal packs', async t => {
+  const { runFindingBatches, findingBatchPublishPrompt } = await import('../src/findings-batch.mjs');
+  for (const unavailable of [false, true]) {
+    await t.test(`liveness unavailable = ${unavailable}`, async t => {
+      const { rootDir, db, pass } = fixture(t);
+      pass(1, body.replace('src/result.mjs', './projects/live/activation/check.yaml')
+        .replace('## Verdict', `- **Fix the second pack**
+  - **File:** \`projects/other/prompts/worker.md\`
+  - **Lines:** 3
+  - **Problem:** The worker has stale steps.
+${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'))}## Verdict`));
+      db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+      let terminal = false;
+      const options = {
+        db, rootDir, env: { HQ_ROOT: rootDir, ADVERSARIAL_FINDINGS_BACKLOG_MAX_AGE_MS: '3600000' },
+        readPackLiveness: async ({ repo: target, plannedSpecPaths }) => {
+          assert.equal(target, repo);
+          assert.deepEqual([...plannedSpecPaths].sort(), ['projects/live/SPEC.md', 'projects/other/SPEC.md']);
+          if (terminal) return [{ slug: 'live', live: false }, { slug: 'other', live: false }];
+          return unavailable ? null : [{ slug: 'live', live: true }, { slug: 'other', live: null }];
+        },
+        execFileImpl: async (_bin, args) => {
+          assert.equal(args[0], 'dispatch');
+          return { stdout: `{"launchRequestId":"fixture-launch-${terminal}"}` };
+        },
+      };
+      await runFindingBatches({ ...options, day: '2026-01-02', now: fixtureNow });
+      const batch = db.prepare('SELECT * FROM finding_batches').get();
+      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(batch.batch_id).n, 1);
+      const deferred = JSON.parse(batch.deferred_findings_json);
+      assert.deepEqual(deferred.map(row => row.file).sort(), [
+        'projects/live/activation/check.yaml', 'projects/other/prompts/worker.md',
+      ]);
+      for (const { findingId, file } of deferred) {
+        assert.deepEqual(db.prepare('SELECT batch_id,outcome FROM finding_backlog WHERE finding_id=?').get(findingId),
+          { batch_id: null, outcome: null });
+        assert.ok(readFileSync(join(rootDir, 'data', 'finding-batches', batch.batch_id, 'prompt.md'), 'utf8').includes(file));
+        assert.ok(findingBatchPublishPrompt(batch, 'outcomes.json', 'batch-branch').includes(findingId));
+      }
+      terminal = true;
+      await runFindingBatches({ ...options, day: '2026-01-03', now: fixtureNow + DAY });
+      const next = db.prepare("SELECT batch_id FROM finding_batches WHERE day='2026-01-03'").get();
+      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(next.batch_id).n, 2);
+    });
+  }
+});
+
 test('batch jobs own advisory-only and mixed feedback, and durably record applied or declined advice', async t => {
   const { claimFindingBatches, settleFindingBatch, runFindingBatches } = await import('../src/findings-batch.mjs');
   for (const mixed of [false, true]) for (const applied of [false, true]) {
@@ -887,6 +934,7 @@ test('FINDINGSBATCH-01 ticker retries failed startup and fences overlapping poll
   db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
   const { createFindingBatchTicker } = await import('../src/findings-batch.mjs');
   let transactions = 0, launches = 0, finish;
+  const launched = Promise.withResolvers();
   const ticker = createFindingBatchTicker({ rootDir,
     db: { transaction(fn) {
       transactions++;
@@ -895,12 +943,14 @@ test('FINDINGSBATCH-01 ticker retries failed startup and fences overlapping poll
     }, prepare: (...args) => db.prepare(...args) },
     env: { HQ_ROOT: rootDir }, execFileImpl: async () => {
       launches++;
+      launched.resolve();
       await new Promise(resolve => { finish = resolve; });
       return { stdout: '{"launchRequestId":"fixture-launch"}' };
     } });
   const now = Date.parse('2026-01-02T01:00:00Z');
   await assert.rejects(ticker.tick(now), /SQLITE_BUSY/);
   const retry = ticker.tick(now + 30_000);
+  await Promise.race([launched.promise, retry]);
   await ticker.tick(now + 60_000);
   assert.equal(transactions, 2);
   assert.equal(launches, 1);

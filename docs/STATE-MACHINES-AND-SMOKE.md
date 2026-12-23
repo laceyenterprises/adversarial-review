@@ -934,6 +934,12 @@ HQ normal-priority admission owns worker capacity and budget. The watcher checks
 for eligible claims, submits, collects and publishes hourly, or at the claim
 interval if it is shorter. Each repository can claim at most once per interval
 (24 hours by default), and its window survives restarts (FINDINGSCATCHUP-02).
+Before assigning a project finding, the collector uses the hammer's pack
+liveness resolver. Findings in live or unclassified packs stay pending and
+retain eligibility past the merge-age window. Both batch prompts carry the
+deferred IDs and paths so the published PR can list them. After deployment,
+SRE checks the next daily batch for that list and verifies that its PR reaches
+the hammer without `live-pack-remediation-forbidden`.
 Local environment settings configure the claim interval, batch size and the
 oldest-open alert bound. Applied findings require a marked result PR
 that is merged or open on a head attached to the review pipeline. Drops require
@@ -1060,7 +1066,7 @@ Expired never-claimed findings, including ungraded work, can be previewed with
 `node bin/review-findings.mjs retire-expired --db <db> --repo <owner/repo> --limit 100 --reason '<rationale>'`.
 An operator-authorized repeat with `--apply` records an `out-of-window:`
 disposition and terminal timestamp, retaining the source evidence. It excludes
-owned, retried and selected work. No live execution is authorized by this change.
+owned, retried, selected and live-pack-deferred work. No live execution is authorized by this change.
 Unassigned excluded advice stays out of area counts and is reported separately
 as `notesHistorical` and `notesOutOfWindow`; assigned advice stays monitored.
 Within 24 hours, SRE retains a receipt showing the open backlog trends down,

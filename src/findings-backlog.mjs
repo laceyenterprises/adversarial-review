@@ -176,14 +176,17 @@ export function summarizeFindingBacklog(db, now = Date.now(), { maxAgeMs } = {})
     // A store not yet migrated by the watcher retains its summary while
     // retry progress remains unavailable.
     const requeue = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('finding_batches') WHERE name='released_at'").get());
+    const livePackDeferral = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('finding_backlog') WHERE name='live_pack_deferred'").get());
     const batchable = db.prepare(`SELECT count(*) AS batchableCount,min(b.captured_at) AS oldestBatchableAt
       FROM finding_backlog b JOIN reviewed_prs r USING(repo,pr_number)
       WHERE ${selectionScope ? 'b.manifest_sha256 IS NULL AND ' : ''}b.outcome IS NULL AND r.pr_state='merged'
-        AND (b.batch_id IS NOT NULL OR ${requeue ? 'b.batch_attempts > 0 OR ' : ''}julianday(r.merged_at) >= julianday(?))`).get(cutoff);
+        AND (b.batch_id IS NOT NULL OR ${requeue ? 'b.batch_attempts > 0 OR ' : ''}
+          ${livePackDeferral ? 'b.live_pack_deferred=1 OR ' : ''}julianday(r.merged_at) >= julianday(?))`).get(cutoff);
     const excluded = db.prepare(`SELECT (SELECT count(*)
       FROM finding_backlog b JOIN reviewed_prs r USING(repo,pr_number)
       WHERE ${selectionScope ? 'b.manifest_sha256 IS NULL AND ' : ''}b.outcome IS NULL
         AND b.batch_id IS NULL AND ${requeue ? 'b.batch_attempts=0 AND ' : ''}r.pr_state='merged'
+        ${livePackDeferral ? 'AND b.live_pack_deferred=0' : ''}
         AND (julianday(r.merged_at) IS NULL OR julianday(r.merged_at) < julianday(@cutoff))) AS outOfWindow,
       (SELECT count(*) FROM finding_batch_notes n JOIN reviewed_prs r USING(repo,pr_number)
         WHERE n.batch_id IS NULL AND n.dropped_reason IS NULL AND ${liveNote}
@@ -265,7 +268,7 @@ export function retireExpiredFindings(db, { repo, reason, limit = 100, apply = f
     const findings = db.prepare(`SELECT b.finding_id FROM finding_backlog b
       JOIN reviewed_prs r USING(repo,pr_number)
       WHERE b.repo=? AND b.outcome IS NULL AND b.batch_id IS NULL
-        AND b.batch_attempts=0 AND b.manifest_sha256 IS NULL AND r.pr_state='merged'
+        AND b.batch_attempts=0 AND b.live_pack_deferred=0 AND b.manifest_sha256 IS NULL AND r.pr_state='merged'
         AND (julianday(r.merged_at) IS NULL OR julianday(r.merged_at) < julianday(?))
       ORDER BY b.captured_at,b.finding_id LIMIT ?`).all(repo, cutoff, limit).map(row => row.finding_id);
     if (apply) db.prepare(`UPDATE finding_backlog SET outcome='dropped',reason=?

@@ -580,6 +580,15 @@ exceed the cap. Repeating a claim, including on a later day, finds no
 already-assigned IDs. Existing unfinished batches never prevent another batch
 in that repository. Claimed insertion order controls submission order.
 
+Before claiming a finding under `projects/<slug>/`, the collector uses the
+hammer's liveness resolver against the repository's default branch. Only a
+conclusive inactive verdict permits the claim. `finding_backlog.live_pack_deferred`
+defaults to `0` and is set to `1` when a claim defers the finding. Deferred
+findings stay unowned and eligible after the merge-age window expires.
+`finding_batches.deferred_findings_json` is a nullable snapshot of the same
+repository's deferred finding IDs and paths. Both worker prompts use it, and
+the publication prompt asks the publisher to include the list in the PR body.
+
 After its ordinary poll, the watcher checks whether a findings batch pass is due.
 Each pass claims, submits, collects and publishes. Passes run hourly by default,
 or at the configured claim interval if it is shorter than an hour.

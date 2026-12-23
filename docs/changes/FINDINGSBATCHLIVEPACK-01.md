@@ -1,13 +1,14 @@
 # Defer findings in live build packs
 
 Findings batches now use the hammer's pack liveness resolver before assigning
-findings under `projects/`. Live and unclassified packs stay pending. A later
-claim can pick up their findings after the resolver confirms the pack is
-inactive, including after the normal merge-age window. The prepare and
-publication prompts carry the deferred findings so the PR body can list them.
+findings that cite paths under `projects/<slug>/`. A finding stays pending when
+any cited pack is live or unclassified. A later claim can pick it up after the
+resolver confirms all cited packs are inactive, including after the normal
+merge-age window. The prepare and publication prompts carry the deferred
+findings so the PR body can list them.
 
-A repository with only root-level `projects/` findings defers them without a
-GitHub probe. Plan and tree reads use the batch caller’s GitHub environment and
+Root-level `projects/` findings can be claimed without a pack liveness probe.
+Plan and tree reads use the batch caller’s GitHub environment and
 logger, and liveness read failures include a bounded diagnostic.
 
 The read-only investigation used `resolveSpecEditPackLiveness` in

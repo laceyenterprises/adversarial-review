@@ -580,15 +580,15 @@ exceed the cap. Repeating a claim, including on a later day, finds no
 already-assigned IDs. Existing unfinished batches never prevent another batch
 in that repository. Claimed insertion order controls submission order.
 
-Before claiming a finding under `projects/<slug>/`, the collector uses the
-hammer's liveness resolver against the repository's default branch. Only a
-conclusive inactive verdict permits the claim. `finding_backlog.live_pack_deferred`
+Before claiming a finding that cites any path under `projects/<slug>/`, the
+collector uses the hammer's liveness resolver against the repository's default
+branch. Every cited pack needs a conclusive inactive verdict.
+`finding_backlog.live_pack_deferred`
 defaults to `0` and is set to `1` when a claim defers the finding. Deferred
 findings stay unowned and eligible after the merge-age window expires.
-Files directly under `projects/` have no pack slug and also wait when the
-repository's liveness observation is unavailable.
-A repository with only root-level project findings has no pack slugs to check,
-so those findings wait without a liveness request.
+Files directly under `projects/` have no pack slug and require no liveness
+verdict. Previously deferred root-level findings remain eligible for claim
+after the usual merge-age window.
 `finding_batches.deferred_findings_json` is a nullable snapshot of the same
 repository's deferred finding IDs and paths. Both worker prompts use it, and
 the publication prompt asks the publisher to include the list in the PR body.

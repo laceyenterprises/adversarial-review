@@ -127,7 +127,7 @@ function hasBatchMarker(body, batchId) {
 const FINDING_PRIORITY_SQL = `CASE lower(coalesce(json_extract(f.finding_json,'$.severity'),json_extract(f.finding_json,'$.category'),''))
         WHEN 'critical' THEN 0 WHEN 'p0' THEN 0 WHEN 'high' THEN 1 WHEN 'p1' THEN 1
         WHEN 'medium' THEN 2 WHEN 'p2' THEN 2 WHEN 'low' THEN 3 WHEN 'p3' THEN 3 ELSE 4 END`;
-const PROJECT_PACK_PATH = /^projects\/([^/]+)\//;
+const PROJECT_PACK_PATH = /(?:^|[\s,;`"'([{])(?:\.\/)*projects\/(?!\.{1,2}\/)([^/\s,;`"'()[\]{}]+)\//g;
 
 // Bound host subprocess provisioning independently of HQ worker admission.
 const MAX_LIVE_FINDING_BATCH_CONCURRENCY = 8;
@@ -180,8 +180,8 @@ function recentlyClaimedRepos(db, windowStart) {
     .all(windowStart).map(row => row.repo));
 }
 
-function projectFile(row) {
-  return String(row.file ?? '').replaceAll('`', '').trim().replace(/^(\.\/)+/, '');
+function findingPackSlugs(row) {
+  return [...String(row.file ?? '').matchAll(PROJECT_PACK_PATH)].map(match => match[1]);
 }
 
 async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs, readPackLiveness, env, logger }) {
@@ -192,22 +192,18 @@ async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs
   const recent = recentlyClaimedRepos(db, manifest ? null : new Date(now - intervalMs).toISOString());
   const repos = new Map();
   for (const row of candidates) {
-    const path = projectFile(row);
-    if (!path.startsWith('projects/') || recent.has(row.repo)) continue;
-    const slug = PROJECT_PACK_PATH.exec(path)?.[1];
-    if (!repos.has(row.repo)) repos.set(row.repo, new Set());
-    if (slug) repos.get(row.repo).add(`projects/${slug}/SPEC.md`);
+    if (recent.has(row.repo)) continue;
+    for (const slug of findingPackSlugs(row)) {
+      if (!repos.has(row.repo)) repos.set(row.repo, new Set());
+      repos.get(row.repo).add(`projects/${slug}/SPEC.md`);
+    }
   }
   const inactivePacks = new Map();
   for (const [repo, paths] of repos) {
-    if (paths.size === 0) continue;
     try {
       const verdicts = await readPackLiveness({ repo, plannedSpecPaths: [...paths], env, logger });
       if (!Array.isArray(verdicts)) continue;
-      inactivePacks.set(repo, {
-        slugs: new Set(verdicts.filter(pack => pack.live === false).map(pack => pack.slug)),
-        complete: verdicts.length === paths.size && verdicts.every(pack => typeof pack.live === 'boolean'),
-      });
+      inactivePacks.set(repo, new Set(verdicts.filter(pack => pack.live === false).map(pack => pack.slug)));
     } catch (error) {
       const reason = error?.code === 'DEFAULT_BRANCH_SHA_UNAVAILABLE' ? 'default branch SHA unavailable'
         : error?.timedOut || error?.killed || error?.code === 'ETIMEDOUT' ? 'liveness read timed out'
@@ -277,12 +273,11 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
     for (const row of [...pending, ...notes].filter(row => !claimedRecently.has(row.repo)).sort((a, b) => a.priority - b.priority
       || a.captured_at.localeCompare(b.captured_at)
       || String(a.finding_id || a.note_id).localeCompare(String(b.finding_id || b.note_id)))) {
-      const file = projectFile(row);
-      const slug = PROJECT_PACK_PATH.exec(file)?.[1];
       const packs = inactivePacks?.get(row.repo);
-      if (file.startsWith('projects/') && !(slug ? packs?.slugs.has(slug) : packs?.complete)) {
+      if (findingPackSlugs(row).some(slug => !packs?.has(slug))) {
         markDeferred.run(row.finding_id);
         if (!deferred.has(row.repo)) deferred.set(row.repo, []);
+        const file = row.file.replaceAll('`', '').trim().replace(/^(\.\/)+/, '');
         deferred.get(row.repo).push({ findingId: row.finding_id, file });
         continue;
       }

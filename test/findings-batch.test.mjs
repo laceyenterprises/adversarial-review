@@ -80,9 +80,9 @@ test('scheduled batches defer live and unavailable packs, then claim terminal pa
   for (const unavailable of [false, true]) {
     await t.test(`liveness unavailable = ${unavailable}`, async t => {
       const { rootDir, db, pass } = fixture(t);
-      pass(1, body.replace('src/result.mjs', './projects/live/activation/check.yaml')
+      pass(1, body.replace('src/result.mjs', 'src/activation.mjs, ./projects/live/activation/check.yaml')
         .replace('## Verdict', `- **Fix the second pack**
-  - **File:** \`projects/other/prompts/worker.md\`
+  - **File:** \`projects/other/prompts/worker.md, projects/live/SPEC.md\`
   - **Lines:** 3
   - **Problem:** The worker has stale steps.
 - **Fix the project index**
@@ -98,7 +98,7 @@ ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'
           assert.equal(target, repo);
           assert.deepEqual([...plannedSpecPaths].sort(), ['projects/live/SPEC.md', 'projects/other/SPEC.md']);
           if (terminal) return [{ slug: 'live', live: false }, { slug: 'other', live: false }];
-          return unavailable ? null : [{ slug: 'live', live: true }, { slug: 'other', live: null }];
+          return unavailable ? null : [{ slug: 'live', live: true }, { slug: 'other', live: false }];
         },
         execFileImpl: async (_bin, args) => {
           assert.equal(args[0], 'dispatch');
@@ -107,10 +107,11 @@ ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'
       };
       await runFindingBatches({ ...options, day: '2026-01-02', now: fixtureNow });
       const batch = db.prepare('SELECT * FROM finding_batches').get();
-      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(batch.batch_id).n, 1);
+      assert.deepEqual(db.prepare(`SELECT f.file FROM finding_backlog b JOIN review_findings f USING(finding_id)
+        WHERE b.batch_id=? ORDER BY f.file`).pluck().all(batch.batch_id), ['`projects/INDEX.md`', '`src/result.mjs`']);
       const deferred = JSON.parse(batch.deferred_findings_json);
       assert.deepEqual(deferred.map(row => row.file).sort(), [
-        'projects/INDEX.md', 'projects/live/activation/check.yaml', 'projects/other/prompts/worker.md',
+        'projects/other/prompts/worker.md, projects/live/SPEC.md', 'src/activation.mjs, ./projects/live/activation/check.yaml',
       ]);
       for (const { findingId, file } of deferred) {
         assert.deepEqual(db.prepare('SELECT batch_id,outcome FROM finding_backlog WHERE finding_id=?').get(findingId),
@@ -121,22 +122,29 @@ ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'
       terminal = true;
       await runFindingBatches({ ...options, day: '2026-01-03', now: fixtureNow + DAY });
       const next = db.prepare("SELECT batch_id FROM finding_batches WHERE day='2026-01-03'").get();
-      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(next.batch_id).n, 3);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(next.batch_id).n, 2);
     });
   }
 });
 
-test('a project-root finding waits when there are no pack slugs to check', async t => {
+test('root-level project findings are claimed without a pack lookup, including previously deferred rows', async t => {
   const { runFindingBatches } = await import('../src/findings-batch.mjs');
-  const { rootDir, db, pass } = fixture(t);
-  pass(1, body.replace('src/result.mjs', 'projects/INDEX.md'));
-  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
-  const readPackLiveness = t.mock.fn(async () => []);
-  await runFindingBatches({ db, rootDir, day: '2026-01-02', now: fixtureNow,
-    env: { HQ_ROOT: rootDir }, readPackLiveness });
-  assert.equal(readPackLiveness.mock.callCount(), 0);
-  assert.deepEqual(db.prepare('SELECT batch_id, live_pack_deferred FROM finding_backlog').all()
-    .map(row => ({ ...row })), [{ batch_id: null, live_pack_deferred: 1 }]);
+  for (const previouslyDeferred of [false, true]) {
+    await t.test(`previously deferred = ${previouslyDeferred}`, async t => {
+      const { rootDir, db, pass } = fixture(t);
+      pass(1, body.replace('src/result.mjs', 'projects/INDEX.md'));
+      db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+      if (previouslyDeferred) db.prepare('UPDATE finding_backlog SET live_pack_deferred=1').run();
+      const readPackLiveness = t.mock.fn(async () => []);
+      await runFindingBatches({ db, rootDir, day: '2026-01-03', now: fixtureNow + (previouslyDeferred ? DAY : 0),
+        env: { HQ_ROOT: rootDir, ADVERSARIAL_FINDINGS_BACKLOG_MAX_AGE_MS: '3600000' }, readPackLiveness,
+        execFileImpl: async () => ({ stdout: '{"launchRequestId":"fixture-launch"}' }) });
+      assert.equal(readPackLiveness.mock.callCount(), 0);
+      const batch = db.prepare('SELECT batch_id, deferred_findings_json FROM finding_batches').get();
+      assert.equal(batch.deferred_findings_json, null);
+      assert.equal(db.prepare('SELECT batch_id FROM finding_backlog').pluck().get(), batch.batch_id);
+    });
+  }
 });
 
 test('batch jobs own advisory-only and mixed feedback, and durably record applied or declined advice', async t => {

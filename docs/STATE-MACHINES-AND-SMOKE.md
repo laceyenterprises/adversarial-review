@@ -934,9 +934,11 @@ HQ normal-priority admission owns worker capacity and budget. The watcher checks
 for eligible claims, submits, collects and publishes hourly, or at the claim
 interval if it is shorter. Each repository can claim at most once per interval
 (24 hours by default), and its window survives restarts (FINDINGSCATCHUP-02).
-Before assigning a project finding, the collector uses the hammer's pack
-liveness resolver. Findings in live or unclassified packs stay pending and
-retain eligibility past the merge-age window. Both batch prompts carry the
+Before assigning a finding that cites a pack path, the collector uses the
+hammer's pack liveness resolver. Every cited pack needs a conclusive inactive
+verdict. Deferred findings stay pending and retain eligibility past the
+merge-age window. Root-level `projects/` files require no pack verdict.
+Both batch prompts carry the
 deferred IDs and paths so the published PR can list them. After deployment,
 SRE checks the next daily batch for that list and verifies that its PR reaches
 the hammer without `live-pack-remediation-forbidden`.

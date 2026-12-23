@@ -34,6 +34,7 @@ import {
   writeAdapterIssueComment,
 } from '../../../github-adapter-client.mjs';
 import { awaitThrottleIfNeeded, githubCredential } from '../../../rate-limit-throttle.mjs';
+import { redactGithubAuthRecoveryDetail } from '../../../remediation-publication-diagnostics.mjs';
 import { redactBulletList, redactPathlikeText, redactPublicSafeText, redactSensitiveText } from './redaction.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -99,6 +100,43 @@ const ADAPTER_SUBPROCESS_ENV_KEYS = [
   'AGENT_OS_GITHUB_ADAPTER_BIN',
   'AGENT_OS_GITHUB_ADAPTER_AUTO_DISCOVERY',
 ];
+
+const ADAPTER_BROKER_ENV_KEYS = [
+  'OAUTH_BROKER_URL',
+  'OAUTH_BROKER_URL_FALLBACK',
+  'OAUTH_BROKER_STANDBY_URL',
+  'OAUTH_BROKER_SHARED_SECRET_FILE',
+  'AGENT_OS_CONFIG_PATH',
+  'AGENT_OS_GITHUB_ADAPTER_BROKER_URL',
+  'AGENT_OS_GITHUB_ADAPTER_BROKER_URL_FALLBACK',
+  'AGENT_OS_GITHUB_ADAPTER_BROKER_SECRET_FILE',
+  'AGENT_OS_GITHUB_ADAPTER_TOKEN_CACHE_DIR',
+];
+
+function commentFailureDiagnostic(err, token, body) {
+  const safeTail = (value) => {
+    let text = String(value ?? '');
+    if (body) text = text.replaceAll(body, '[REDACTED_COMMENT_BODY]');
+    text = text.replaceAll(token, '[REDACTED_CREDENTIAL]');
+    return redactGithubAuthRecoveryDetail(redactSensitiveText(text)).trim().slice(-2000);
+  };
+  let adapterMessage;
+  try {
+    const envelope = JSON.parse(err?.stdout);
+    if (envelope?.ok === false && typeof envelope.message === 'string') {
+      adapterMessage = envelope.message;
+    }
+  } catch {
+    // gh and adapter startup errors need not emit a JSON envelope.
+  }
+  // execFile includes argv (and thus the full comment) in command failures.
+  const message = safeTail(adapterMessage ?? (err?.cmd ? '' : err?.message)) || 'Comment write failed';
+  const exit = Number.isInteger(err?.code) ? ` (exit code ${err.code})` : '';
+  return {
+    error: `${message}${exit}`,
+    stderr: safeTail(err?.stderr) || null,
+  };
+}
 
 function resolveCommentBotTokenEnv(workerClass) {
   return WORKER_CLASS_TO_BOT_TOKEN_ENV[workerClass] || null;
@@ -1230,6 +1268,10 @@ async function postRemediationOutcomeComment({
     const key = `${tokenEnvName}${suffix}`;
     if (env[key] !== undefined) allowlistedEnv[key] = env[key];
   }
+  const adapterEnv = { ...allowlistedEnv };
+  for (const key of ADAPTER_BROKER_ENV_KEYS) {
+    if (env[key] !== undefined) adapterEnv[key] = env[key];
+  }
 
   // Pre-post dedup: if `gh pr comment` previously timed out AFTER
   // GitHub accepted the create, the comment landed on the PR but our
@@ -1278,7 +1320,7 @@ async function postRemediationOutcomeComment({
         repo,
         prNumber,
         { body, reviewerLogin },
-        { execFileImpl, env: allowlistedEnv, rootDir }
+        { execFileImpl, env: adapterEnv, rootDir }
       );
       adapterHandled = adapterResult?.ran === true;
       ghResult = adapterResult?.payload ?? null;
@@ -1308,6 +1350,7 @@ async function postRemediationOutcomeComment({
     const commentUrl = ghResult?.commentUrl || ghResult?.url || parseCommentUrlFromStdout(ghResult?.stdout);
     return { posted: true, repo, prNumber, workerClass, tokenEnvName, reviewerLogin, commentUrl };
   } catch (err) {
+    const diagnostic = commentFailureDiagnostic(err, token, body);
     // execFile with `timeout` SIGTERMs the child when the deadline
     // expires; the resulting error has .killed === true and
     // .signal === 'SIGTERM'. Distinguish it from a generic CLI
@@ -1316,12 +1359,12 @@ async function postRemediationOutcomeComment({
       log.error?.(
         `[pr-comments] gh pr comment timed out after ${timeoutMs}ms on ${repo}#${prNumber} (worker class "${workerClass}")`
       );
-      return { posted: false, reason: 'gh-cli-timeout', timeoutMs, repo, prNumber };
+      return { posted: false, reason: 'gh-cli-timeout', timeoutMs, repo, prNumber, ...diagnostic };
     }
     log.error?.(
-      `[pr-comments] failed to post comment on ${repo}#${prNumber} (worker class "${workerClass}"): ${err.message}`
+      `[pr-comments] failed to post comment on ${repo}#${prNumber} (worker class "${workerClass}"): ${diagnostic.error}`
     );
-    return { posted: false, reason: 'gh-cli-failure', error: err.message, repo, prNumber };
+    return { posted: false, reason: 'gh-cli-failure', repo, prNumber, ...diagnostic };
   }
 }
 

@@ -195,6 +195,7 @@ function buildPendingDelivery({
     attempting: false,
     reason: postResult?.posted ? null : (postResult?.reason || 'unknown'),
     error: postResult?.error || null,
+    stderr: postResult?.stderr || null,
     timeoutMs: postResult?.timeoutMs ?? null,
     attempts: 1,
     firstAttemptAt: attemptedAt,
@@ -1212,6 +1213,7 @@ async function retryFailedCommentDeliveries({
         posted: true,
         reason: null,
         error: null,
+        stderr: null,
         timeoutMs: null,
         recoveredFromSidecar: true,
       };
@@ -1300,6 +1302,7 @@ async function retryFailedCommentDeliveries({
       posted: Boolean(result?.posted),
       reason: result?.posted ? null : (result?.reason || previous.reason || 'unknown'),
       error: result?.error || null,
+      stderr: result?.stderr || null,
       timeoutMs: result?.timeoutMs ?? null,
     };
     try {

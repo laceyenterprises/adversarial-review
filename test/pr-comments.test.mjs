@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import taggedPendingCi from './fixtures/pending-ci-ownership/blocker.json' with { type: 'json' };
+import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 
 import {
   REMEDIATION_COMMENT_MARKER_PREFIX,
@@ -652,6 +653,43 @@ test('postRemediationOutcomeComment uses adapter mutation after marker dedupe fi
   ]);
   assert.equal(calls[0].options.env.GH_TOKEN, 'test-pat-codex');
   assert.equal(calls[0].options.env.GH_CODEX_REVIEWER_TOKEN, 'test-pat-codex');
+});
+
+test('postRemediationOutcomeComment forwards broker settings for a single Rundix write', async (t) => {
+  t.mock.method(githubOwnerTokens, 'routedOwner', () => 'rundix');
+  const calls = [];
+  const marker = `${REMEDIATION_COMMENT_MARKER_PREFIX}:demo:r1:completed`;
+  const input = {
+    repo: 'rundix/rundix',
+    prNumber: 742,
+    workerClass: 'codex',
+    body: `<!-- ${marker} -->\n\nSummary`,
+    env: {
+      GH_CODEX_REVIEWER_TOKEN: 'test-pat-codex',
+      GHA_ADAPTER_BIN: '/fixture/github-adapter',
+      OAUTH_BROKER_URL: 'http://fixture.invalid',
+      OAUTH_BROKER_SHARED_SECRET_FILE: '/fixture/broker-secret',
+      GITHUB_TOKEN: 'unrelated-token',
+    },
+    findExistingImpl: async () => calls.length ? { found: true, marker, commentId: 123 } : { found: false },
+    execFileImpl: async (cmd, args, options) => {
+      calls.push({ cmd, args, options });
+      return { stdout: JSON.stringify({ ok: true, commentUrl: 'https://github.com/rundix/rundix/pull/742#issuecomment-123' }) };
+    },
+  };
+  assert.equal((await postRemediationOutcomeComment(input)).posted, true);
+  assert.equal((await postRemediationOutcomeComment(input)).deduped, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, '/fixture/github-adapter');
+  assert.deepEqual(calls[0].args, [
+    'write', '--kind', 'issue-comment', '--json', '--repo', 'rundix/rundix',
+    '--pr-number', '742', '--body', input.body, '--reviewer-login', 'codex-reviewer-lacey',
+    '--role', 'codex-reviewer',
+  ]);
+  assert.equal(calls[0].options.env.OAUTH_BROKER_URL, input.env.OAUTH_BROKER_URL);
+  assert.equal(calls[0].options.env.OAUTH_BROKER_SHARED_SECRET_FILE, input.env.OAUTH_BROKER_SHARED_SECRET_FILE);
+  assert.equal(calls[0].options.env.GH_TOKEN, undefined);
+  assert.equal(calls[0].options.env.GITHUB_TOKEN, undefined);
 });
 
 test('postRemediationOutcomeComment forwards rootDir for adapter auto-discovery', async () => {

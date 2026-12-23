@@ -117,6 +117,18 @@ function fixture(t) {
       + '## Non-blocking issues\n- **Synthetic simplification**\n  - **File:** `src/example.mjs`\n'
       + '  - **Lines:** 2\n  - **Problem:** Synthetic simplification.\n## Verdict\nRequest changes\n' };
   writeFileSync(join(run, 'fixture.json'), JSON.stringify({ head, reviewed, base, review }));
+  writeFileSync(join(run, 'edit-plan-fetch.mjs'), `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const { review } = JSON.parse(readFileSync(new URL('./fixture.json', import.meta.url), 'utf8'));
+globalThis.fetch = async (url, request) => {
+  assert.equal(url, 'https://api.github.com/repos/fixture/repo/pulls/42/reviews/1');
+  assert.equal(request.method, 'GET');
+  assert.equal(new Headers(request.headers).get('authorization'), 'token fixture-edit-plan');
+  return Response.json(review);
+};
+`);
   writeFileSync(join(run, 'review.md'), review.body);
   writeFileSync(join(run, 'evidence.md'), `\`\`\`head-file ${head}:src/example.mjs\nnew\n\`\`\`\n`);
   const fakeGh = `${shellQuote(process.execPath)} ${shellQuote(join(root, 'test/fixtures/hammer-prompt-gh.mjs'))}`;
@@ -386,6 +398,10 @@ test('every concrete hammer prompt helper call executes against the real helper 
         invocation = invocation.replace(join(f.run, 'plan.json'), planPath);
       }
       const overrides = names.includes('hammer-progress.mjs') ? { HAM_TARGET_REMEDIATION_SHA: f.base } : {};
+      if (editPlan) {
+        overrides.GH_TOKEN = 'fixture-edit-plan';
+        overrides.NODE_OPTIONS = `${f.env.NODE_OPTIONS} --import=${join(f.run, 'edit-plan-fetch.mjs')}`;
+      }
       if (names.includes('hammer-terminal-audit.mjs')) {
         const terminalRoot = join(f.dir, `terminal-${tasks.length}`);
         mkdirSync(terminalRoot);

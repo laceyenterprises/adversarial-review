@@ -326,6 +326,7 @@ test('postGitHubReview binds a known reviewed snapshot to GitHub commit_id', asy
     'POST',
     'repos/laceyenterprises/demo/pulls/42/reviews',
     '--input', '-',
+    '--jq', '{id, commit_id}',
   ]);
   assert.deepEqual(JSON.parse(calls[0].options.input), {
     body: 'review body',

@@ -912,7 +912,10 @@ echo '{"head":{"sha":"${'a'.repeat(40)}"},"labels":[]}'
     assert.equal(merge.status, 0, merge.stderr);
     const helper = verify.stdout.match(/ham_pr\(\) \{[^\n]+/)[0] + '\n' + verify.stdout.slice(verify.stdout.indexOf('ham_lease_pr_view() {'), verify.stdout.indexOf('ham_acquire_merge_lease() {'));
     const block = merge.stdout.slice(merge.stdout.indexOf('if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] &&'), merge.stdout.indexOf('if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files'));
+    const reacquire = merge.stdout.slice(merge.stdout.indexOf('ham_merge_reacquire_lease() {'),
+      merge.stdout.indexOf('ham_dispatch_missing_ci() {'));
     const result = run('/bin/bash', ['-c', `${helper}
+${reacquire}
 sleep() { :; }
 ham_acquire_merge_lease() { ham_lease_pr_view --json headRefOid,statusCheckRollup >/dev/null; }
 ham_base_touches_pr_files() { return 1; }
@@ -1260,8 +1263,11 @@ esac
   const helperEnd = rendered.stdout.indexOf('ham_merge_error_retryable() {');
   const loopStart = rendered.stdout.indexOf('HAM_LOCAL_CI_STATUS=');
   const loopEnd = rendered.stdout.indexOf('\nHAM_PRE_MERGE_ELIGIBLE=1');
+  const dispatchHelpers = rendered.stdout.slice(rendered.stdout.indexOf('ham_merge_refresh_predicate() {'), loopStart);
   const script = `${rendered.stdout.slice(helperStart, helperEnd)}
+${dispatchHelpers}
 HAM_NODE_BIN=${process.execPath}
+ham_wait_only=0 ham_review_wait=0
 HAM_REMOTE_CI_POLL_SECONDS=30 HAM_REMOTE_CI_WAIT_SECONDS=300 HAM_REMOTE_CI_GATE_READ_FAILURE_LIMIT=3
 export AMA_CI_COST_MODE=blocking
 HAM_BRANCH_PROTECTION_REQUIRED=false HAM_MERGE_RETRY_CAP=1 HAM_MERGE_LEASE_HELD=1

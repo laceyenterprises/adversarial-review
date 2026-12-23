@@ -80,6 +80,9 @@ os.loadavg = () => [0, 0, 0];
 syncBuiltinESMExports();
 `);
   writeFileSync(join(dir, 'gate.json'), JSON.stringify({ headMatches: true, state: 'OPEN', ...gate }));
+  writeFileSync(join(dir, 'verdict.json'), JSON.stringify({
+    eligible: true, trace: { headMatch: { current: fixture?.head || head } },
+  }));
   const renderedMerge = renderHammerProcedure('hammer-merge', {
     ROOT_DIR: rootDir, RUN_DIR: '$TEST_ROOT', HQ_ROOT: rootDir, REPO: 'fixture/repo', PR_NUMBER: '7702',
     PR_URL: 'fixture-url', REVIEWED_SHA: head, TARGET_REMEDIATION_SHA: head,
@@ -87,12 +90,17 @@ syncBuiltinESMExports();
   });
   const helpers = renderedMerge.slice(renderedMerge.indexOf('ham_required_gate_ok()'),
     renderedMerge.indexOf('ham_merge_error_retryable()'));
+  const dispatchHelpers = renderedMerge.slice(renderedMerge.indexOf('ham_merge_refresh_predicate() {'),
+    renderedMerge.indexOf('HAM_LOCAL_CI_STATUS=local-battery'));
   const release = verify.slice(verify.indexOf('ham_mark_merge_lease_retryable_abort()'), verify.indexOf('ham_acquire_merge_lease()'));
   const loop = render(merge.slice(merge.indexOf('HAM_LOCAL_CI_STATUS=local-battery'), merge.indexOf('\nHAM_MERGE_ATTEMPTS=0')));
   const acquire = render(verify.slice(verify.indexOf('ham_acquire_merge_lease()'), verify.indexOf('ham_update_branch_conflict()')))
     .replace(' acquire \\', ' acquire --root-dir "$TEST_ROOT" \\');
   const overlapHelper = render(verify.slice(verify.indexOf('ham_base_touches_pr_files()'), verify.indexOf('# Resolve whether')));
-  const finalGate = merge.slice(merge.indexOf('  if ! ham_required_gate_ok; then', merge.indexOf('HAM_MERGE_ATTEMPTS=0')), merge.indexOf('\n  HAM_MERGE_CAPABILITY_ENFORCEMENT='));
+  const finalGateStart = renderedMerge.indexOf('  if ! ham_required_gate_ok; then',
+    renderedMerge.indexOf('HAM_MERGE_ATTEMPTS=0'));
+  const finalGate = renderedMerge.slice(finalGateStart,
+    renderedMerge.indexOf('\n  ham_check_merge_admission || return $?', finalGateStart));
   writeFileSync(join(dir, 'gh'), `#!/bin/bash
 printf '{"headRefOid":"%s","state":"OPEN","isDraft":false,"labels":[],"statusCheckRollup":[]}' "$POST_REMEDIATION_SHA"
 `, { mode: 0o755 });
@@ -107,12 +115,15 @@ BASE_BRANCH=main
 ham_capture_current_base_sha() { HAM_CAPTURED_BASE_SHA=${fixture ? '$(git rev-parse origin/main)' : 'd'.repeat(40)}; }
 export POST_REMEDIATION_SHA=${fixture?.head || head}
 HAM_GATE_JSON="$TEST_ROOT/gate.json"
+HAM_VERDICT_FILE="$TEST_ROOT/verdict.json"
 HAM_MERGE_LEASE_RELEASE_RETRY_CAP=1
 HAM_REMOTE_CI_WAIT_SECONDS=${greenAfterSleep ? greenAfterPolls + 1 : 1}
 HAM_REMOTE_CI_POLL_SECONDS=1
 HAM_REMOTE_CI_GATE_READ_FAILURE_LIMIT=${transientRead ? 3 : 1}
 ${render(release).replace(' release \\', ' release --root-dir "$TEST_ROOT" \\')}
 ${helpers}
+${dispatchHelpers}
+ham_wait_only=0 ham_review_wait=0 ham_ci_retry_needs_validation=0
 ${render(merge.slice(merge.indexOf('ham_ci_sleep()'), merge.indexOf('# One cadence helper')))}
 ${acquire}
 ham_pr() { printf '{"headRefOid":"%s","state":"OPEN","isDraft":false,"labels":[],"statusCheckRollup":[]}' "$POST_REMEDIATION_SHA"; }
@@ -436,6 +447,8 @@ exit 1
     const acquire = render(verify.slice(verify.indexOf('ham_acquire_merge_lease()'), verify.indexOf('ham_update_branch_conflict()')));
     const reacquire = merge.slice(merge.indexOf('if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] &&'),
       merge.indexOf('if [ "$HAM_ALREADY_MERGED_VALIDATED_HEAD" -ne 1 ] && ham_base_touches_pr_files'));
+    const reacquireHelper = merge.slice(merge.indexOf('ham_merge_reacquire_lease() {'),
+      merge.indexOf('ham_dispatch_missing_ci() {'));
     const script = `
 export TEST_ROOT=${quote(dir)} TEST_OUTCOME=${quote(outcome)}
 HAM_NODE_BIN=${quote(stub)}
@@ -456,6 +469,7 @@ ham_append_terminal_audit() {
   echo >> "$TEST_ROOT/audits"
 }
 ${acquire}
+${reacquireHelper}
 HAM_ALREADY_MERGED_VALIDATED_HEAD=0
 HAM_REMOTE_CI_DEADLINE=$(( $(date +%s) + 900 ))
 HAM_MERGE_LEASE_HELD=0

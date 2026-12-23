@@ -1764,7 +1764,7 @@ test('same-head terminal HAM remediation passes canonical live gate shape to dae
   assert.equal(result.reason, 'current-head-hammer-terminal-remediation-merged');
   assert.deepEqual(observedLiveGate, {
     terminalReviewProof: { ok: true },
-
+    isDraft: undefined,
     ciCost: { ok: false, headSha: REVIEWED_HEAD, error: 'stale PR head/base' },
     strictNonBlockingRemediation: true,
     candidateHead: REVIEWED_HEAD,

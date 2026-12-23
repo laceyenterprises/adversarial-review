@@ -132,7 +132,7 @@ function ghStub(reviews) {
   const fetchImpl = async (url, options) => {
     assert.equal(new URL(url).pathname, `/repos/${repo}/pulls/${prNumber}/reviews`);
     assert.equal(new Headers(options.headers).get('authorization'), 'token fixture-token');
-    return Response.json(reviews);
+    return Response.json(new URL(url).searchParams.get('page') === '1' ? reviews : []);
   };
   return { execFileImpl, fetchImpl, calls };
 }
@@ -157,6 +157,21 @@ test('exact review reads retry a timed-out gh token lookup', async t => {
   });
   assert.equal(lookups, 2);
   assert.deepEqual(reviews, [COMMENT_BODY]);
+});
+
+test('exact review reads normalize github.com and refuse empty fallback authentication', async t => {
+  const route = t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
+  const { fetchImpl } = ghStub([ghReview(1, X_LOGIN, 'COMMENTED', H2, COMMENT_BODY, POSTED_AT)]);
+  const env = { GH_HOST: ' GITHUB.COM ', GH_TOKEN: ' fixture-token ' };
+  const reviews = await fetchReviewBodiesForHead(async () => assert.fail('token already configured'), repo, prNumber, H2,
+    { preserveBodyBytes: true, env, fetchImpl });
+  assert.deepEqual(reviews, [COMMENT_BODY]);
+  assert.ok(route.mock.callCount());
+  await assert.rejects(fetchReviewBodiesForHead(async (_cmd, argv) => {
+    assert.deepEqual(argv, ['auth', 'token', '--hostname', 'github.com']);
+    return { stdout: ' \n' };
+  }, repo, prNumber, H2, { preserveBodyBytes: true, env: { ...env, GH_TOKEN: ' ' },
+    fetchImpl: () => assert.fail('unauthenticated request') }), /No GitHub credential/);
 });
 
 test('enterprise exact review reads skip github.com owner routing', async t => {

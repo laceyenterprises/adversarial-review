@@ -137,6 +137,31 @@ test('repair observation throttles unavailable reads and reclaims expired stoppe
   assert.equal(calls.launches.length, 1);
 });
 
+test('an expired repair epoch with a running worker retains custody and is reconciled', async t => {
+  const { args, calls, tick } = setup(t);
+  const headSha = 'a'.repeat(40);
+  const row = { launch_request_id: 'lrq_fixture', idempotency_key: 'repair-key', status: 'running' };
+  mutateRepairEpochs(args.rootDir, args, ledger => {
+    ledger.repairEpochs = [{ id: 'repair-fixture', ownerKey: row.idempotency_key, baseHead: headSha,
+      ownerLaunch: row.launch_request_id, reservedAt: '2026-10-11T16:00:00Z', ownerState: 'live' }];
+  });
+  const reconcile = t.mock.fn(async () => {});
+  const result = await tick(60, { headSha, candidate: { prState: 'open', headSha },
+    result: { ...args.result, nextAction: { ...syntheticDecision(headSha), deadline: { at: '2026-10-11T16:10:00Z' } } },
+    readRepairHead: async () => headSha, reconcileRepairOwnerImpl: reconcile,
+    reclaimExpiredRepairOwnerImpl: input => reclaimExpiredRepairOwner({ ...input,
+      readImpl: async () => ({ ok: true, roots: [row.launch_request_id], rows: [row], retryEdges: [] }),
+      readWorker: async () => ({ ok: true, rows: [{ launch_request_id: row.launch_request_id, process_status: 'running' }] }),
+    }),
+  });
+  assert.equal(result.outcome, 'ama-pending');
+  assert.equal(reconcile.mock.callCount(), 1);
+  assert.equal(reconcile.mock.calls[0].arguments[0].headSha, headSha);
+  assert.equal(pendingRepairEpoch(args.rootDir, args).ownerLaunch, row.launch_request_id);
+  assert.deepEqual(calls.launches, []);
+  assert.deepEqual(calls.pages, []);
+});
+
 test('an unreadable repair ledger defers the PR without an orphan store page', async t => {
   const { args, tick, calls } = setup(t);
   const ledger = hammerRetryCapFilePath(args.rootDir, args);

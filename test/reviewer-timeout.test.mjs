@@ -330,6 +330,9 @@ test('pending pager respects release time, quota resets and repair custody', asy
   assert.deepEqual(alerts, [1]);
   assert.deepEqual(receipts.all(), [1]);
   await pageOverduePendingReviews({ ...options, now: Date.parse(quotaResetAt) });
+  assert.deepEqual(alerts, [1]);
+  assert.deepEqual(receipts.all(), [1]);
+  await pageOverduePendingReviews({ ...options, now: Date.parse(quotaResetAt) + 5 * 60_000 });
   assert.deepEqual(alerts, [1, 2, 3]);
   assert.deepEqual(receipts.all(), [1, 2, 3]);
 });

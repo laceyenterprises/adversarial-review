@@ -30,6 +30,10 @@ test('review fetch prefers GH_TOKEN and keeps the selector source credential req
   await reviewFetchAuth({ repo: 'home-org/project', env: { GITHUB_TOKEN: homeToken }, selectToken });
   assert.equal(selectToken.mock.calls[1].arguments[0].token, homeToken);
   assert.equal(mint.mock.callCount(), 1);
+
+  const mixed = { GH_TOKEN: 'non-app-fixture', GITHUB_TOKEN: homeToken };
+  assert.equal(await reviewFetchAuth({ repo: 'home-org/project', env: mixed, selectToken }), null);
+  assert.equal(selectToken.mock.calls[2].arguments[0].token, mixed.GH_TOKEN);
 });
 
 test('failed cross-owner mint does not produce fetch auth from the home App token', async () => {
@@ -90,5 +94,5 @@ printf '\\n'
   assert.equal(git('config', '--get', 'safe.directory'), cwd);
   const probe = spawnSync('git', ['ls-remote', auth.remote], { cwd, env: auth.env, encoding: 'utf8' });
   assert.equal(probe.status, 0, probe.stderr);
-  assert.equal(probe.stderr.trim(), url);
+  assert.ok(probe.stderr.split(/\r?\n/u).includes(url), probe.stderr);
 });

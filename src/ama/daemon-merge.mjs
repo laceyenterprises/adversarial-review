@@ -234,7 +234,7 @@ export function isDaemonMergeAbort(error) {
   return error?.aborted === true || error?.name === 'AbortError'
     || (error?.exitCode ?? error?.code) === 'ABORT_ERR'
     || [typeof error === 'string' ? error : error?.message, error?.stderr, error?.stdout]
-      .some(value => /\bThe operation was aborted\b/i.test(mergeErrorText(value)));
+      .some(value => /\bTh(?:e|is) operation was aborted\b/i.test(mergeErrorText(value)));
 }
 
 export function daemonMergeFailure(error) {
@@ -1206,6 +1206,8 @@ async function attemptDaemonCleanMergeInner({
     // Cancellation belongs to the lease owner. Only a live owner can retry a
     // subprocess abort, and it must re-read the PR before another merge call.
     if (signal?.aborted) {
+      logger?.warn?.(JSON.stringify({ event: 'daemon-merge-operation-aborted', repo, prNumber,
+        head: validatedHead, attempts, mergeDiagnostics: daemonMergeDiagnostics(mergeRes) }));
       return { ...notTaken('operation-aborted', { attempts, leaseAcquired: true, auditWritten: true }),
         disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, permanent: false };
     }

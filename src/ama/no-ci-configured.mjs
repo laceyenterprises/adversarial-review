@@ -23,9 +23,8 @@ async function readNoCiConfiguration({ repo, base, head, get, scanConfigFiles = 
   // Rulesets also set branch.protected. Only GitHub's explicit absence response
   // establishes that the classic protection endpoint has nothing to check.
   const classicProtectionAbsent = protectionRead?.status === 'rejected'
-    && /^(?:gh: )?Branch not protected \(HTTP 404\)$/.test(
-      String(protectionRead.reason?.stderr || protectionRead.reason?.message || '').trim(),
-    );
+    && (String(protectionRead.reason?.stderr ?? '').trim() || String(protectionRead.reason?.message ?? ''))
+      .split(/\r?\n/u).some(line => /^(?:gh: )?Branch not protected \(HTTP 404\)$/.test(line.trim()));
   const failures = reads.filter((read) => read.status === 'rejected'
     && !(read === protectionRead && classicProtectionAbsent));
   if (failures.length) {

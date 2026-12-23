@@ -1121,8 +1121,10 @@ new PR
   `reviewer.model_unavailable` operator alert with the refused model and full
   offered-model list. When the refusal lists a model the `gemini-reviewer`
   class allowlist also names, the pass first retries once on it (see below),
-  adding that model to the alert. Gemini then tries its configured eligible
-  cross-model fallback, preserving the logical round budget. If no fallback
+  adding that model to the alert. A successful substitute completes the pass.
+  An original refusal without a substitute, or another model refusal from the
+  substitute, can reach the configured eligible cross-model fallback within
+  the same logical round budget. If no fallback
   can run, the delivery row settles as terminal `failed` on that head, even
   with lease recovery or a coincident upstream outage. Model refusals are
   excluded from automatic infrastructure retries. Update the configured model

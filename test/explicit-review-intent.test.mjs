@@ -9,6 +9,7 @@ import { pendingExplicitReviewIntent, consumeExplicitReviewIntent, reconcileExpl
   explicitReviewRefusalBody, refuseFailedExplicitReviewDispatch, requeueUnstartedExplicitReviewDispatch,
   recordExplicitReviewIntent, remediationReviewRequest, priorityReviewIntent, handoffAutomaticReview,
   disputedFindingsReviewRequest, isDisputedFindingsReviewIntent } from '../src/explicit-review-intent.mjs';
+import { transferReviewerFallbackSession } from '../src/reviewer-fallback-session.mjs';
 import { routeCappedReviewToClosure } from '../src/hamclose-review-admission.mjs';
 import { closeoutRereview, remediationCloseout } from '../src/remediation-closeout.mjs';
 import { deriveNextActionSnapshot } from '../src/pr-next-action.mjs';
@@ -369,6 +370,21 @@ test('REREVIEWDEFER-01: positively unstarted launches return only their own cons
   assert.equal(requeueUnstartedExplicitReviewDispatch(f.db, intent, 'fixture-session'), true);
   assert.equal(f.intent().state, 'pending');
   assert.equal(requeueUnstartedExplicitReviewDispatch(f.db, intent, 'fixture-session'), false);
+});
+
+test('an unstarted substitute requeues the same consumed review intent after session transfer', t => {
+  const f = fixture(t);
+  f.request();
+  const intent = f.intent();
+  assert.ok(claimAndConsume(f, intent));
+  const handoff = { repo, prNumber, previousSessionUuid: 'fixture-session',
+    reviewerSessionUuid: 'substitute-session', reviewerModel: 'gemini' };
+  assert.throws(() => transferReviewerFallbackSession(f.db, { ...handoff,
+    explicitIntent: { ...intent, request_id: 'different-request' } }), /lost explicit review intent/);
+  transferReviewerFallbackSession(f.db, { ...handoff, explicitIntent: intent });
+  assert.equal(requeueUnstartedExplicitReviewDispatch(f.db, intent, 'fixture-session'), false);
+  assert.ok(requeueUnstartedExplicitReviewDispatch(f.db, intent, 'substitute-session'));
+  assert.equal(f.intent().state, 'pending');
 });
 
 test('REREVIEWDEFER-01: waiting observation scales with load without becoming an expiry', async t => {

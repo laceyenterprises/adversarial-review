@@ -56,6 +56,9 @@ if [ "\${FIXTURE_SCOPE_PROBE_ERROR:-}" = 1 ] && [ "$2" = rev-parse ] && [ "$4" =
   echo 'fixture local Git failure' >&2
   exit 128
 fi
+if [ "\${FIXTURE_SCOPE_EMPTY_FETCH:-}" = 1 ] && [ "$1" = fetch ]; then
+  exit 0
+fi
 PATH="\${PATH#*:}" exec git "$@"
 `, { mode: 0o755 });
   const check = (pin = reviewed, overlay = {}) => {
@@ -104,6 +107,13 @@ test('scope refuses and names the reviewed SHA when origin cannot serve it', t =
   assert.equal(result.outcome, 'source-publication-refused');
   assert.match(result.reason, new RegExp(`reviewed commit ${f.reviewed} unavailable`));
   assert.deepEqual(f.fetches(), [[...fetchArgs, f.reviewed].join(' ')]);
+});
+
+test('scope names the reviewed SHA when fetch exits successfully without a commit', t => {
+  const f = fixture(t);
+  const result = f.check(f.reviewed, { FIXTURE_SCOPE_EMPTY_FETCH: '1' });
+  assert.equal(result.outcome, 'source-publication-refused');
+  assert.match(result.reason, new RegExp(`reviewed commit ${f.reviewed} unavailable`));
 });
 
 test('scope refuses a malformed reviewed pin without a network fetch', t => {

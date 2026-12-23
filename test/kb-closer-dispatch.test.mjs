@@ -145,12 +145,12 @@ function flagValue(args, flag) {
   return idx === -1 ? undefined : args[idx + 1];
 }
 
-function kbCheckout(t, agents = { 'sample-writer': { permittedRepos: ['sample-kb'] } }) {
+function kbCheckout(t, agents = { 'sample-writer': { permittedRepos: ['sample-kb'] } }, interactiveSourceAgent) {
   const root = mkdtempSync(join(tmpdir(), 'kb-closer-checkout-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'modules', 'worker-pool'), { recursive: true });
   writeFileSync(join(root, 'modules', 'worker-pool', 'kb-repos.json'),
-    JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents: agents }));
+    JSON.stringify({ repos: { 'sample-kb': {} }, sourceAgents: agents, interactiveSourceAgent }));
   resetKbRepositoryMemoForTesting();
   return { HQ_ROOT: root, AGENT_OS_ROOT: root, ADV_GATE_STATUS_CONTEXT: REQUIRED_GATE };
 }
@@ -203,7 +203,7 @@ test('KBCLOSE-01 an ambiguous KB source agent holds for an operator and dispatch
   const rootDir = mkdtempSync(join(tmpdir(), 'kb-closer-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const env = kbCheckout(t, { 'sample-writer': { permittedRepos: ['sample-kb'] },
-    'other-writer': { permittedRepos: ['sample-kb'] } });
+    'other-writer': { permittedRepos: ['sample-kb'] } }, 42);
   const args = findingsRemediationArgs(rootDir);
   const deps = withCommitReads(testDeps(), [trailer('sample-writer'), trailer('other-writer')]);
   const result = await maybeDispatchAmaCloser({ ...args, ...deps, env });
@@ -217,17 +217,19 @@ test('KBCLOSE-01 an ambiguous KB source agent holds for an operator and dispatch
 test('a missing KB trailer reports the reviewed head once without using a round', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'kb-closer-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
-  const env = { ...kbCheckout(t), ALERT_CHANNEL: 'telegram', ALERT_TO: 'fixture-target' };
+  const env = { ...kbCheckout(t, undefined, ' sample-writer '), ALERT_CHANNEL: 'telegram', ALERT_TO: 'fixture-target' };
   const args = findingsRemediationArgs(rootDir);
   const deps = withCommitReads(testDeps(), ['Missing trailer', 'Also missing']);
   const comments = [], alerts = new Map();
+  let commentReads = 0;
   const execute = deps.execFileImpl;
   deps.execFileImpl = async (cmd, argv, options) => {
-    if (cmd === 'gh' && argv[0] === 'pr' && argv.includes('state,headRefOid,baseRefName')) {
-      return { stdout: JSON.stringify({ state: 'OPEN', headRefOid: HEAD, baseRefName: 'main' }) };
+    if (cmd === 'gh' && argv[0] === 'pr' && argv.includes('state,headRefOid,baseRefName,headRefName')) {
+      return { stdout: JSON.stringify({ state: 'OPEN', headRefOid: HEAD, baseRefName: 'main', headRefName: 'topic' }) };
     }
     if (cmd === 'gh' && argv[0] === 'api' && argv[1].includes('/issues/404/comments')) {
       if (argv.includes('POST')) comments.push(argv.find(arg => arg.startsWith('body=')).slice(5));
+      else commentReads += 1;
       return { stdout: comments.map(body => JSON.stringify(body)).join('\n') };
     }
     return execute(cmd, argv, options);
@@ -243,7 +245,10 @@ test('a missing KB trailer reports the reviewed head once without using a round'
     assert.equal(result.reason, 'batch-kb-source-agent-unattributable');
   }
   assert.equal(comments.length, 1);
+  assert.equal(commentReads, 1);
+  assert.match(comments[0], /PR_HEAD_REF='refs\/heads\/topic'/u);
   assert.match(comments[0], /will not be auto-remediated/);
+  assert.match(comments[0], /KB_AGENT='sample-writer'/u);
   assert.ok(comments[0].includes('0'.repeat(40)) && comments[0].includes(HEAD));
   assert.match(comments[0], /rebase --rebase-merges --exec .*git interpret-trailers/);
   assert.match(alerts.get(HEAD), /Affected commits/);

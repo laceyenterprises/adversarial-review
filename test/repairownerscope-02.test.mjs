@@ -102,6 +102,20 @@ test('a disabled dispatch lookup holds the PR and asks the operator to enable re
   assert.equal(f.pages.length, 1, 'the hold still pages once per reservation');
 });
 
+test('a disabled retry-chain lookup preserves the previously resolved owner launch', async t => {
+  const f = fixture(t);
+  reserveRepairEpoch({ ...f, dispatchProjectRef: handoffProject });
+  const row = launch();
+  const readImpl = t.mock.fn(async selector => selector.include_retry_chain
+    ? { ok: false, dispatchReadDisabled: true }
+    : { ok: true, roots: [row.launch_request_id], rows: [row] });
+  await reconcileRepairOwner({ ...f, headSha: moved, now: at(REPAIR_ABSENCE_ESCALATE_MS), readImpl });
+  const held = pendingRepairEpoch(f.rootDir, f);
+  assert.equal(held.ownerLaunch, row.launch_request_id);
+  assert.equal(held.ownerLookupError, 'dispatch-read-disabled');
+  assert.equal(readImpl.mock.callCount(), 2);
+});
+
 test('a declared pr-merge-orchestration owner resolves; before the grant it escalates naming the exact pair', async t => {
   const f = fixture(t);
   reserveRepairEpoch({ ...f, dispatchProjectRef: handoffProject });

@@ -438,9 +438,11 @@ export async function reconcileRepairOwner({ rootDir, repo, prNumber, headSha, n
   }
   if (reconciled?.ownerState === 'decision-held' && reconciled.ownerLive !== true
     && now - Date.parse(reconciled.reservedAt) >= REPAIR_ABSENCE_ESCALATE_MS) {
+    const hint = reconciled.ownerLookupError === 'dispatch-read-disabled'
+      ? ' Check that dispatch reads are enabled on the loaded watcher.' : '';
     await observeWait({ rootDir, repo, prNumber, headSha: `${reconciled.baseHead}:${reconciled.id}`,
       waitClass: 'repair-decision-held', immediate: true, now,
-      reason: `Repair reservation ${reconciled.id} needs an operator decision. Verify the original launch and its retained evidence before releasing custody.` });
+      reason: `Repair reservation ${reconciled.id} needs an operator decision. Verify the original launch and its retained evidence before releasing custody.${hint}` });
   }
   if (reconciled?.publisherObservation?.operatorRequired) {
     await observeWait({ rootDir, repo, prNumber,

@@ -37,7 +37,7 @@ export function readFindingBatchKbPolicy(env) {
       hash: createHash('sha256').update(content).digest('hex'),
       repos: new Set(Object.keys(repos).map(kbRepoSlug)),
       agents,
-      interactiveSourceAgent,
+      interactiveSourceAgent: typeof interactiveSourceAgent === 'string' ? interactiveSourceAgent.trim() || null : null,
     };
   } catch {
     // Standalone installs may have no checkout. Dispatch still enforces its

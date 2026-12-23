@@ -75,7 +75,7 @@ test('malformed CI activity or paginated rules never authorize closure', async (
 test('explicit classic protection 404 leaves ruleset and CI evidence authoritative', async () => {
   const config = {
     protectedBranch: true,
-    protection: Object.assign(new Error('gh failed'), { stderr: 'gh: Branch not protected (HTTP 404)\n' }),
+    protection: Object.assign(new Error('gh failed'), { stderr: 'warning: fixture notice\ngh: Branch not protected (HTTP 404)\n' }),
     rules: ['pull_request', 'non_fast_forward', 'deletion'].map(type => ({ type })),
   };
   for (const scanConfigFiles of [false, true]) {
@@ -94,6 +94,16 @@ test('explicit classic protection 404 leaves ruleset and CI evidence authoritati
     if (path.includes('/rules/')) throw new Error('HTTP 403');
     return get(path, options);
   } }), null);
+});
+
+test('a classic protection absence preserves a simultaneous transient ruleset failure', async () => {
+  const protection = Object.assign(new Error('Command failed: gh api\ngh: Branch not protected (HTTP 404)'), { stderr: '\n' });
+  const get = fixture({ protectedBranch: true, protection });
+  const transient = new Error('HTTP 503 Service Unavailable');
+  await assert.rejects(verifyNoCiConfigured({ ...args, get: async (path, options) => {
+    if (path.includes('/rules/')) throw transient;
+    return get(path, options);
+  } }), error => error === transient);
 });
 
 for (const detail of ['HTTP 403', 'HTTP 404', 'gh: Not Found (HTTP 404)',

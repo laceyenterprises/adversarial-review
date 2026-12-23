@@ -1104,7 +1104,8 @@ test('only an abort diagnostic releases a legacy unclassified audit bar', async 
   assert.equal((await attemptDaemonCleanMerge(baseArgs(h))).reason, 'prior-daemon-terminal-failure');
 
   const last = h.auditStore.get(`o/r#7@${HEAD}`).attempts.at(-1);
-  last.mergeDiagnostics.stderr = 'The operation was aborted';
+  last.mergeDiagnostics.exitCode = 20;
+  last.mergeDiagnostics.stderr = 'This operation was aborted';
   assert.equal((await attemptDaemonCleanMerge(baseArgs(h))).merged, true);
 });
 

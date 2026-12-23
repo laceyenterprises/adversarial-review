@@ -1763,8 +1763,8 @@ function makeSeatAlertFixture(t, { identities = [HQ_OWNER, REVIEWER_A], ...optio
   let clock = 1_000_000;
   let valid = false;
   const alerts = [];
-  const restart = () => makePool(null, {
-    identities,
+  const restart = (seats = identities) => makePool(null, {
+    identities: seats,
     env: { ADVERSARIAL_REVIEW_STATE_DIR: stateDir },
     now: () => clock,
     runPinnedImpl: async ({ args }) => ({
@@ -1776,7 +1776,7 @@ function makeSeatAlertFixture(t, { identities = [HQ_OWNER, REVIEWER_A], ...optio
     deliverAlertImpl: async (text, { event }) => { alerts.push({ text, event }); },
     ...options,
   });
-  return { restart, alerts, advance: minutes => { clock += minutes * 60_000; }, setValid: value => { valid = value; } };
+  return { restart, alerts, stateDir, advance: minutes => { clock += minutes * 60_000; }, setValid: value => { valid = value; } };
 }
 
 test('a partly ready Gemini pool pages for a sustained seat outage', async t => {
@@ -1819,6 +1819,29 @@ test('a partly ready Gemini pool pages for a sustained seat outage', async t => 
   await observe();
   assert.equal(fixture.alerts.length, 3, 'recovery rearms the alert within the previous incident’s repeat window');
   assert.match(fixture.alerts[2].text, /down for 61 min/);
+});
+
+test('ready single-seat passes clear multi-seat outages and repair damaged alert state', async t => {
+  const fixture = makeSeatAlertFixture(t);
+  assert.equal(await fixture.restart().refreshReadiness(), 1);
+  fixture.advance(61);
+  fixture.setValid(true);
+  const outage = join(fixture.stateDir, 'agy-holder-leases', `${REVIEWER_A}.outage.json`);
+  const single = fixture.restart([REVIEWER_A]);
+  assert.equal(await single.refreshReadiness(), 1);
+  assert.equal(JSON.parse(readFileSync(outage, 'utf8')).since, null);
+  for (const broken of ['', 'null']) {
+    writeFileSync(outage, broken);
+    assert.equal(await single.refreshReadiness(), 1);
+    assert.deepEqual(JSON.parse(readFileSync(outage, 'utf8')), { since: null, alertedAt: null });
+  }
+  fixture.setValid(false);
+  const multi = fixture.restart();
+  assert.equal(await multi.refreshReadiness(), 1);
+  assert.deepEqual(fixture.alerts, []);
+  fixture.advance(61);
+  assert.equal(await multi.refreshReadiness(), 1);
+  assert.match(fixture.alerts[0].text, /down for 61 min/);
 });
 
 test('the seat outage alert excludes a long drain', async t => {

@@ -83,6 +83,17 @@ test('non-strict: a canonical-docs plan on any other path is rejected with the n
   assert.equal(isCanonicalDocsPath(undefined), false);
 });
 
+test('a clean review authorizes in-scope uncited canonical docs with a named obligation', () => {
+  const clean = { ...zeroBlocking, body: '## Blocking issues\n- None.\n## Non-blocking issues\n- None.\n## Verdict\nApproved' };
+  const docs = { reviewedHead: head, editKind: 'author-lines', path: plan.path, startLine: 4, endLine: 4,
+    codeRepair: 'canonical-docs', documentationObligation: 'schema' };
+  assert.equal(editPlanExitCode(check(clean, docs)), 0);
+  assert.equal(check(clean, { ...docs, documentationObligation: null }).reason, 'code-repair-invalid');
+  assert.equal(check(clean, { ...docs, path: 'src/example.mjs' }).reason, 'code-repair-invalid');
+  assert.equal(check(clean, { ...docs, editKind: 'defer' }).reason, 'edit-kind-invalid');
+  assert.equal(check(clean, { ...docs, startLine: 0 }).reason, 'edit-location-invalid');
+});
+
 test('non-strict: required-ci and conflict repairs are unchanged', () => {
   for (const codeRepair of ['required-ci', 'conflict']) {
     assert.equal(check(zeroBlocking, { ...plan, codeRepair, path: 'src/example.mjs' }).action, 'allow');

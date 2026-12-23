@@ -1315,8 +1315,9 @@ function createAgyReviewerIdentityPool({
         maybeAlertDraining(state);
       }
     }));
-    if (plan.identities.length > 1 && plan.generation === currentPlan().generation) {
-      await Promise.all(plan.identities.map(identity => maybeAlertIdentityDown(stateFor(identity))));
+    if (plan.generation === currentPlan().generation) {
+      const states = plan.identities.map(stateFor);
+      await Promise.all(states.filter(state => state.ready || states.length > 1).map(maybeAlertIdentityDown));
     }
     lastReadinessAt = now();
     readinessGeneration = plan.generation;

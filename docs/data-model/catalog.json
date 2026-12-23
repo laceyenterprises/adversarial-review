@@ -1413,6 +1413,12 @@
         "committed-seed",
         "runtime-display-token"
       ],
+      "reviewerModelSubstitution": {
+        "path": "metadata_json.reviewerModelSubstitution",
+        "writtenBy": "src/reviewer-spawn-settle.mjs",
+        "source": "live-catalog",
+        "fields": ["refusedModel", "chosenModel", "allowedModel", "source", "matchRule"]
+      },
       "reviewerExecutionHarnesses": [
         "claude-code",
         "codex",

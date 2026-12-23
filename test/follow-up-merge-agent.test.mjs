@@ -1204,6 +1204,28 @@ test('pickMergeAgentDispatch skips closed or merged PRs', () => {
   );
 });
 
+test('merge-agent sends an admitted coding task for a KB iq worker', async t => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'kb-merge-agent-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const policyDir = path.join(rootDir, 'modules', 'worker-pool');
+  mkdirSync(policyDir, { recursive: true });
+  writeFileSync(path.join(policyDir, 'kb-repos.json'), JSON.stringify({
+    repos: { 'fixture-kb': {} }, sourceAgents: { 'fixture-writer': { permittedRepos: ['fixture-kb'] } },
+  }));
+  const headSha = 'a'.repeat(40);
+  const execFileImpl = t.mock.fn(async () => ({ stdout: '{"dispatchId":"disp_kb","lrq":"lrq_kb"}' }));
+  const result = await dispatchMergeAgentForPR({ ...makeJob({ repo: 'example/fixture-kb', headSha }), rootDir,
+    env: { ...HERMETIC_CONFIG_ENV, HQ_ROOT: rootDir, HQ_REPO_ROOT: rootDir, AGENT_OS_ROOT: rootDir },
+    agentOsDetectImpl: AGENT_OS_PRESENT_STUB, execFileImpl,
+    ghExecFileImpl: async (_cmd, argv) => ({ stdout: argv[1]?.includes('/commits')
+      ? JSON.stringify({ sha: headSha, parents: [], commit: { message: 'Update docs\n\nKB-Source-Agent: fixture-writer' } }) : '' }),
+  });
+  assert.equal(result.decision, 'dispatch', JSON.stringify(result));
+  const dispatch = execFileImpl.mock.calls.map(call => call.arguments[1]).find(args => args[0] === 'dispatch');
+  assert.deepEqual(dispatch.slice(1, 5), ['--worker-class', 'iq', '--task-kind', 'coding']);
+  assert.equal(dispatch[dispatch.indexOf('--kb-source-agent') + 1], 'fixture-writer');
+});
+
 test('dispatchMergeAgentForPR accepts an uppercase OPEN state', async () => {
   const result = await dispatchMergeAgentForPR({
     ...makeJob({ prState: 'OPEN' }),

@@ -134,4 +134,4 @@ export const SEARCH_LIMIT_PATHS = new Set(Object.keys(SEARCH_OPERATIONS).map(p =
 // Keyed maps whose keys are repository slugs (`owner/name`) and may contain
 // dots. A layer replaces the complete map, like the search provider limits
 // (see SEARCH_LIMIT_PATHS), so a key is never split into a provenance path and dropped.
-export const ATOMIC_KEYED_MAP_PATHS = new Set(['remediation.git_identity_repo_overrides']);
+export const ATOMIC_KEYED_MAP_PATHS = new Set(['remediation.git_identity_repo_overrides', 'oauth.account_email']);

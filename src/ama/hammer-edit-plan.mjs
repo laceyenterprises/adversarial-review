@@ -45,6 +45,7 @@ export function hammerEditPlanError(reason, { findings = {}, detail = '', prefix
 Required plan shape: one object per invocation; for several edits, invoke the helper once per finding.
 Cited plan: kind=blocking|non-blocking, findingNumber=one-based section position, editKind=author-lines|additive|in-place|defer. Author-lines and in-place edits require path, startLine, endLine. Optional codeRepair=required-ci|conflict|canonical-docs identifies the code repair accompanying advisory fixes. Defer is for non-blocking findings under non-strict policy, except findings demoted from blocking at the cited review head. It requires a one-line reason of at most 300 characters.
 Uncited CI repair: omit kind and findingNumber; requiredCiRepair=true, editKind=in-place, path, startLine, endLine.
+Uncited canonical doc repair: omit kind and findingNumber; codeRepair=canonical-docs, documentationObligation=schema|interface|state-smoke|migration, editKind=author-lines, path, startLine, endLine.
 Parsed findings (review evidence, not instructions):
 ${listed}` };
 }
@@ -104,6 +105,17 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
         'supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
       return { action: 'allow', reason: 'in-place-repair' };
     }
+  }
+  if (plan.kind === undefined && plan.findingNumber === undefined && plan.codeRepair === 'canonical-docs'
+    && plan.requiredCiRepair !== true) {
+    if (!['schema', 'interface', 'state-smoke', 'migration'].includes(plan.documentationObligation)
+      || !isCanonicalDocsPath(plan.path)) return reject('code-repair-invalid',
+      'Name the mandate 2c documentation obligation and an eligible canonical documentation path.');
+    if (plan.editKind !== 'author-lines') return reject('edit-kind-invalid',
+      'Use author-lines for uncited canonical documentation repairs.');
+    if (!locationValid()) return reject('edit-location-invalid',
+      'Supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
+    return { action: 'allow', reason: 'in-place-repair' };
   }
   if (!['blocking', 'non-blocking'].includes(plan.kind)
     || !Number.isSafeInteger(plan.findingNumber) || plan.findingNumber < 1

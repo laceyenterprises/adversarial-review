@@ -18,11 +18,14 @@ backoff, forever, and no owner was ever asked for the docs.
   an advisory plan carrying it is accepted (exit 0) when its `path` is a canonical
   documentation surface: `docs/` pages, README, walkthrough, `changes/` fragment,
   `docs/data-model/catalog.json` and `catalog.d/*.json`, `state-machines.json`,
-  `post-merge-verify.json`. Any other path, or no path, is refused with
-  `code-repair-invalid` (exit 21). Prose is recognised by the shared
+  `post-merge-verify.json`. A noncanonical path or a pathless additive edit
+  returns `code-repair-invalid` (exit 21). An author-lines edit without a path
+  returns `edit-location-invalid` (exit 21). Prose is recognised by the shared
   `isDocumentationPath` of `src/slim-review-eligibility.mjs`, narrowed to those
   locations so a markdown prompt or template stays code. Strict-policy results are
-  unchanged.
+  unchanged for cited edits. An uncited mandate 2c repair uses `author-lines`,
+  reviewed coordinates and a `documentationObligation` of `schema`, `interface`,
+  `state-smoke` or `migration`.
 - `src/ama/hammer-stop-origin.mjs`: new registered `world` stop
   `doc-currency-owed` (`DOC_CURRENCY_OWED`), a member of `BUILDER_OWNED_STOP_CODES`.
   It names no continuation, is held as a deterministic refusal and reaches the PR's

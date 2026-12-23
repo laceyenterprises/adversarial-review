@@ -104,8 +104,12 @@ function boundChunkExtraContext(context, maxBytes) {
   let prefix = lines.slice(0, prefixEnd).join('\n');
   let suffix = lines.slice(suffixStart).join('\n');
   if (prefixEnd === 0) prefix = excerptBoundaryLine(lines[0], prefixBudget, false);
-  if (suffixStart === lines.length && !fences[lines.length - 1]) {
-    suffix = excerptBoundaryLine(lines.at(-1), suffixBudget, true);
+  if (!suffix.trim()) {
+    const lastContent = lines.findLastIndex(line => line.trim());
+    if (lastContent >= prefixEnd && !fences[lastContent]) {
+      suffixStart = lastContent;
+      suffix = excerptBoundaryLine(lines[lastContent], suffixBudget, true);
+    }
   }
   return prefix + (fences[prefixEnd] ? `\n${fences[prefixEnd].delimiter}` : '')
     + CONTEXT_TRUNCATED + (suffix && fences[suffixStart] ? `${fences[suffixStart].opening}\n` : '') + suffix;

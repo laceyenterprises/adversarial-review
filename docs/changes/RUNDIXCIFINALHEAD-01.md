@@ -9,6 +9,10 @@ reported name. A shared durable reservation limits starts per PR head and
 context, including after a lease handoff or restart. The regular check poll
 still requires a green result on the live head before merge.
 
+The daemon carries the live base SHA from its GitHub rollup into dispatch
+preflight. A base advance leaves the start available for the next eligible
+pass.
+
 The existing zero-CI recovery leaves a head with a reported check such as
 `leak-scan` open. A repository can switch a required workflow to merge-time
 execution separately. This change adds no CI schedule.

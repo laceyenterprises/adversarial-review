@@ -428,6 +428,7 @@ function makeExpectedRollup() {
     updatedAt: '2026-06-06T08:30:00.000Z',
     headRefName: 'feature/graphql-rollup',
     baseRefName: 'main',
+    baseRefOid: 'a'.repeat(40),
     headRefOid: 'abc123def456',
     mergeable: 'MERGEABLE',
     mergeStateStatus: 'CLEAN',
@@ -509,6 +510,7 @@ function buildGraphqlResponse(expected, {
           updatedAt: expected.updatedAt,
           headRefName: expected.headRefName,
           baseRefName: expected.baseRefName,
+          baseRefOid: expected.baseRefOid,
           headRefOid: expected.headRefOid,
           mergeable: expected.mergeable,
           mergeStateStatus: expected.mergeStateStatus,
@@ -795,6 +797,7 @@ function makeComplexityFallbackExecStub(expected) {
                 updatedAt: expected.updatedAt,
                 headRefName: expected.headRefName,
                 baseRefName: expected.baseRefName,
+                baseRefOid: expected.baseRefOid,
                 headRefOid: expected.headRefOid,
                 mergeable: expected.mergeable,
                 mergeStateStatus: expected.mergeStateStatus,
@@ -892,6 +895,7 @@ function makeStructuredComplexityFallbackExecStub(expected) {
                 updatedAt: expected.updatedAt,
                 headRefName: expected.headRefName,
                 baseRefName: expected.baseRefName,
+                baseRefOid: expected.baseRefOid,
                 headRefOid: expected.headRefOid,
                 mergeable: expected.mergeable,
                 mergeStateStatus: expected.mergeStateStatus,
@@ -1221,6 +1225,7 @@ test('adapter-missing rollup path uses existing GraphQL implementation', async (
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, 'gh');
+  assert.match(parseGhArgs(calls[0].args).query, /\bbaseRefOid\b/);
 });
 
 test('CIUNKNOWN-01 normalization preserves cancellation recovery URL and status-context identity', async () => {
@@ -2565,6 +2570,8 @@ test('complexity fallback switches to metadata plus per-list pagination without 
   assert.equal(result.comments.length, 150);
   assert.equal(result.reviews.length, 145);
   assert.equal(result.checks.length, 135);
+  assert.equal(result.baseRefOid, expected.baseRefOid);
+  assert.match(parseGhArgs(calls[1].args).query, /\bbaseRefOid\b/);
   assert.deepEqual(
     calls.map(({ args }) => {
       const vars = parseGhArgs(args);

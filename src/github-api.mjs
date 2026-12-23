@@ -74,6 +74,7 @@ query PullRequestRollup(
       updatedAt
       headRefName
       baseRefName
+      baseRefOid
       headRefOid
       mergeable
       mergeStateStatus
@@ -177,6 +178,7 @@ query PullRequestRollupMetadata(
       updatedAt
       headRefName
       baseRefName
+      baseRefOid
       headRefOid
       mergeable
       mergeStateStatus

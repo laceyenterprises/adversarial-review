@@ -70,6 +70,17 @@ test('two missing contexts served by one workflow share its single dispatch', as
     ['integration-tests', 'unit-tests']);
 });
 
+test('a moved base requires a fresh eligible observation before the workflow starts', async t => {
+  const { start, gh, receipts } = fixture(t);
+  const reviewedBase = 'c'.repeat(40);
+  gh.baseSha = 'd'.repeat(40);
+  await start({ baseSha: reviewedBase });
+  assert.deepEqual(gh.posts, []);
+  assert.deepEqual(receipts(), []);
+  await start({ baseSha: gh.baseSha });
+  assert.deepEqual(gh.posts, [head]);
+});
+
 test('lease loss after reservation still prevents the POST', async t => {
   const { start, gh, receipts } = fixture(t);
   await start({ stillOwns: () => !gh.reads.length || !receipts().some(receipt => receipt.workflow === 'unit.yml') });

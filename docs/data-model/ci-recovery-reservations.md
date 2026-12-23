@@ -26,8 +26,9 @@ evidence refuses recovery instead of combining the two repositories. See
 | `workflow-rerun:<lowercase repo>:<headSha>:<runId>` | `runId`, `attempt`, `state`, `reservedAt` | Deduplicates cancelled and infrastructure-failed checks in one workflow. `reserved` holds an in-flight request; `posted` means the POST succeeded. |
 | `page:<lowercase repo>:<prNumber>:<headSha>:<dedupeKey>` | `reason`, `state`, `reservedAt` | `reserved` holds delivery; `posted` means the shared operator-decision alert path accepted delivery. |
 | `missing-ci:<lowercase repo>:<headSha>` | `prNumber`, `state`, `reservedAt`, optional `closedAt` and `triggeredAt` | `reserved` holds the attempt. `closedAt` records an acknowledged close of this PR by recovery. `close-unconfirmed` holds the head budget after an ambiguous close. `posted` and `triggeredAt` record a completed recovery. Older posted records still count against the head budget. |
-| `required-workflow:<lowercase repo>:<prNumber>:<headSha>:<lowercase context>` | `repo`, `prNumber`, `headSha`, `context`, `state`, `reservedAt`, optional `workflow` and `failure` | `reserved` consumes the start budget. `started` records an acknowledged dispatch. `workflow-start-failed` and `workflow-start-unconfirmed` retain the budget and record a bounded failure class. `workflow-not-found` and `workflow-ambiguous` record discovery refusals. `workflow-already-reserved` records a budget already taken through another context. |
-| `required-workflow-file:<lowercase repo>:<prNumber>:<headSha>:<workflow filename>` | `repo`, `prNumber`, `headSha`, `workflow`, `state`, `reservedAt` | The `reserved` record serializes the dispatch when one workflow reports several required contexts. |
+| `required-workflow:<lowercase repo>:<prNumber>:<headSha>:<lowercase context>` | `repo`, `prNumber`, `headSha`, `context`, `state`, `reservedAt`, optional `workflow`, `failure`, `credentialIdentity` and `failureMessage` | `reserved` consumes the start budget. `started` records an acknowledged dispatch. `workflow-start-failed` and `workflow-start-unconfirmed` record the failure class and retain the budget. A confirmed GitHub 403 on the initial attempt can make the workflow eligible for one retry. Confirmed HTTP rejections record `workflow-start-failed` even after fence loss. A `started` receipt clears prior failure metadata. The response message is redacted and capped at 1000 characters. `workflow-not-found` and `workflow-ambiguous` record discovery refusals. `workflow-already-reserved` records a budget already taken through another context. |
+| `required-workflow-file:<lowercase repo>:<prNumber>:<headSha>:<workflow filename>` | `repo`, `prNumber`, `headSha`, `workflow`, `state`, `reservedAt` | Optional `attempt` and `failure` identify the reserved attempt and whether GitHub rejected it with 403. The rejection is persisted before context outcomes and reporting. The retry claim leaves this file intact. Legacy file reservations use the matching context’s 403 receipt. |
+| `required-workflow-file:<lowercase repo>:<prNumber>:<headSha>:<workflow filename>:retry:<rejected attempt>` | Same fields as the file reservation | Exclusive claim that consumes the single retry before transport. An existing claim suppresses admission even if older code stopped before updating the primary file. A legacy 403 without an attempt ID uses `legacy` as the rejected attempt. |
 
 `recoverInfrastructureChecks` admits only all-zero-step failed Actions checks,
 with no pending/missing contexts. It re-reads the latest jobs page and requires
@@ -105,10 +106,11 @@ writes a check, merges, or changes review policy.
 ## Required workflow dispatch
 
 The daemon, hammer and queue executor share one reservation store. A closer
-reserves the context and workflow before sending the dispatch. A crash, failed
-request or expired lease leaves the reservation consumed. Resuming a closer
-does not resume the dispatch, even after the rerun grace period. An updated
-PR head uses its own keys. GitHub's ordinary rollup provides the check result.
+reserves the context and workflow before sending the dispatch. A confirmed
+GitHub 403 on the initial request permits one fenced retry per workflow on the
+same head. A crash, other failure or expired lease leaves the applicable
+attempt consumed. An updated PR head uses its own keys. GitHub's ordinary
+rollup provides the check result.
 
 ## Legacy store migration
 

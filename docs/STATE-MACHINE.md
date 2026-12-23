@@ -2927,7 +2927,11 @@ The closer releases before its first remote-CI wait, including UNKNOWN/read
 retry waits, and reacquires before merge. On a missing required context, it may
 briefly reacquire to start the matching workflow after the other live gates pass.
 The start uses a durable reservation shared with the daemon and queue and
-returns to the existing wait. At the merge boundary and before each click,
+returns to the existing wait. A confirmed GitHub 403 permits one fenced
+retry per workflow on that head. Claiming the retry consumes it before transport.
+A confirmed HTTP rejection records `workflow-start-failed` even if the fence
+ends. An acknowledged or unconfirmed start retains the reservation. At the
+merge boundary and before each click,
 CLEAN and known non-strict MERGEABLE BEHIND heads retain their exact checks,
 even across overlapping-file base advances (HAMRESUMEOWED-01). A GitHub conflict
 or BEHIND blocked by strict/unknown protection triggers LEASEFAIR-02: one in-run rebase and fresh exact-head CI wait, retaining

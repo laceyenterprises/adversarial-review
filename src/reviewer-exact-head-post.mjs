@@ -71,6 +71,8 @@ async function postExactHeadReview({
     [
       'api', '--method', 'POST', `repos/${repo}/pulls/${prNumber}/reviews`,
       '--input', '-',
+      // Extract the receipt before gh renders body escapes on stdout.
+      '--jq', '{id, commit_id}',
     ],
     {
       env,

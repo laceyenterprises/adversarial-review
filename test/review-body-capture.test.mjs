@@ -287,14 +287,18 @@ for (const [label, text] of [['a literal Unicode escape', '\\u0000'], ['an actua
       execFileImpl: async (command, args, { input }) => {
         assert.equal(command, 'gh');
         assert.deepEqual(args, ['api', '--method', 'POST',
-          `repos/${pass.repo}/pulls/${pass.prNumber}/reviews`, '--input', '-']);
+          `repos/${pass.repo}/pulls/${pass.prNumber}/reviews`, '--input', '-', '--jq', '{id, commit_id}']);
         storedReview = JSON.stringify({ id: 502, ...JSON.parse(input) });
-        return { stdout: storedReview, stderr: '' };
+        const { id, commit_id } = JSON.parse(storedReview);
+        const stdout = JSON.stringify({ id, commit_id }).replaceAll('\\u0000', '^@').replaceAll('\\u001b', '^[');
+        return { stdout, stderr: '' };
       },
     }));
     const verifiedBody = JSON.parse(storedReview).body;
     assert.equal(verifiedBody, reviewBody);
-    assert.equal(readPass(rootDir, pass).body_md, verifiedBody);
+    const captured = readPass(rootDir, pass);
+    assert.equal(captured.body_md, verifiedBody);
+    assert.equal(captured.gh_comment_id, '502');
     assert.equal(resolveFindingsCaptureIdentity({ rootDir, ...pass, headSha, verifiedBody }).headSha, headSha);
   });
 }

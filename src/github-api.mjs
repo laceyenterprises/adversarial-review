@@ -810,16 +810,19 @@ async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
   for (let attempt = 0; ;) {
     signal?.throwIfAborted();
     const ghEnv = buildGhEnv(env);
-    const credentialEnv = await githubEnvForTarget(env, ['api', path], { token: ghEnv.GH_TOKEN });
     const host = ghEnv.GH_HOST || 'github.com';
+    const credentialEnv = host === 'github.com'
+      ? await githubEnvForTarget(env, ['api', path], { token: ghEnv.GH_TOKEN })
+      : env;
     const auth = host === 'github.com' && (credentialEnv === env ? ghEnv.GH_TOKEN : credentialEnv.GH_TOKEN);
-    const token = auth || (await execFileImpl('gh', ['auth', 'token', '--hostname', host], {
-      env: ghEnv, timeout, signal,
-    })).stdout.trim();
     const baseUrl = host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
-    const client = createWatcherOctokit({ auth: token });
-    const timeoutSignal = AbortSignal.timeout(timeout);
+    let timeoutSignal;
     try {
+      const token = auth || (await execFileImpl('gh', ['auth', 'token', '--hostname', host], {
+        env: ghEnv, timeout, killSignal: 'SIGKILL', signal,
+      })).stdout.trim();
+      const client = createWatcherOctokit({ auth: token });
+      timeoutSignal = AbortSignal.timeout(timeout);
       const response = await client.request(`GET /${path}`, {
         baseUrl,
         request: { fetch: fetchImpl, signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal },
@@ -832,7 +835,7 @@ async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
         reminted = true;
         continue;
       }
-      const transient = timeoutSignal.aborted || err.status >= 500 || isTransientGhError(err.cause ?? err);
+      const transient = timeoutSignal?.aborted || err.status >= 500 || isTransientGhError(err.cause ?? err);
       if (signal?.aborted || attempt >= GH_EXEC_RETRIES || isGitHubRateLimitError(err) || err.budgetDeferred || !transient) throw err;
       await delay(GH_EXEC_RETRY_BACKOFF_MS * (2 ** attempt), undefined, { signal });
       attempt += 1;

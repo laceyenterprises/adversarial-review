@@ -14,6 +14,7 @@ import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { captureReadyFindings, resolveFindingsCaptureIdentity } from '../src/findings-backlog.mjs';
 import { fetchReviewBodiesForHead } from '../src/github-api.mjs';
+import { githubOwnerTokens } from '../src/github-owner-token.mjs';
 import { buildAdversarialGateSnapshot, pickAdversarialGateStatus } from '../src/adversarial-gate-status.mjs';
 import { DAEMON_MERGE_DISPOSITION } from '../src/ama/daemon-merge.mjs';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
@@ -135,6 +136,49 @@ function ghStub(reviews) {
   };
   return { execFileImpl, fetchImpl, calls };
 }
+
+test('exact review reads retry a timed-out gh token lookup', async t => {
+  t.mock.method(githubOwnerTokens, 'routedOwner', () => null);
+  const signal = new AbortController().signal;
+  let lookups = 0;
+  const lookup = async (command, args, options) => {
+    assert.equal(command, 'gh');
+    assert.deepEqual(args, ['auth', 'token', '--hostname', 'github.com']);
+    assert.equal(options.signal, signal);
+    assert.equal(options.killSignal, 'SIGKILL');
+    assert.ok(options.timeout > 0);
+    lookups += 1;
+    if (lookups === 1) throw Object.assign(new Error('gh timed out'), { killed: true, signal: 'SIGKILL' });
+    return { stdout: 'fixture-token\n' };
+  };
+  const { fetchImpl } = ghStub([ghReview(1, X_LOGIN, 'COMMENTED', H2, COMMENT_BODY, POSTED_AT)]);
+  const reviews = await fetchReviewBodiesForHead(lookup, repo, prNumber, H2, {
+    preserveBodyBytes: true, env: {}, fetchImpl, signal,
+  });
+  assert.equal(lookups, 2);
+  assert.deepEqual(reviews, [COMMENT_BODY]);
+});
+
+test('enterprise exact review reads skip github.com owner routing', async t => {
+  const route = t.mock.method(githubOwnerTokens, 'routedOwner', () => 'sample');
+  const lookup = t.mock.fn(async (command, args) => {
+    assert.equal(command, 'gh');
+    assert.deepEqual(args, ['auth', 'token', '--hostname', 'ghe.example.com']);
+    return { stdout: 'enterprise-token\n' };
+  });
+  const reviews = await fetchReviewBodiesForHead(lookup, repo, prNumber, H2, {
+    preserveBodyBytes: true, env: { GH_HOST: 'ghe.example.com' },
+    fetchImpl: async (url, { headers }) => {
+      assert.equal(new URL(url).origin, 'https://ghe.example.com');
+      assert.equal(new URL(url).pathname, `/api/v3/repos/${repo}/pulls/${prNumber}/reviews`);
+      assert.equal(new Headers(headers).get('authorization'), 'token enterprise-token');
+      return Response.json([ghReview(1, X_LOGIN, 'COMMENTED', H2, COMMENT_BODY, POSTED_AT)]);
+    },
+  });
+  assert.equal(route.mock.callCount(), 0);
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.deepEqual(reviews, [COMMENT_BODY]);
+});
 
 async function driveClosure(fx, { reviews = fx.reviews, lookupError = null, warnings = [] } = {}) {
   const daemon = { calls: [], results: [] };

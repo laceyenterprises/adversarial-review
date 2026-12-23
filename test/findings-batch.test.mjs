@@ -85,6 +85,10 @@ test('scheduled batches defer live and unavailable packs, then claim terminal pa
   - **File:** \`projects/other/prompts/worker.md\`
   - **Lines:** 3
   - **Problem:** The worker has stale steps.
+- **Fix the project index**
+  - **File:** \`projects/INDEX.md\`
+  - **Lines:** 4
+  - **Problem:** The listing omits a project.
 ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'))}## Verdict`));
       db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
       let terminal = false;
@@ -106,7 +110,7 @@ ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'
       assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(batch.batch_id).n, 1);
       const deferred = JSON.parse(batch.deferred_findings_json);
       assert.deepEqual(deferred.map(row => row.file).sort(), [
-        'projects/live/activation/check.yaml', 'projects/other/prompts/worker.md',
+        'projects/INDEX.md', 'projects/live/activation/check.yaml', 'projects/other/prompts/worker.md',
       ]);
       for (const { findingId, file } of deferred) {
         assert.deepEqual(db.prepare('SELECT batch_id,outcome FROM finding_backlog WHERE finding_id=?').get(findingId),
@@ -117,7 +121,7 @@ ${body.slice(body.indexOf('- **Explain the result**'), body.indexOf('## Verdict'
       terminal = true;
       await runFindingBatches({ ...options, day: '2026-01-03', now: fixtureNow + DAY });
       const next = db.prepare("SELECT batch_id FROM finding_batches WHERE day='2026-01-03'").get();
-      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(next.batch_id).n, 2);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE batch_id=?').get(next.batch_id).n, 3);
     });
   }
 });

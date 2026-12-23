@@ -192,16 +192,21 @@ async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs
   const recent = recentlyClaimedRepos(db, manifest ? null : new Date(now - intervalMs).toISOString());
   const repos = new Map();
   for (const row of candidates) {
-    const slug = PROJECT_PACK_PATH.exec(projectFile(row))?.[1];
-    if (!slug || recent.has(row.repo)) continue;
+    const path = projectFile(row);
+    if (!path.startsWith('projects/') || recent.has(row.repo)) continue;
+    const slug = PROJECT_PACK_PATH.exec(path)?.[1];
     if (!repos.has(row.repo)) repos.set(row.repo, new Set());
-    repos.get(row.repo).add(`projects/${slug}/SPEC.md`);
+    if (slug) repos.get(row.repo).add(`projects/${slug}/SPEC.md`);
   }
   const inactivePacks = new Map();
   for (const [repo, paths] of repos) {
     try {
       const verdicts = await readPackLiveness({ repo, plannedSpecPaths: [...paths], env, logger });
-      inactivePacks.set(repo, new Set((verdicts ?? []).filter(pack => pack.live === false).map(pack => pack.slug)));
+      if (!Array.isArray(verdicts)) continue;
+      inactivePacks.set(repo, {
+        slugs: new Set(verdicts.filter(pack => pack.live === false).map(pack => pack.slug)),
+        complete: verdicts.length === paths.size && verdicts.every(pack => typeof pack.live === 'boolean'),
+      });
     } catch {
       logger.warn?.(`[finding-batch] pack liveness unavailable for ${repo}`);
     }
@@ -267,7 +272,9 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
       || a.captured_at.localeCompare(b.captured_at)
       || String(a.finding_id || a.note_id).localeCompare(String(b.finding_id || b.note_id)))) {
       const file = projectFile(row);
-      if (file.startsWith('projects/') && !inactivePacks?.get(row.repo)?.has(PROJECT_PACK_PATH.exec(file)?.[1])) {
+      const slug = PROJECT_PACK_PATH.exec(file)?.[1];
+      const packs = inactivePacks?.get(row.repo);
+      if (file.startsWith('projects/') && !(slug ? packs?.slugs.has(slug) : packs?.complete)) {
         markDeferred.run(row.finding_id);
         if (!deferred.has(row.repo)) deferred.set(row.repo, []);
         deferred.get(row.repo).push({ findingId: row.finding_id, file });

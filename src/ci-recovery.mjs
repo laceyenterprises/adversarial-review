@@ -5,7 +5,9 @@ import { writeFileAtomic } from './atomic-write.mjs';
 import { readHostObservationSync } from './dispatch-files-client.mjs';
 import { checkInfrastructureReason, infrastructureOnlyFailures } from './ci-infrastructure.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
-import { meteredExecFile } from './metered-gh.mjs';
+import { meteredExecFile, parseGhApiHttpEnvelope } from './metered-gh.mjs';
+import { githubTokenRole } from './github-owner-token.mjs';
+import { redactGithubAuthRecoveryDetail } from './remediation-publication-diagnostics.mjs';
 import { createHash, createPublicKey, verify, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, unlinkSync, renameSync, linkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -228,6 +230,21 @@ function requiredWorkflowIdentity(repo, prNumber, headSha, context) {
   return `required-workflow:${repo.toLowerCase()}:${prNumber}:${headSha.toLowerCase()}:${context.toLowerCase()}`;
 }
 
+const workflowForbidden = 'github-http-403';
+const workflowFileIdentity = (repo, prNumber, head, file) => `required-workflow-file:${repo}:${prNumber}:${head}:${file}`;
+
+function retryableWorkflow(file, context) {
+  return file?.failure === workflowForbidden
+    // Older context receipts recorded the 403, but their file claims did not.
+    || (file?.state === 'reserved' && !file.attempt && context?.failure === workflowForbidden);
+}
+
+function workflowContextReserved(pathFor, repo, prNumber, head, identity) {
+  const context = readReservation(pathFor(identity));
+  return context && !(context.failure === workflowForbidden && context.workflow
+    && retryableWorkflow(readReservation(pathFor(workflowFileIdentity(repo, prNumber, head, context.workflow))), context));
+}
+
 // Admission only. Check the legacy locations without migrating them. The
 // dispatch path still owns migration and the exclusive reservation.
 export function hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, headSha, rollup, requiredContexts }) {
@@ -237,11 +254,9 @@ export function hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, 
   try {
     const canonical = resolveRepositoryName(rootDir, repo);
     const aliases = new Set(repositoryNames(rootDir, canonical).map(name => name.toLowerCase()));
-    const isReserved = (name, context) => {
-      const file = reservationFileName(requiredWorkflowIdentity(name, prNumber, headSha, context));
-      return [legacyCiRecoveryStateDir(rootDir), ciRecoveryStateDir(rootDir)].some(dir =>
-        statSync(join(dir, file), { throwIfNoEntry: false }) !== undefined);
-    };
+    const isReserved = (name, context) => [ciRecoveryStateDir(rootDir), legacyCiRecoveryStateDir(rootDir)].some(dir =>
+      workflowContextReserved(key => join(dir, reservationFileName(key)), name, prNumber, headSha.toLowerCase(),
+        requiredWorkflowIdentity(name, prNumber, headSha, context)));
     return missing.some(context => ![...aliases].some(name => isReserved(name, context)));
   } catch {
     return false;
@@ -249,7 +264,7 @@ export function hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, 
 }
 
 // One shared at-most-once dispatch budget. Reserve before the POST and retain
-// the reservation even if the response is lost or GitHub refuses the request.
+// the reservation if the response is lost. A confirmed 403 permits another attempt.
 // Reports from this function are never evidence of green CI.
 export async function startMissingRequiredWorkflows(options) {
   try {
@@ -273,10 +288,10 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
   headSha = headSha.toLowerCase();
   const requests = missingRequiredContexts(rollup, requiredContexts).map(context => ({
     context, identity: requiredWorkflowIdentity(repo, prNumber, headSha, context),
-  })).filter(({ identity }) => !readReservation(reservationPath(rootDir, identity)));
+  })).filter(({ identity }) => !workflowContextReserved(key => reservationPath(rootDir, key), repo, prNumber, headSha, identity));
   if (!requests.length) return [];
   const [owner, name] = repo.split('/');
-  const gh = (args, options) => meteredExecFile(execFileImpl, 'gh', ['api', '--hostname', 'github.com', ...args],
+  const gh = (args, options, exec = execFileImpl) => meteredExecFile(exec, 'gh', ['api', '--hostname', 'github.com', ...args],
     { env, signal, hammerToken, retryAuthFailure: false, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, ...options });
   const read = async (query, expression, args = []) => {
     const { stdout } = await gh(['graphql', '-f', `query=${query}`, '-f', `owner=${owner}`,
@@ -289,9 +304,9 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
   const record = (request, reason, workflow) => reserve(rootDir, request.identity, {
     repo, prNumber, headSha, context: request.context, state: reason, ...(workflow && { workflow }),
   });
-  const report = (request, reason) => {
+  const report = (request, reason, detail = '') => {
     outcomes.push({ context: request.context, reason });
-    logger?.info?.(`[required-workflow] ${repo}#${prNumber}@${headSha} ${request.context}: ${reason}`);
+    logger?.info?.(`[required-workflow] ${repo}#${prNumber}@${headSha} ${request.context}: ${reason}${detail}`);
   };
   try {
     const { object } = await read(workflowInventory, `${headSha}:.github/workflows`);
@@ -325,32 +340,60 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
       const stillMissing = new Set(missingRequiredContexts(freshChecks, requiredContexts).map(context => context.toLowerCase()));
       const claims = matches.filter(request => stillMissing.has(request.context.toLowerCase()))
         .map(request => ({ request, claim: record(request, 'reserved', path) }))
-        .filter(({ claim }) => claim.created);
+        .filter(({ claim }) => claim.created || claim.record.failure === workflowForbidden);
       if (!claims.length) continue;
-      const file = reserve(rootDir, `required-workflow-file:${repo}:${prNumber}:${headSha}:${path}`, {
-        repo, prNumber, headSha, workflow: path, state: 'reserved',
-      });
+      const key = workflowFileIdentity(repo, prNumber, headSha, path);
+      const pending = { repo, prNumber, headSha, workflow: path, state: 'reserved', attempt: randomUUID() };
+      const file = reserve(rootDir, key, pending);
+      if (!file.created && claims.some(({ claim }) => retryableWorkflow(file.record, claim.record))) {
+        // A stale reader cannot reclaim the same rejected attempt, even across processes.
+        const retry = reserve(rootDir, `${key}:retry:${file.record.attempt ?? 'legacy'}`, pending);
+        if (retry.created) {
+          file.record = { ...retry.record, identity: key };
+          writeFileAtomic(file.path, JSON.stringify(file.record), { mode: 0o600 });
+          file.created = true;
+        }
+      }
       let reason = 'workflow-already-reserved';
       let failure;
+      let credentialIdentity, failureMessage, transportToken;
       if (file.created) {
         reason = 'started';
         try {
-          await gh(['--method', 'POST', `repos/${repo}/actions/workflows/${encodeURIComponent(path)}/dispatches`,
+          await gh(['--include', '--method', 'POST', `repos/${repo}/actions/workflows/${encodeURIComponent(path)}/dispatches`,
             '-f', `ref=${pr.headRefName}`], { beforeFactoryMutation() {
             if (!available()) throw new Error('merge-ownership-lost');
-          } });
+          } }, (command, args, options) => {
+            transportToken = options.env.GH_TOKEN || options.env.GITHUB_TOKEN;
+            credentialIdentity = githubTokenRole(transportToken, options.env) || 'unknown';
+            return execFileImpl(command, args, options);
+          });
         } catch (error) {
           reason = available() ? 'workflow-start-failed' : 'workflow-start-unconfirmed';
-          const httpStatus = /\bHTTP ([45]\d\d)\b/.exec(error?.stderr || error?.message || '')?.[1];
+          const envelope = parseGhApiHttpEnvelope(error?.stdout);
+          const diagnostic = /^gh: (.*) \(HTTP ([45]\d\d)\)$/m.exec(error?.stderr || '');
+          const httpStatus = credentialIdentity && envelope.status >= 400 && envelope.status <= 599 && envelope.status;
           if (httpStatus) failure = `github-http-${httpStatus}`;
           else if (isGhAuthFailure(error)) failure = 'github-authorization';
           else if (error?.budgetDeferred) failure = 'github-budget-deferred';
           else failure = reason === 'workflow-start-unconfirmed' ? 'dispatch-fence-ended' : 'dispatch-transport-error';
+          if (httpStatus) {
+            let message = diagnostic?.[1] || `HTTP ${httpStatus}`;
+            try { message = JSON.parse(envelope.bodyText)?.message || message; } catch { /* Use the CLI diagnostic. */ }
+            message = String(message);
+            if (transportToken) message = message.replaceAll(transportToken, '[REDACTED_CREDENTIAL]');
+            failureMessage = redactGithubAuthRecoveryDetail(message).replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ').slice(0, 1000);
+          }
         }
       }
       for (const { request, claim } of claims) {
-        writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: reason, failure }), { mode: 0o600 });
-        report(request, reason);
+        if (!file.created && !claim.created) continue;
+        writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: reason, failure,
+          ...(failure && { credentialIdentity, failureMessage }) }), { mode: 0o600 });
+        report(request, reason, failureMessage ? ` (${credentialIdentity}) ${failureMessage}` : '');
+      }
+      if (file.created && failure === workflowForbidden) {
+        writeFileAtomic(file.path, JSON.stringify({ ...file.record, failure }), { mode: 0o600 });
       }
     }
   } catch {

@@ -6199,8 +6199,9 @@ gate. An old workflow result cannot authorize a merge on the new head.
 
 Missing or ambiguous matches and failed or unacknowledged starts leave the
 context pending. Find the context and workflow outcome in the shared
-`data/ci-recovery/` reservations. A repeated pass or different closer reuses
-the reservation. The daemon and certified park read these reservations before
+`data/ci-recovery/` reservations. A confirmed GitHub 403 records the credential role and a redacted response message.
+A later eligible pass can retry that exact head. Acknowledged starts and
+ambiguous failures keep their reservations across passes and closers. The daemon and certified park read these reservations before
 entering the merge lease path. Queue v2 skips dispatch evaluation when every
 missing context is reserved on the candidate. Ordinary check observation
 continues on all paths. A head with a reported check, such as `leak-scan`, is outside

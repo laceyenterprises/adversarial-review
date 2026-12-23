@@ -9,10 +9,11 @@
       "schemaSurface": "src/ci-recovery.mjs",
       "owner": "adversarial-review merge executors",
       "optionalFields": [
-        "required-workflow:<repo>:<prNumber>:<headSha>:<context> records the per-context outcome and optional workflow filename",
-        "required-workflow-file:<repo>:<prNumber>:<headSha>:<filename> reserves the single dispatch shared by that workflow's contexts"
+        "required-workflow:<repo>:<prNumber>:<headSha>:<context> records the per-context outcome and optional workflow filename, credential role and redacted failure message",
+        "required-workflow-file:<repo>:<prNumber>:<headSha>:<filename> reserves the dispatch shared by that workflow's contexts and records the attempt and any confirmed 403",
+        "required-workflow-file:<repo>:<prNumber>:<headSha>:<filename>:retry:<rejected attempt> grants one replacement of the rejected attempt"
       ],
-      "compatibility": "Additive identities in the existing recovery reservation store. Context and file records retain their budget after request failure or restart. Older rerun, page and reopen reservations keep their existing meanings."
+      "compatibility": "Additive identities in the existing recovery reservation store. Confirmed GitHub 403 receipts, including legacy context-only 403s, permit another attempt. Other failures and ambiguous starts retain their budget across restarts. Older rerun, page and reopen reservations keep their existing meanings."
     }
   ]
 }

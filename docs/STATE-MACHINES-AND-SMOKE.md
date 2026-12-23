@@ -1,5 +1,11 @@
 # State machines and smoke verification (SMV v1)
 
+### Required workflow dispatch
+
+A confirmed GitHub 403 records the credential role and redacted message and
+permits another fenced attempt on the same head. Offline fixtures verify
+legacy 403 recovery, concurrent retries and suppression after success.
+
 ### TTM stall paging
 
 A merge-eligible terminal head becomes STUCK past 10 minutes by default when

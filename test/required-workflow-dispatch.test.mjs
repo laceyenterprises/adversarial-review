@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ciRecoveryStateDir, hasUnreservedMissingRequiredContexts, startMissingRequiredWorkflows } from '../src/ci-recovery.mjs';
 import { rekeyRepositoryValue } from '../src/repository-state-files.mjs';
+import { recordGithubToken } from '../src/github-owner-token.mjs';
 import { requiredWorkflowGitHub, workflowFile } from './helpers/required-workflow-fixture.mjs';
 
 const repo = 'acme/testing';
@@ -136,6 +137,68 @@ test('an unacknowledged start consumes the reservation without fabricating green
   assert.equal(receipts().find(row => row.context === 'unit-tests').state, 'workflow-start-failed');
   assert.equal(receipts().find(row => row.context === 'unit-tests').failure, 'dispatch-transport-error');
 });
+
+test('a refusal without a GitHub HTTP response keeps the reservation', async t => {
+  const { start, gh, receipts } = fixture(t);
+  await start({ async execFileImpl(...args) {
+    if (args[1].includes('POST')) throw Object.assign(new Error('broker refused'), { stderr: 'gh: refused (HTTP 403)' });
+    return gh.execFileImpl(...args);
+  } });
+  await start();
+  assert.deepEqual(gh.posts, []);
+  assert.equal(receipts().find(row => row.context === 'unit-tests').failure, 'dispatch-transport-error');
+});
+
+for (const legacy of [false, true]) {
+  test(`a GitHub 403 permits another start on the same head (legacy receipt: ${legacy})`, async t => {
+    const { start, gh, receipts, rootDir } = fixture(t);
+    const token = 'synthetic-test-token';
+    recordGithubToken(token, { role: 'merge-agent' });
+    const env = { ...process.env, GH_TOKEN: token, GITHUB_TOKEN: token };
+    const logs = [];
+    let forbidden = true;
+    const options = { env, logger: { info: line => logs.push(line), warn() {} }, async execFileImpl(...args) {
+      const result = await gh.execFileImpl(...args);
+      if (forbidden && args[1].includes('POST')) {
+        const body = JSON.stringify({ message: `Resource not accessible by integration\n${token} ${'x'.repeat(1100)}` });
+        throw Object.assign(new Error('gh failed'), {
+          stdout: `HTTP/2.0 403 Forbidden\r\nContent-Type: application/json\r\n\r\n${body}`,
+          stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+        });
+      }
+      return result;
+    } };
+    await start(options);
+    const receipt = receipts().find(row => row.context === 'unit-tests');
+    assert.equal(receipt.failure, 'github-http-403');
+    assert.equal(receipt.credentialIdentity, 'merge-agent');
+    assert.equal(receipt.failureMessage.length, 1000);
+    assert.match(receipt.failureMessage, /^Resource not accessible by integration \[REDACTED_CREDENTIAL\]/);
+    assert.ok(logs[0].endsWith(`(merge-agent) ${receipt.failureMessage}`));
+    if (legacy) {
+      for (const name of readdirSync(ciRecoveryStateDir(rootDir))) {
+        const path = join(ciRecoveryStateDir(rootDir), name);
+        const row = JSON.parse(readFileSync(path, 'utf8'));
+        delete row.attempt;
+        delete row.credentialIdentity;
+        delete row.failureMessage;
+        if (!row.context) delete row.failure;
+        writeFileSync(path, JSON.stringify(row));
+      }
+    } else {
+      await start(options);
+      assert.deepEqual(gh.posts, [head, head]);
+    }
+    const admission = { rootDir, repo, prNumber: 7, headSha: head, rollup: [leakScan], requiredContexts: ['unit-tests'] };
+    assert.equal(hasUnreservedMissingRequiredContexts(admission), true);
+    forbidden = false;
+    await Promise.all([start(options), start(options)]);
+    await start(options);
+    assert.deepEqual(gh.posts, Array(legacy ? 2 : 3).fill(head));
+    assert.equal(receipts().find(row => row.context === 'unit-tests').state, 'started');
+    assert.equal(hasUnreservedMissingRequiredContexts(admission), false);
+  });
+}
 
 test('repository rename preserves both reservation identities', async t => {
   const { start, receipts } = fixture(t);

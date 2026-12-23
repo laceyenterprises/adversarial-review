@@ -90,6 +90,39 @@ test('an advisory-only author-line plan records a pending deferral without an ed
   assert.equal(readFileSync(authorFile, 'utf8'), before);
 });
 
+test('the default Hammer review read preserves literal escapes when recording a deferral', async t => {
+  const { rootDir, db, planFile } = fixture(t);
+  const exactBody = body.replace('routing table can', String.raw`routing table containing \u0000 can`);
+  db.prepare('UPDATE reviewer_passes SET body_md=?').run(exactBody);
+  const entitledToken = 'fixture-hammer-token';
+  const options = {
+    rootDir,
+    env: { HAM_REVIEWED_SHA: head, HAMMER_LACEY_GH_TOKEN: entitledToken, GH_TOKEN: 'ambient-fixture' },
+    loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+  };
+  const args = [repo, '7', '1', planFile];
+  await assert.rejects(main(args, {
+    ...options,
+    readReviewImpl: async () => ({ ...review, body: exactBody.replaceAll(String.raw`\u0000`, String.raw`\^@`) }),
+  }), /findings-capture-not-current: version-mismatch/);
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 0);
+
+  let reads = 0;
+  const result = await main(args, {
+    ...options,
+    fetchImpl: async (url, request) => {
+      reads += 1;
+      assert.equal(url, `https://api.github.com/repos/${repo}/pulls/7/reviews/1`);
+      assert.equal(request.method, 'GET');
+      assert.equal(new Headers(request.headers).get('authorization'), `token ${entitledToken}`);
+      return Response.json({ ...review, body: exactBody });
+    },
+  });
+  assert.equal(reads, 1);
+  assert.equal(result.backlogRecorded, true);
+  assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 1);
+});
+
 test('open-PR deferrals become overdue only after the source merges', t => {
   const { rootDir, db } = fixture(t);
   captureReadyFindings({ rootDir, repo, prNumber: 7, headSha: head, count: 1,

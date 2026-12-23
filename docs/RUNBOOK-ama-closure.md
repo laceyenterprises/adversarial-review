@@ -5889,6 +5889,8 @@ retry. The old audit rows remain readable.
 
 Before changing author-introduced lines, the hammer runs
 `bin/hammer-edit-plan.mjs OWNER/REPO PR REVIEW_ID PLAN_JSON --reviewed-head SHA`.
+The helper reads the cited review through Octokit with the Hammer credential so
+the advisory backlog check uses the review body as stored by GitHub.
 The prompt substitutes the controller-pinned `<<REVIEWED_SHA>>` in the option,
 including when running as the database owner. Literal plan examples omit the
 optional head; for a cited review on another head, supply that review's

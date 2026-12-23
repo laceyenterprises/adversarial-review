@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { createWatcherOctokit } from './conditional-request.mjs';
+import { withHammerToken } from './hammer-token.mjs';
 
 import { apiStatusFromError, recordApiCall } from './api-telemetry.mjs';
 import {
@@ -806,14 +807,15 @@ async function paginateRest(execFileImpl, basePath, mapPage, env,
   return rows;
 }
 
-async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
-  const timeout = loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS);
+async function readExactReviewRest(execFileImpl, path, {
+  env, fetchImpl, signal, timeout = loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS), repoCredentialResolved = false,
+}) {
   let reminted = false;
   for (let attempt = 0; ;) {
     signal?.throwIfAborted();
     const ghEnv = buildGhEnv(env);
     const host = ghEnv.GH_HOST || 'github.com';
-    const credentialEnv = host === 'github.com'
+    const credentialEnv = host === 'github.com' && !repoCredentialResolved
       ? await githubEnvForTarget(env, ['api', path], { token: ghEnv.GH_TOKEN })
       : env;
     const auth = host === 'github.com' && (credentialEnv === env ? ghEnv.GH_TOKEN : credentialEnv.GH_TOKEN);
@@ -829,7 +831,6 @@ async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
         baseUrl,
         request: { fetch: fetchImpl, signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal },
       });
-      if (!Array.isArray(response.data)) throw new Error('GitHub review list response must be an array');
       return response.data;
     } catch (err) {
       if (err.status === 401 && auth && credentialEnv !== env && !reminted) {
@@ -843,6 +844,16 @@ async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
       attempt += 1;
     }
   }
+}
+
+async function fetchHammerReview(repo, prNumber, reviewId, { env = process.env, fetchImpl } = {}) {
+  const path = `repos/${repo}/pulls/${prNumber}/reviews/${reviewId}`;
+  return withHammerToken((active, session) => readExactReviewRest(execFileAsync, path, {
+    env: active.env,
+    fetchImpl,
+    timeout: loadAwareTimeoutMs(15_000),
+    repoCredentialResolved: session.managed,
+  }), { env: { ...env, GH_TOKEN: env.GITHUB_TOKEN || env.GH_TOKEN }, credentialEnv: env, hammerToken: true });
 }
 
 async function paginateRestWithTotalCount(execFileImpl, basePath, mapPage, totalCountFromPage) {
@@ -1004,7 +1015,11 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
     })),
     undefined,
     // gh api sanitizes control characters in JSON before writing stdout.
-    preserveBodyBytes ? path => readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) : undefined,
+    preserveBodyBytes ? async path => {
+      const data = await readExactReviewRest(execFileImpl, path, { env, fetchImpl, signal });
+      if (!Array.isArray(data)) throw new Error('GitHub review list response must be an array');
+      return data;
+    } : undefined,
   );
   return reviews
     .filter(filterSubmittedReviewForHead)
@@ -2083,6 +2098,7 @@ const __test__ = {
 };
 
 export {
+  fetchHammerReview,
   __test__,
   fetchPullRequestCommitSubjects,
   fetchPullRequestHeadAndState,

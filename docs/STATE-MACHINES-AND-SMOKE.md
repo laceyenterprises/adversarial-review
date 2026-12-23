@@ -3,8 +3,10 @@
 ### Required workflow dispatch
 
 A confirmed GitHub 403 records the credential role and redacted message and
-permits another fenced attempt on the same head. Offline fixtures verify
-legacy 403 recovery, concurrent retries and suppression after success.
+permits one fenced retry per workflow on the same head. The exclusive claim
+consumes that retry before transport. Offline fixtures verify legacy 403
+recovery, concurrent callers, suppression after success or persistent 403,
+and suppression after an interrupted claim.
 
 ### TTM stall paging
 

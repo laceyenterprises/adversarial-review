@@ -239,10 +239,21 @@ function retryableWorkflow(file, context) {
     || (file?.state === 'reserved' && !file.attempt && context?.failure === workflowForbidden);
 }
 
-function workflowContextReserved(pathFor, repo, prNumber, head, identity) {
-  const context = readReservation(pathFor(identity));
-  return context && !(context.failure === workflowForbidden && context.workflow
-    && retryableWorkflow(readReservation(pathFor(workflowFileIdentity(repo, prNumber, head, context.workflow))), context));
+function workflowRetryIdentity(key, file) {
+  return `${key}:retry:${file.attempt ?? 'legacy'}`;
+}
+
+function canRetryWorkflowContext(context) {
+  return context.state === 'reserved' || context.failure === workflowForbidden;
+}
+
+function workflowContextReserved(read, repo, prNumber, head, identity) {
+  const context = read(identity);
+  if (!context) return false;
+  if (!context.workflow || !canRetryWorkflowContext(context)) return true;
+  const key = workflowFileIdentity(repo, prNumber, head, context.workflow);
+  const file = read(key);
+  return !retryableWorkflow(file, context) || Boolean(read(workflowRetryIdentity(key, file)));
 }
 
 // Admission only. Check the legacy locations without migrating them. The
@@ -254,17 +265,21 @@ export function hasUnreservedMissingRequiredContexts({ rootDir, repo, prNumber, 
   try {
     const canonical = resolveRepositoryName(rootDir, repo);
     const aliases = new Set(repositoryNames(rootDir, canonical).map(name => name.toLowerCase()));
-    const isReserved = (name, context) => [ciRecoveryStateDir(rootDir), legacyCiRecoveryStateDir(rootDir)].some(dir =>
-      workflowContextReserved(key => join(dir, reservationFileName(key)), name, prNumber, headSha.toLowerCase(),
-        requiredWorkflowIdentity(name, prNumber, headSha, context)));
+    const read = key => {
+      const filename = reservationFileName(key);
+      return readReservation(join(ciRecoveryStateDir(rootDir), filename))
+        ?? readReservation(join(legacyCiRecoveryStateDir(rootDir), filename));
+    };
+    const isReserved = (name, context) => workflowContextReserved(read, name, prNumber, headSha.toLowerCase(),
+      requiredWorkflowIdentity(name, prNumber, headSha, context));
     return missing.some(context => ![...aliases].some(name => isReserved(name, context)));
   } catch {
     return false;
   }
 }
 
-// One shared at-most-once dispatch budget. Reserve before the POST and retain
-// the reservation if the response is lost. A confirmed 403 permits another attempt.
+// Reserve before each POST and retain the reservation if the response is lost.
+// Only a confirmed 403 on the initial attempt permits one same-head retry.
 // Reports from this function are never evidence of green CI.
 export async function startMissingRequiredWorkflows(options) {
   try {
@@ -288,7 +303,8 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
   headSha = headSha.toLowerCase();
   const requests = missingRequiredContexts(rollup, requiredContexts).map(context => ({
     context, identity: requiredWorkflowIdentity(repo, prNumber, headSha, context),
-  })).filter(({ identity }) => !workflowContextReserved(key => reservationPath(rootDir, key), repo, prNumber, headSha, identity));
+  })).filter(({ identity }) => !workflowContextReserved(key => readReservation(reservationPath(rootDir, key)),
+    repo, prNumber, headSha, identity));
   if (!requests.length) return [];
   const [owner, name] = repo.split('/');
   const gh = (args, options, exec = execFileImpl) => meteredExecFile(exec, 'gh', ['api', '--hostname', 'github.com', ...args],
@@ -306,7 +322,9 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
   });
   const report = (request, reason, detail = '') => {
     outcomes.push({ context: request.context, reason });
-    logger?.info?.(`[required-workflow] ${repo}#${prNumber}@${headSha} ${request.context}: ${reason}${detail}`);
+    try {
+      logger?.info?.(`[required-workflow] ${repo}#${prNumber}@${headSha} ${request.context}: ${reason}${detail}`);
+    } catch { /* Reservation updates and dispatch do not depend on logging. */ }
   };
   try {
     const { object } = await read(workflowInventory, `${headSha}:.github/workflows`);
@@ -340,24 +358,20 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
       const stillMissing = new Set(missingRequiredContexts(freshChecks, requiredContexts).map(context => context.toLowerCase()));
       const claims = matches.filter(request => stillMissing.has(request.context.toLowerCase()))
         .map(request => ({ request, claim: record(request, 'reserved', path) }))
-        .filter(({ claim }) => claim.created || claim.record.failure === workflowForbidden);
+        .filter(({ claim }) => claim.created || (claim.record.workflow === path && canRetryWorkflowContext(claim.record)));
       if (!claims.length) continue;
       const key = workflowFileIdentity(repo, prNumber, headSha, path);
       const pending = { repo, prNumber, headSha, workflow: path, state: 'reserved', attempt: randomUUID() };
       const file = reserve(rootDir, key, pending);
-      if (!file.created && claims.some(({ claim }) => retryableWorkflow(file.record, claim.record))) {
-        // A stale reader cannot reclaim the same rejected attempt, even across processes.
-        const retry = reserve(rootDir, `${key}:retry:${file.record.attempt ?? 'legacy'}`, pending);
-        if (retry.created) {
-          file.record = { ...retry.record, identity: key };
-          writeFileAtomic(file.path, JSON.stringify(file.record), { mode: 0o600 });
-          file.created = true;
-        }
-      }
+      // The exclusive retry claim consumes the retry budget by itself. Keep
+      // the rejected attempt in the primary file so no second write can
+      // re-arm admission or strand it after an interruption.
+      const claimedAttempt = file.created || (claims.some(({ claim }) => retryableWorkflow(file.record, claim.record))
+        && reserve(rootDir, workflowRetryIdentity(key, file.record), pending).created);
       let reason = 'workflow-already-reserved';
       let failure;
       let credentialIdentity, failureMessage, transportToken;
-      if (file.created) {
+      if (claimedAttempt) {
         reason = 'started';
         try {
           await gh(['--include', '--method', 'POST', `repos/${repo}/actions/workflows/${encodeURIComponent(path)}/dispatches`,
@@ -369,10 +383,10 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
             return execFileImpl(command, args, options);
           });
         } catch (error) {
-          reason = available() ? 'workflow-start-failed' : 'workflow-start-unconfirmed';
           const envelope = parseGhApiHttpEnvelope(error?.stdout);
           const diagnostic = /^gh: (.*) \(HTTP ([45]\d\d)\)$/m.exec(error?.stderr || '');
           const httpStatus = credentialIdentity && envelope.status >= 400 && envelope.status <= 599 && envelope.status;
+          reason = httpStatus || available() ? 'workflow-start-failed' : 'workflow-start-unconfirmed';
           if (httpStatus) failure = `github-http-${httpStatus}`;
           else if (isGhAuthFailure(error)) failure = 'github-authorization';
           else if (error?.budgetDeferred) failure = 'github-budget-deferred';
@@ -386,14 +400,15 @@ async function startRequiredWorkflowsWithinRepositoryState({ rootDir, repo, prNu
           }
         }
       }
-      for (const { request, claim } of claims) {
-        if (!file.created && !claim.created) continue;
-        writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: reason, failure,
-          ...(failure && { credentialIdentity, failureMessage }) }), { mode: 0o600 });
-        report(request, reason, failureMessage ? ` (${credentialIdentity}) ${failureMessage}` : '');
-      }
       if (file.created && failure === workflowForbidden) {
         writeFileAtomic(file.path, JSON.stringify({ ...file.record, failure }), { mode: 0o600 });
+      }
+      for (const { request, claim } of claims) {
+        if (!claimedAttempt && !claim.created) continue;
+        writeFileAtomic(claim.path, JSON.stringify({ ...claim.record, state: reason, failure,
+          credentialIdentity: failure ? credentialIdentity : undefined,
+          failureMessage }), { mode: 0o600 });
+        report(request, reason, failureMessage ? ` (${credentialIdentity}) ${failureMessage}` : '');
       }
     }
   } catch {

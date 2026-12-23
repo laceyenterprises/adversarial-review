@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,16 @@ const repo = 'acme/testing';
 const head = 'a'.repeat(40);
 const next = 'b'.repeat(40);
 const leakScan = { name: 'leak-scan', conclusion: 'SUCCESS' };
+const admission = rootDir => hasUnreservedMissingRequiredContexts({
+  rootDir, repo, prNumber: 7, headSha: head, rollup: [leakScan], requiredContexts: ['unit-tests'],
+});
+
+function forbiddenResponse(message = 'Resource not accessible by integration') {
+  return Object.assign(new Error('gh failed'), {
+    stdout: `HTTP/2.0 403 Forbidden\r\nContent-Type: application/json\r\n\r\n${JSON.stringify({ message })}`,
+    stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+  });
+}
 
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'required-workflow-'));
@@ -160,11 +171,7 @@ for (const legacy of [false, true]) {
     const options = { env, logger: { info: line => logs.push(line), warn() {} }, async execFileImpl(...args) {
       const result = await gh.execFileImpl(...args);
       if (forbidden && args[1].includes('POST')) {
-        const body = JSON.stringify({ message: `Resource not accessible by integration\n${token} ${'x'.repeat(1100)}` });
-        throw Object.assign(new Error('gh failed'), {
-          stdout: `HTTP/2.0 403 Forbidden\r\nContent-Type: application/json\r\n\r\n${body}`,
-          stderr: 'gh: Resource not accessible by integration (HTTP 403)',
-        });
+        throw forbiddenResponse(`Resource not accessible by integration\n${token} ${'x'.repeat(1100)}`);
       }
       return result;
     } };
@@ -185,20 +192,89 @@ for (const legacy of [false, true]) {
         if (!row.context) delete row.failure;
         writeFileSync(path, JSON.stringify(row));
       }
-    } else {
-      await start(options);
-      assert.deepEqual(gh.posts, [head, head]);
     }
-    const admission = { rootDir, repo, prNumber: 7, headSha: head, rollup: [leakScan], requiredContexts: ['unit-tests'] };
-    assert.equal(hasUnreservedMissingRequiredContexts(admission), true);
+    assert.equal(admission(rootDir), true);
     forbidden = false;
     await Promise.all([start(options), start(options)]);
     await start(options);
-    assert.deepEqual(gh.posts, Array(legacy ? 2 : 3).fill(head));
-    assert.equal(receipts().find(row => row.context === 'unit-tests').state, 'started');
-    assert.equal(hasUnreservedMissingRequiredContexts(admission), false);
+    assert.deepEqual(gh.posts, [head, head]);
+    const started = receipts().find(row => row.context === 'unit-tests');
+    assert.equal(started.state, 'started');
+    for (const key of ['failure', 'credentialIdentity', 'failureMessage']) assert.equal(Object.hasOwn(started, key), false);
+    assert.equal(admission(rootDir), false);
   });
 }
+
+test('persistent 403 consumes one retry and suppresses further dispatch reads and files', async t => {
+  const { start, gh, receipts, rootDir } = fixture(t);
+  const options = { async execFileImpl(...args) {
+    const result = await gh.execFileImpl(...args);
+    if (args[1].includes('POST')) throw forbiddenResponse();
+    return result;
+  } };
+  await start(options);
+  assert.equal(admission(rootDir), true);
+  await start(options);
+  const reads = gh.reads.length;
+  const settled = receipts();
+  for (let tick = 0; tick < 3; tick++) {
+    assert.equal(admission(rootDir), false);
+    assert.deepEqual(await start(options), []);
+  }
+  assert.equal(gh.reads.length, reads);
+  assert.deepEqual(gh.posts, [head, head]);
+  assert.equal(settled.filter(row => row.identity.includes(':retry:')).length, 1);
+  assert.deepEqual(receipts(), settled);
+});
+
+test('an interrupted retry claim blocks admission even when the primary file still shows 403', async t => {
+  const { start, gh, receipts, rootDir } = fixture(t);
+  await start({ async execFileImpl(...args) {
+    const result = await gh.execFileImpl(...args);
+    if (args[1].includes('POST')) throw forbiddenResponse();
+    return result;
+  } });
+  assert.equal(admission(rootDir), true);
+  const file = receipts().find(row => !row.context);
+  const identity = `${file.identity}:retry:${file.attempt}`;
+  const filename = `${createHash('sha256').update(identity).digest('hex')}.json`;
+  writeFileSync(join(ciRecoveryStateDir(rootDir), filename), JSON.stringify({ identity, state: 'reserved' }));
+  assert.equal(admission(rootDir), false);
+  const reads = gh.reads.length;
+  assert.deepEqual(await start(), []);
+  assert.equal(gh.reads.length, reads);
+  assert.deepEqual(gh.posts, [head]);
+});
+
+test('a confirmed 403 survives fence loss, interrupted context settlement and a throwing logger', async t => {
+  const { start, gh, receipts, rootDir } = fixture(t);
+  gh.files[0].object.text += '  integration-tests: {runs-on: ubuntu-latest, steps: []}\n';
+  let owned = true;
+  const failuresAtReport = [];
+  const requiredContexts = ['unit-tests', 'integration-tests'];
+  await start({ requiredContexts, stillOwns: () => owned, logger: { info() {
+    failuresAtReport.push(receipts().find(row => !row.context)?.failure);
+    throw new Error('logger unavailable');
+  } }, async execFileImpl(...args) {
+    const result = await gh.execFileImpl(...args);
+    if (args[1].includes('POST')) {
+      owned = false;
+      throw forbiddenResponse();
+    }
+    return result;
+  } });
+  assert.deepEqual(failuresAtReport, ['github-http-403', 'github-http-403']);
+  assert.ok(receipts().filter(row => row.context).every(row => row.state === 'workflow-start-failed'));
+  const row = receipts().find(row => row.context === 'unit-tests');
+  const filename = `${createHash('sha256').update(row.identity).digest('hex')}.json`;
+  writeFileSync(join(ciRecoveryStateDir(rootDir), filename), JSON.stringify({
+    ...row, state: 'reserved', failure: undefined, credentialIdentity: undefined, failureMessage: undefined,
+  }));
+  assert.equal(admission(rootDir), true);
+  await start({ requiredContexts });
+  assert.deepEqual(gh.posts, [head, head]);
+  assert.ok(receipts().filter(receipt => receipt.context).every(receipt => receipt.state === 'started'));
+});
 
 test('repository rename preserves both reservation identities', async t => {
   const { start, receipts } = fixture(t);

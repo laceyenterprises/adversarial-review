@@ -1132,6 +1132,11 @@ round's `remediationReply`; the top-level payload is accepted only for an
 unambiguous single first round. An explicit payload round must match.
 Other artifact read or validation errors do not use the fallback.
 
+Settled `commentDelivery` failures include a redacted `error` with the
+subprocess exit code when available and the adapter's JSON failure message.
+`stderr` holds up to 2000 characters from the redacted stderr tail. Older
+records may omit `stderr`; a settled attempt without stderr stores `null`.
+
 The backfill examines at most 100 records and directory transitions per tick,
 including all historical archive months, before releasing the queue lock.
 `data/follow-up-jobs/delivery-retry-index/.remediation-reply-backfill-cursor`

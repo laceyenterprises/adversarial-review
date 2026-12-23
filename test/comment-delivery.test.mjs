@@ -234,20 +234,43 @@ test('retryFailedCommentDeliveries skips non-retryable reasons (no-token-mapping
 
 test('retryFailedCommentDeliveries increments attempts on a still-failing retry', async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'comment-delivery-'));
+  const postCommentImpl = (stderr) => () => postRemediationOutcomeComment({
+    repo: 'rundix/rundix',
+    prNumber: 13,
+    workerClass: 'codex',
+    body: 'body-f',
+    env: { GH_CODEX_REVIEWER_TOKEN: 'fixture-opaque-token', GHA_ADAPTER_BIN: '/fixture/github-adapter' },
+    execFileImpl: async () => {
+      const cmd = 'github-adapter write --body body-f';
+      throw Object.assign(new Error(`Command failed: ${cmd}`), {
+        cmd,
+        code: 77,
+        stdout: JSON.stringify({ ok: false, message: 'broker auth requires OAUTH_BROKER_SHARED_SECRET_FILE' }),
+        stderr,
+      });
+    },
+    log: { error: () => {} },
+  });
   const jobPath = await makeFakeTerminalRecord(
     rootDir, 'completed', 'job-f', 'body-f',
-    'laceyenterprises/demo', 13, 'codex',
-    { posted: false, reason: 'gh-cli-failure', error: 'HTTP 502' }
+    'rundix/rundix', 13, 'codex',
+    await postCommentImpl('initial stderr')()
   );
+  const initial = JSON.parse(readFileSync(jobPath, 'utf8')).commentDelivery;
+  assert.equal(initial.stderr, 'initial stderr');
+  assert.equal(initial.error, 'broker auth requires OAUTH_BROKER_SHARED_SECRET_FILE (exit code 77)');
   const summary = await retryFailedCommentDeliveries({
     rootDir,
-    postCommentImpl: async () => ({ posted: false, reason: 'gh-cli-failure', error: 'HTTP 502' }),
+    postCommentImpl: postCommentImpl(`${'x'.repeat(2100)}\nrefused fixture-opaque-token github_pat_fixture789`),
     now: () => '2026-05-02T03:10:00.000Z',
     log: { error: () => {} },
   });
   assert.equal(summary.failed, 1);
   const record = JSON.parse(readFileSync(jobPath, 'utf8'));
   assert.equal(record.commentDelivery.posted, false);
+  assert.equal(record.commentDelivery.error, initial.error);
+  assert.equal(record.commentDelivery.stderr.length, 2000);
+  assert.match(record.commentDelivery.stderr, /\nrefused \[REDACTED_CREDENTIAL\] \[REDACTED_GITHUB_TOKEN\]$/);
   assert.equal(record.commentDelivery.attempts, 2);
   assert.equal(record.commentDelivery.lastAttemptAt, '2026-05-02T03:10:00.000Z');
 });

@@ -848,12 +848,16 @@ async function readExactReviewRest(execFileImpl, path, {
 
 async function fetchHammerReview(repo, prNumber, reviewId, { env = process.env, fetchImpl } = {}) {
   const path = `repos/${repo}/pulls/${prNumber}/reviews/${reviewId}`;
-  return withHammerToken((active, session) => readExactReviewRest(execFileAsync, path, {
+  const data = await withHammerToken((active, session) => readExactReviewRest(execFileAsync, path, {
     env: active.env,
     fetchImpl,
     timeout: loadAwareTimeoutMs(15_000),
     repoCredentialResolved: session.managed,
-  }), { env: { ...env, GH_TOKEN: env.GITHUB_TOKEN || env.GH_TOKEN }, credentialEnv: env, hammerToken: true });
+  }), { env, hammerToken: true });
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Invalid GitHub response: expected a review object');
+  }
+  return data;
 }
 
 async function paginateRestWithTotalCount(execFileImpl, basePath, mapPage, totalCountFromPage) {

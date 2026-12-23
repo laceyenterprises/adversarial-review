@@ -2,6 +2,8 @@
 
 The Hammer edit-plan pre-check reads the cited review by ID over the same
 Octokit transport as the watcher’s live-review reconciliation.
+Unmanaged reads preserve `GH_TOKEN` precedence over `GITHUB_TOKEN`.
+The single-review reader rejects non-object payloads before checking the plan.
 
 For agent-os#12953, GitHub and captured pass 91326 both held the three literal
 `\u0000` sequences and had digest `dae139cd`. Hammer’s `gh api` response held
@@ -17,6 +19,7 @@ None.
 
 The offline Hammer regression exercises the original `version-mismatch` and
 then records the same advisory deferral through the default Octokit reader.
+Additional offline cases cover unmanaged token selection and malformed payloads.
 All 444 tests passed across `hamscope-01`, `advisorysettle-04` through
 `advisorysettle-06`, `review-body-capture`, `reviewer` and `hammer-token`.
 `npm run lint` reported zero errors. `npm run typecheck:contracts` and

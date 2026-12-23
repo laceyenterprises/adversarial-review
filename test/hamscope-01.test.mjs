@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../bin/hammer-edit-plan.mjs';
+import { fetchHammerReview } from '../src/github-api.mjs';
 import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
 import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
 import { amaAllAuthoritativeReviewerLogins } from '../src/ama/reviewer-authority.mjs';
@@ -121,6 +122,29 @@ test('the default Hammer review read preserves literal escapes when recording a 
   assert.equal(reads, 1);
   assert.equal(result.backlogRecorded, true);
   assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 1);
+});
+
+test('an unmanaged Hammer review read prefers GH_TOKEN and falls back to GITHUB_TOKEN', async () => {
+  for (const ghToken of ['explicit-fixture', undefined]) {
+    const env = { GITHUB_TOKEN: 'fallback-fixture', ...(ghToken && { GH_TOKEN: ghToken }) };
+    const result = await fetchHammerReview(repo, 7, 1, {
+      env,
+      fetchImpl: async (_url, request) => {
+        assert.equal(new Headers(request.headers).get('authorization'), `token ${ghToken || env.GITHUB_TOKEN}`);
+        return Response.json(review);
+      },
+    });
+    assert.deepEqual(result, review);
+  }
+});
+
+test('a Hammer review read rejects malformed response payloads', async () => {
+  for (const response of [new Response('<html>proxy error</html>'), Response.json(null), Response.json([])]) {
+    await assert.rejects(fetchHammerReview(repo, 7, 1, {
+      env: { GH_TOKEN: 'fixture-token' },
+      fetchImpl: async () => response,
+    }), /Invalid GitHub response: expected a review object/);
+  }
 });
 
 test('open-PR deferrals become overdue only after the source merges', t => {

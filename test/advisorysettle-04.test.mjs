@@ -1,7 +1,7 @@
 // ADVISORYSETTLE-04: the findings capture's identity (head and version) comes from one place, the
 // captured pass on the live head. These tests drive the real closure orchestration (both snapshot
 // builds, the live-review reconcile and `reviewState`) and the real daemon clean-merge attempt through
-// `captureReadyFindings`. GitHub is stubbed at the `gh api` read, so the real review-list reader runs.
+// `captureReadyFindings`. GitHub is stubbed at the HTTP response so the real review-list reader runs.
 // Fixtures are synthetic (repo, PR, SHAs, logins and review text); everything runs offline on a temp root.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -99,11 +99,11 @@ function shapeA(t, { reReviewCaptured = true, firstPassCapturedAt = '2026-01-01T
 
 // Shape B. A single comment-only first pass on the live head by family X; no follow-up job, and the
 // review row carries no body.
-function shapeB(t, { liveBody = COMMENT_BODY } = {}) {
+function shapeB(t, { capturedBody = COMMENT_BODY, liveBody = capturedBody } = {}) {
   const fx = seed(t, 'b');
   insertRow(fx.db, { reviewer: 'claude', head: H2 });
   capturePass(fx.db, fx.rootDir, { reviewerClass: 'claude', headSha: H2, passKind: 'first-pass', attemptNumber: 1,
-    body: COMMENT_BODY, capturedAt: CAPTURED_AT, verdict: 'comment-only' });
+    body: capturedBody, capturedAt: CAPTURED_AT, verdict: 'comment-only' });
   const reviews = [ghReview(1, X_LOGIN, 'COMMENTED', H2, liveBody, POSTED_AT)];
   return { ...fx, row: readRow(fx.db), reviews, expectedBody: COMMENT_BODY };
 }
@@ -122,11 +122,18 @@ function ghStub(reviews) {
     const path = args.find(arg => /^repos\//.test(String(arg))) || '';
     calls.push(path);
     if (/\/pulls\/41\/reviews/.test(path)) {
-      return { stdout: JSON.stringify(/[?&]page=1(&|$)/.test(path) ? reviews : []), stderr: '' };
+      const stdout = JSON.stringify(/[?&]page=1(&|$)/.test(path) ? reviews : [])
+        .replaceAll('\\u0000', '^@').replaceAll('\\u001b', '^[');
+      return { stdout, stderr: '' };
     }
     throw new Error(`unexpected gh read: ${args.join(' ')}`);
   };
-  return { execFileImpl, calls };
+  const fetchImpl = async (url, options) => {
+    assert.equal(new URL(url).pathname, `/repos/${repo}/pulls/${prNumber}/reviews`);
+    assert.equal(new Headers(options.headers).get('authorization'), 'token fixture-token');
+    return Response.json(reviews);
+  };
+  return { execFileImpl, fetchImpl, calls };
 }
 
 async function driveClosure(fx, { reviews = fx.reviews, lookupError = null, warnings = [] } = {}) {
@@ -144,7 +151,12 @@ async function driveClosure(fx, { reviews = fx.reviews, lookupError = null, warn
     resolveAmaHammerDispatchModeImpl: () => 'inline',
     fetchLatestHeadReviewBodiesImpl: async (repoPath, pr, head, options = {}) => {
       if (lookupError) throw lookupError;
-      return fetchReviewBodiesForHead(gh.execFileImpl, repoPath, pr, head, { ...options, env: {} });
+      const bodies = await fetchReviewBodiesForHead(gh.execFileImpl, repoPath, pr, head, {
+        ...options, preserveBodyBytes: true,
+        env: { GH_TOKEN: 'fixture-token', GHA_ADAPTER_BIN: '/fixture/github-adapter' }, fetchImpl: gh.fetchImpl,
+      });
+      assert.deepEqual(gh.calls, []);
+      return bodies;
     },
     liveReviewRetryDelaysMs: [],
     resolveHeadCloserCommitSuppressionImpl: async () => ({ suppressed: false, reason: 'not-closer-commit' }),
@@ -184,6 +196,22 @@ const expectCaptured = async (fx, options) => {
   assert.equal(daemon.results[0].disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   assert.equal(pendingFindings(fx), 2);
 };
+
+for (const [label, text] of [['literal Unicode escape', '\\u0000'], ['actual ESC', '\x1b'], ['actual NUL', '\0']]) {
+  test(`live review identity reaches merge with ${label}`, async t => {
+    const fx = shapeB(t, { capturedBody: COMMENT_BODY.replace('Synthetic review.', `Quoted \`${text}\`.`) });
+    const { stdout } = await ghStub(fx.reviews).execFileImpl('gh', ['api', `repos/${repo}/pulls/${prNumber}/reviews?page=1`]);
+    if (text === '\\u0000') {
+      assert.throws(() => JSON.parse(stdout), SyntaxError);
+    } else {
+      const [{ body: verifiedBody }] = JSON.parse(stdout);
+      assert.throws(() => resolveFindingsCaptureIdentity({
+        rootDir: fx.rootDir, repo, prNumber, headSha: H2, verifiedBody,
+      }), /version-mismatch/);
+    }
+    await expectCaptured(fx);
+  });
+}
 
 // What failed on main for each reproduction below is recorded in docs/changes/ADVISORYSETTLE-04.md.
 test('shape A: a re-review by another family on the live head captures (byte-identical live body)', async t => {

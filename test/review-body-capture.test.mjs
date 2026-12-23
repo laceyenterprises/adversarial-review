@@ -10,6 +10,7 @@ import { postRemediationCommentWithCapture } from '../src/follow-up-remediation.
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { __test__ as reviewerTest } from '../src/reviewer.mjs';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
+import { resolveFindingsCaptureIdentity } from '../src/findings-backlog.mjs';
 import {
   captureReviewerBodyAfterPost,
   captureRemediationBodyAfterPost,
@@ -268,6 +269,35 @@ test('reviewer happy path captures verdict, body, gh_comment_id, and timestamp',
   assert.equal(calls[0][1], 'pr');
   assert.equal(calls[1][1], 'api');
 });
+
+for (const [label, text] of [['a literal Unicode escape', '\\u0000'], ['an actual ESC character', '\x1b'], ['an actual NUL byte', '\0']]) {
+  test(`exact-head review transport and capture preserve ${label}`, async t => {
+    const rootDir = makeRootDir();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const headSha = 'a'.repeat(40);
+    const pass = seedPass(rootDir, { headSha });
+    const reviewBody = `## Blocking issues\n- Reject inputs containing \`${text}\`.\n\n## Verdict\nRequest changes`;
+    let storedReview;
+    await withEnv({ GH_CODEX_REVIEWER_TOKEN: 'token' }, () => postGitHubReviewWithCapture({
+      rootDir, ...pass, reviewerModel: 'codex', reviewerHeadSha: headSha,
+      reviewBody, botTokenEnv: 'GH_CODEX_REVIEWER_TOKEN',
+      prepareReviewWrite: async () => {},
+      hygieneOptions: { getConfigImpl: () => [pass.repo], execFileImpl: async () => ({ stdout: '{"status":"clean"}' }) },
+      emitReviewedAttestationImpl: async () => ({}),
+      execFileImpl: async (command, args, { input }) => {
+        assert.equal(command, 'gh');
+        assert.deepEqual(args, ['api', '--method', 'POST',
+          `repos/${pass.repo}/pulls/${pass.prNumber}/reviews`, '--input', '-']);
+        storedReview = JSON.stringify({ id: 502, ...JSON.parse(input) });
+        return { stdout: storedReview, stderr: '' };
+      },
+    }));
+    const verifiedBody = JSON.parse(storedReview).body;
+    assert.equal(verifiedBody, reviewBody);
+    assert.equal(readPass(rootDir, pass).body_md, verifiedBody);
+    assert.equal(resolveFindingsCaptureIdentity({ rootDir, ...pass, headSha, verifiedBody }).headSha, headSha);
+  });
+}
 
 test('headed reviewer retry after capture does not post or recapture before attestation', async () => {
   const rootDir = makeRootDir();

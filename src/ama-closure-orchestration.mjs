@@ -1097,7 +1097,7 @@ async function dispatchAmaClosureFor({
   amaHammerBackgroundQueueImpl = amaHammerBackgroundQueue,
   fetchCurrentPrStateImpl = fetchCurrentPrStateForBackgroundDispatch,
   fetchLatestHeadReviewBodiesImpl = (repo, pr, head, options = {}) =>
-    fetchReviewBodiesForHead(execFileAsync, repo, pr, head, options),
+    fetchReviewBodiesForHead(execFileAsync, repo, pr, head, { ...options, preserveBodyBytes: true }),
   liveReviewRetryDelaysMs = AMA_LIVE_REVIEW_LOOKUP_RETRY_DELAYS_MS,
   resolveReviewCycleExhaustionImpl = null,
   runDaemonCleanMergeAttemptImpl = runDaemonCleanMergeAttempt,

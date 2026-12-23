@@ -2,7 +2,9 @@ import { githubEnvForTarget, githubOwnerTokens } from './github-owner-token.mjs'
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { parseGhApiHttpEnvelope } from './metered-gh.mjs';
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { createWatcherOctokit } from './conditional-request.mjs';
 
 import { apiStatusFromError, recordApiCall } from './api-telemetry.mjs';
 import {
@@ -13,7 +15,7 @@ import {
   resolveGitHubAdapterBin,
 } from './github-adapter-client.mjs';
 import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
-import { awaitThrottleIfNeeded } from './rate-limit-throttle.mjs';
+import { awaitThrottleIfNeeded, isGitHubRateLimitError } from './rate-limit-throttle.mjs';
 
 const execFileAsync = promisify(execFile);
 const PAGE_SIZE = 100;
@@ -788,17 +790,54 @@ async function runAdapterRead(repo, env, action) {
   return action(credentialEnv);
 }
 
-async function paginateRest(execFileImpl, basePath, mapPage, env) {
+async function paginateRest(execFileImpl, basePath, mapPage, env,
+  readPage = path => execGhJson(execFileImpl, ['api', path], env)) {
   const rows = [];
   for (let page = 1; ; page += 1) {
     const separator = basePath.includes('?') ? '&' : '?';
-    const data = await execGhJson(execFileImpl, ['api', `${basePath}${separator}per_page=${PAGE_SIZE}&page=${page}`], env);
+    const data = await readPage(`${basePath}${separator}per_page=${PAGE_SIZE}&page=${page}`);
     const pageRows = mapPage(data);
     if (pageRows.length === 0) break;
     rows.push(...pageRows);
     if (pageRows.length < PAGE_SIZE) break;
   }
   return rows;
+}
+
+async function readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) {
+  const timeout = loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS);
+  let reminted = false;
+  for (let attempt = 0; ;) {
+    signal?.throwIfAborted();
+    const ghEnv = buildGhEnv(env);
+    const credentialEnv = await githubEnvForTarget(env, ['api', path], { token: ghEnv.GH_TOKEN });
+    const host = ghEnv.GH_HOST || 'github.com';
+    const auth = host === 'github.com' && (credentialEnv === env ? ghEnv.GH_TOKEN : credentialEnv.GH_TOKEN);
+    const token = auth || (await execFileImpl('gh', ['auth', 'token', '--hostname', host], {
+      env: ghEnv, timeout, signal,
+    })).stdout.trim();
+    const baseUrl = host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
+    const client = createWatcherOctokit({ auth: token });
+    const timeoutSignal = AbortSignal.timeout(timeout);
+    try {
+      const response = await client.request(`GET /${path}`, {
+        baseUrl,
+        request: { fetch: fetchImpl, signal: signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal },
+      });
+      if (!Array.isArray(response.data)) throw new Error('GitHub review list response must be an array');
+      return response.data;
+    } catch (err) {
+      if (err.status === 401 && auth && credentialEnv !== env && !reminted) {
+        // The Octokit hook invalidates the rejected owner token.
+        reminted = true;
+        continue;
+      }
+      const transient = timeoutSignal.aborted || err.status >= 500 || isTransientGhError(err.cause ?? err);
+      if (signal?.aborted || attempt >= GH_EXEC_RETRIES || isGitHubRateLimitError(err) || err.budgetDeferred || !transient) throw err;
+      await delay(GH_EXEC_RETRY_BACKOFF_MS * (2 ** attempt), undefined, { signal });
+      attempt += 1;
+    }
+  }
 }
 
 async function paginateRestWithTotalCount(execFileImpl, basePath, mapPage, totalCountFromPage) {
@@ -882,6 +921,9 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
   authoritativeReviewerLogins = null,
   authoritativeReviewerLogin = null,
   env = process.env,
+  preserveBodyBytes = false,
+  fetchImpl = globalThis.fetch,
+  signal,
 } = {}) {
   if (!headSha) return [];
   // Accept reviews from ANY login in the trusted reviewer-bot set (anti-spoof).
@@ -920,7 +962,8 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
     return 0;
   };
   try {
-    const adapterReviews = await runAdapterRead(repo, env, credentialEnv => readAdapterReviewBodiesForHead(repo, normalizedPrNumber, headSha, {
+    // The adapter's pr-reviews command can also read through gh (pr view).
+    const adapterReviews = preserveBodyBytes ? null : await runAdapterRead(repo, env, credentialEnv => readAdapterReviewBodiesForHead(repo, normalizedPrNumber, headSha, {
       execFileImpl,
       env: credentialEnv,
       reviewerLogins: loginList,
@@ -954,6 +997,9 @@ async function fetchReviewBodiesForHead(execFileImpl, repo, prNumber, headSha, {
       submittedAt: review?.submitted_at || null,
       commitId: review?.commit_id || null,
     })),
+    undefined,
+    // gh api sanitizes control characters in JSON before writing stdout.
+    preserveBodyBytes ? path => readExactReviewPage(execFileImpl, path, env, fetchImpl, signal) : undefined,
   );
   return reviews
     .filter(filterSubmittedReviewForHead)

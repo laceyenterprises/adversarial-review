@@ -1,4 +1,5 @@
 import { externalContributionBlockReason } from '../watcher-title-guardrails.mjs';
+import { startMissingRequiredWorkflows } from '../ci-recovery.mjs';
 import { publicCoauthorIdentities } from '../public-git-identity.mjs';
 import { factoryCustodyApplies, factoryCustodyHold, requireFactoryCustody } from '../factory-custody.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -108,6 +109,17 @@ export function createProductionQueue({ rootDir, env = process.env, hqRoot = res
       ...args, store, live, liveAdapter, ownerId,
     }) };
     return { liveAdapter, gitAdapter, checkReader, identitySurface, mergeSurface, recoveryAdapter,
+    startMissingWorkflows: async args => {
+      if (!args.stillOwns() || await factoryCustodyHold(args.repo, 'finalization-workflow-dispatch')) return;
+      try {
+        const { token, expiresAtMs } = await github.credential(args.repo, args.timeoutMs);
+        return startMissingRequiredWorkflows({ ...args, rootDir, logger, hammerToken: true,
+          env: { ...env, ...github.childEnv(token), MERGE_AGENT_GH_TOKEN: token,
+            MERGE_AGENT_GH_TOKEN_EXPIRES_AT: new Date(expiresAtMs).toISOString() } });
+      } catch {
+        logger?.warn?.(`[required-workflow] ${args.repo}#${args.prNumber}: workflow credential unavailable`);
+      }
+    },
     journalPreInvocation: repository => factoryCustodyApplies(repository),
       pageAdapter: createQueueInfrastructurePageAdapter({ deliverAlert: alert, env }),
       deliveryAdapters: { 'merge-action-receipt': createQueueMergeActionDelivery({ hqRoot }),

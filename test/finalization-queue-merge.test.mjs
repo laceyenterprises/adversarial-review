@@ -26,6 +26,8 @@ import { probeQueueOwner } from '../src/finalization/queue-probe.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { gitFixture, admitted, idle } from './helpers/queue-rebase-fixture.mjs';
 import { handoffTime } from './helpers/queue-handoff-fixture.mjs';
+import { startMissingRequiredWorkflows } from '../src/ci-recovery.mjs';
+import { requiredWorkflowGitHub } from './helpers/required-workflow-fixture.mjs';
 
 const high = { enabled: true, loadAvg1m: 1000, cpuCount: 1, cpuBusyPercent: 100 };
 const BOT = 'queue-app[bot]';
@@ -36,13 +38,14 @@ const mergeSha = 'd'.repeat(40);
 const count = (f, table) => f.store.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
 
 // Drive one synthetic admission to an exact green `finalizing` candidate.
-async function finalizing(t, { noop = false, remediated = false, ciOnly = false } = {}) {
+async function finalizing(t, { noop = false, remediated = false, ciOnly = false, conclusion = 'SUCCESS' } = {}) {
   const f = gitFixture(t, { noop }), a = await admitted(f, { remediated, ciOnly });
-  const world = { merged: false, mergedBy: BOT, mergeSha, mergedHead: null, staleReview: false };
+  const world = { merged: false, mergedBy: BOT, mergeSha, mergedHead: null, staleReview: false, conclusion, fork: false };
   const live = { read: async () => {
     const s = a.live.subject;
     s.head = world.mergedHead ?? f.g(['--git-dir', f.remote, 'rev-parse', 'topic']);
     const copy = structuredClone(a.live);
+    copy.subject.headRepository = world.fork ? 'fork/repo' : s.lane.repository;
     // Model a separately delivered review of the published queue candidate.
     if (copy.currentReview && !world.staleReview) copy.currentReview.commitId = s.head;
     if (world.merged) Object.assign(copy.subject, { state: 'merged', mergeCommitSha: world.mergeSha, mergedAt: f.now(), mergedBy: world.mergedBy });
@@ -50,9 +53,10 @@ async function finalizing(t, { noop = false, remediated = false, ciOnly = false 
   } };
   const base = { store: f.store, owner: a.owner, now: f.now, load: idle, liveAdapter: live, gitAdapter: f.adapter };
   await createQueueRebaseService(base).run({ fence: a.fence, entryId: a.ack.entryId });
-  const checkReader = { read: async ({ entry }) => green(entry) };
+  const checkReader = { read: async ({ entry }) => ({ ...green(entry), results: world.conclusion === null ? []
+    : [{ ...green(entry).results[0], conclusion: world.conclusion }] }) };
   const entry = await createQueueChecksService({ ...base, checkReader }).poll({ fence: a.fence, entryId: a.ack.entryId });
-  assert.equal(entry.phase, 'finalizing');
+  assert.equal(entry.phase, conclusion === 'SUCCESS' ? 'finalizing' : 'waiting-checks');
   const hqRoot = join(f.root, 'hq');
   mkdirSync(join(hqRoot, '.hq'), { recursive: true, mode: 0o750 });
   writeFileSync(join(hqRoot, '.hq', 'config.json'), JSON.stringify({ ownerUser: userInfo().username }));
@@ -76,6 +80,52 @@ const mergeActions = p => {
   try { return readdirSync(dir).filter(n => n.endsWith('.json')).map(n => JSON.parse(readFileSync(join(dir, n), 'utf8'))); }
   catch { return []; }
 };
+
+for (const outcome of ['SUCCESS', 'FAILURE', 'moved']) {
+  test(`queue starts one required workflow and observes ${outcome} through its normal checks phase`, async t => {
+    const p = await finalizing(t, { noop: true, conclusion: null });
+    const gh = requiredWorkflowGitHub({ repo: p.entry.lane.repository, head: p.entry.candidate, baseSha: p.entry.exactBase });
+    gh.files[0].object.text = gh.files[0].object.text.replace('unit-tests', 'unit');
+    const startMissingWorkflows = args => startMissingRequiredWorkflows({ ...args, rootDir: p.f.root, execFileImpl: gh.execFileImpl });
+    const poll = () => createQueueChecksService({ ...p.options,
+      startRequiredWorkflows: p.service({ startMissingWorkflows }).startRequiredWorkflows,
+    }).poll({ fence: p.a.fence, entryId: p.entry.entryId });
+    p.world.fork = true;
+    assert.equal((await poll()).phase, 'waiting-checks');
+    assert.deepEqual(gh.posts, []);
+    p.world.fork = false;
+    p.world.conclusion = 'PENDING';
+    assert.equal((await poll()).phase, 'waiting-checks');
+    assert.deepEqual(gh.posts, []);
+    p.world.conclusion = null;
+    assert.equal((await poll()).phase, 'waiting-checks');
+    assert.equal((await poll()).phase, 'waiting-checks', 'a new executor instance retains the dispatch reservation');
+    assert.deepEqual(gh.posts, [p.entry.candidate]);
+    if (outcome === 'moved') p.world.mergedHead = 'f'.repeat(40);
+    else p.world.conclusion = outcome;
+    const result = await poll();
+    if (outcome === 'SUCCESS') {
+      assert.equal(result.phase, 'finalizing');
+      assert.equal((await p.finalize()).phase, 'merged');
+      assert.equal(p.calls.length, 1);
+    } else {
+      assert.equal(result.phase, 'returned-to-closer');
+      assert.equal(p.calls.length, 0);
+    }
+    assert.deepEqual(gh.posts, [p.entry.candidate]);
+    if (outcome === 'moved') {
+      const next = await finalizing(t, { conclusion: null });
+      assert.notEqual(next.entry.candidate, p.entry.candidate);
+      gh.head = next.entry.candidate;
+      gh.baseSha = next.entry.exactBase;
+      const checks = createQueueChecksService({ ...next.options,
+        startRequiredWorkflows: next.service({ startMissingWorkflows }).startRequiredWorkflows,
+      });
+      await checks.poll({ fence: next.a.fence, entryId: next.entry.entryId });
+      assert.deepEqual(gh.posts, [p.entry.candidate, next.entry.candidate]);
+    }
+  });
+}
 
 for (const reason of ['custody-excluded', 'custody-config-unavailable']) {
   test(`custody ${reason} after admission settles without a merge and can resume`, async t => {

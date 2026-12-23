@@ -11,8 +11,10 @@ import { publicCoauthorIdentities } from '../public-git-identity.mjs';
 import { readLivePullRequestIdentity } from '../github-pr-identity.mjs';
 import { reconcileHammerWriterHold, writerHoldDrainElapsed, writerHoldOpenUnchanged, HAMMER_WRITER_HOLD, hammerWriterHoldIdentity, hammerWriterInputsChanged, observeHammerWriterHold,
   pageHammerWriterHold, readHammerWriterHold } from './hammer-writer-hold.mjs';
-import { readMergeLeaseHolders } from './merge-lease.mjs';
+import { inspectMergeLease, readMergeLeaseHolders } from './merge-lease.mjs';
 import { requiresNonBlockingRemediation } from './effective-policy.mjs';
+import { classifyCheckRollup, missingRequiredContexts } from '../checks-summary.mjs';
+import { startMissingRequiredWorkflows } from '../ci-recovery.mjs';
 
 /**
  * MSM-03 — daemon clean-path merge ("Path B").
@@ -313,6 +315,7 @@ function normalizeGateState(live = {}) {
     docsFastPath: live.docsFastPath,
     ciCost: live.ciCost,
     ciCostMode: live.ciCostMode,
+    baseSha: live.baseSha,
     strictNonBlockingRemediation: live.strictNonBlockingRemediation,
     candidateHead: String(live.candidateHead ?? live.headSha ?? live.headRefOid ?? '').trim(),
     requiredChecks: Array.isArray(live.requiredChecks)
@@ -449,6 +452,7 @@ async function attemptDaemonCleanMergeInner({
   requiredGateContext = '',
   branchProtectionRequiredContexts = [],
   requiredCheckContexts = [],
+  dispatchCheckContexts = requiredCheckContexts,
   noCiRepositories = [],
   disabledRepositories = [],
   mergeMethod = 'squash',
@@ -466,6 +470,10 @@ async function attemptDaemonCleanMergeInner({
   strictMode = flags.strictMode ?? true,
   fetchLiveGateImpl,
   getNextAction = () => null,
+  startMissingWorkflowsImpl = startMissingRequiredWorkflows,
+  canStartMissingWorkflowsImpl,
+  inspectMergeLeaseImpl = inspectMergeLease,
+  execFileImpl,
   onGateEvidenceImpl = null,
   verifyNoCiConfiguredImpl,
   acquireLeaseImpl,
@@ -746,14 +754,21 @@ async function attemptDaemonCleanMergeInner({
   }
   if (noCiEvidence) onGateEvidenceImpl?.({ ...preLease, requiredChecks: true });
   const preLeaseUnknown = !preEligibility.eligible && isUnknownMergeabilityOnly(preEligibility.reasons);
-  if (!preEligibility.eligible && !preLeaseUnknown) {
+  const missingOnly = (gate, eligibility) => gate.prState === 'OPEN' && !gate.isDraft
+    && eligibility.reasons.length === 1 && eligibility.reasons[0] === 'ci-not-green'
+    && missingRequiredContexts(gate.requiredChecks, dispatchCheckContexts).length > 0;
+  const preLeaseMissing = missingOnly(preLease, preEligibility);
+  if (!preEligibility.eligible && !preLeaseUnknown && !preLeaseMissing) {
     const docsReviewRequired = docsFastPath && preLease.candidateHead === validatedHead
       && docsGateRefusal(preLease, preEligibility.reasons).reviewRequired;
     return notTaken('not-eligible', { reasons: preEligibility.reasons, liveGate: preLease,
       ...(docsReviewRequired ? { docsReviewRequired: true } : {}) });
   }
+  const canTakeAction = (selected, missing) => !selected
+    || (selected.action === 'daemon-merge' && selected.actor === 'daemon' && selected.queue?.intent === 'daemon')
+    || (missing && selected.action === 'wait-for-CI' && selected.reason === 'checks-pending');
   const selected = getNextAction();
-  if (selected && (selected.action !== 'daemon-merge' || selected.actor !== 'daemon' || selected.queue?.intent !== 'daemon')) return notTaken(selected.reason);
+  if (!canTakeAction(selected, preLeaseMissing)) return notTaken(selected.reason);
   // ── Gate 3: preserve the original order for the general path. ─────────────
   if (priorDaemonPermanentFailure({ readAuditImpl, hqRoot, repo, prNumber, validatedHead })) {
     return notTaken('prior-daemon-terminal-failure');
@@ -1037,7 +1052,8 @@ async function attemptDaemonCleanMergeInner({
       !live.requiredChecks?.some(check => ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'].includes(String(check.conclusion || check.state || '').toUpperCase())) &&
       elig.reasons.every((reason) =>
         reason === 'ci-not-green' || reason === 'branch-protection-missing-gate');
-    if (!elig.eligible) {
+    const liveMissing = missingOnly(live, elig);
+    if (!elig.eligible && !liveMissing) {
       // Re-sample UNKNOWN within the attempt budget. Only a fully observed
       // gate failure can permanently refuse this head.
       const docsRefusal = docsFastPath ? docsGateRefusal(live, elig.reasons) : null;
@@ -1051,7 +1067,9 @@ async function attemptDaemonCleanMergeInner({
       }
       terminal = {
         reason: transientReadOnly ? 'gate-read-failed' : 'gate-not-eligible',
-        permanent: !hasTransientRead && !noCiRevoked,
+        permanent: !hasTransientRead && !noCiRevoked && !(preLeaseMissing
+          && elig.reasons.length === 1 && elig.reasons[0] === 'ci-not-green'
+          && classifyCheckRollup(live.requiredChecks, { requiredContexts: requiredCheckContexts }) === 'PENDING'),
         docsReviewRequired: docsRefusal?.reviewRequired,
         reasons: elig.reasons,
         liveGate: live,
@@ -1060,7 +1078,7 @@ async function attemptDaemonCleanMergeInner({
     }
 
     const selected = getNextAction();
-    if (selected && (selected.action !== 'daemon-merge' || selected.actor !== 'daemon' || selected.queue?.intent !== 'daemon')) return notTaken(selected.reason, { liveGate: live });
+    if (!canTakeAction(selected, liveMissing)) return notTaken(selected.reason, { liveGate: live });
     if (preLeaseUnknown) await observeEligibility();
 
     const mergeCapability = evaluateMergeCapabilityEnforcement({
@@ -1082,6 +1100,24 @@ async function attemptDaemonCleanMergeInner({
         tokenSource: mergeCapability.tokenSource,
       };
       break;
+    }
+
+    if (liveMissing) {
+      const stillOwns = () => {
+        const current = inspectMergeLeaseImpl({ rootDir, repo, base });
+        return current.lease?.leaseId === lease.leaseId && Boolean(lease.leaseId)
+          && Number(current.lease.holderPr) === prNumber && current.lease.holderHead === validatedHead
+          && !current.pastDeadline && current.holderLiveness === 'live'
+          && canTakeAction(getNextAction(), true);
+      };
+      if (rootDir && (!canStartMissingWorkflowsImpl || await canStartMissingWorkflowsImpl())) {
+        await startMissingWorkflowsImpl({ rootDir, repo, prNumber, headSha: validatedHead, base, baseSha: live.baseSha,
+          rollup: live.requiredChecks, requiredContexts: dispatchCheckContexts, stillOwns,
+          execFileImpl, env: mergeEnv, signal, logger });
+      }
+      return { ...notTaken('pending-required-checks', { liveGate: live, leaseAcquired: true, reasons: elig.reasons }),
+        disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, recoveryWait: true, skipMergeAgent: true,
+        mergeNotInvoked: true };
     }
 
     if (typeof dismissStaleRequestChangesImpl === 'function') {

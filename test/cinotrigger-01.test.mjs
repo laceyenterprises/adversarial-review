@@ -107,6 +107,17 @@ test('a much later pass reports instead of triggering again', async t => {
   assert.deepEqual(gh.patches, ['closed', 'open']);
 });
 
+test('a head with leak-scan but no unit-tests has CI and is never closed or reopened', async t => {
+  const rootDir = fixture(t);
+  const headSha = nextHead();
+  const gh = github({ headSha });
+  const { run } = pass(rootDir, gh, headSha);
+  const rollup = [gh.own, { name: 'leak-scan', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  assert.deepEqual(await run({ rollup }), { action: 'none', reason: 'ci-evidence-present' });
+  assert.deepEqual(gh.calls, []);
+  assert.deepEqual(gh.patches, []);
+});
+
 test('a head with in-progress runs or any CI evidence is untouched', async t => {
   const rootDir = fixture(t);
   const headSha = nextHead();

@@ -396,6 +396,53 @@ if [ "${HAM_FINALIZATION_EXECUTOR:-}" = queue-v2 ]; then
   ham_close_finish "$ham_close_queue_status" "$ham_close_queue_outcome"
 fi
 
+ham_close_build_predicate() {
+  # 5. Exact-head predicate inputs.
+  HAM_CLOSE_STAGE=predicate-input-refresh
+  export HAM_PROCEDURE_STEP=predicate-input-refresh
+  HAM_PHASE_OUTCOME=predicate-input-refresh-failed
+  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-predicate-inputs.mjs" || return $?
+
+  # 6. Bind the closer's claim to the established head.
+  HAM_CLOSE_STAGE=claim-build
+  export HAM_PROCEDURE_STEP=claim-build
+  HAM_PHASE_OUTCOME=claim-build-failed
+  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-claim-head.mjs" "$HAM_RUN_DIR/terminal-remediation.json" \
+    || return 1
+
+  # 7. The live predicate. Eligibility is judged by hammer-merge.sh, not here.
+  HAM_CLOSE_STAGE=predicate
+  export HAM_PROCEDURE_STEP=predicate
+  HAM_PHASE_OUTCOME=predicate-build-failed
+  HAM_VERDICT_FILE=$(mktemp "$HAM_RUN_DIR/ham-verdict.XXXXXX") || return 1
+  chmod 600 "$HAM_VERDICT_FILE"
+  export HAM_VERDICT_FILE
+  # HAMVERDICTREADY-01: hammer-merge.sh merges only when this marker names the
+  # verdict file. It stays empty until ama-check has written this run's verdict.
+  HAM_VERDICT_READY_FILE=""
+  export HAM_VERDICT_READY_FILE
+  local ham_tenure_review_args=()
+  if [ "${HAM_TENURE_REVIEW_REQUIRED:-0}" = 1 ]; then ham_tenure_review_args=(--tenure-review); fi
+  "$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/ama-check.mjs" \
+    "${ham_tenure_review_args[@]}" \
+    --pr "$HAM_RUN_DIR/pr-after.json" \
+    --reviews "$HAM_RUN_DIR/reviews.json" \
+    --protection "$HAM_RUN_DIR/protection.json" \
+    --timeline "$HAM_RUN_DIR/timeline.json" \
+    --repo "$HAM_REPO" \
+    --root-dir "$HAM_CLOSE_ROOT" \
+    --reviewed-sha "$HAM_REVIEWED_SHA" \
+    --reviewer "$HAM_REVIEWER" \
+    --risk-class "$HAM_RISK_CLASS" \
+    --ham-terminal-remediation "$HAM_RUN_DIR/terminal-remediation.json" \
+    --ham-commit "$HAM_RUN_DIR/commit.json" \
+    --ham-range "$HAM_RUN_DIR/range.json" \
+    > "$HAM_VERDICT_FILE" || return 1
+  HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
+  # Kept for diagnosis (Appendix E1); the owned verdict file is removed after merge.
+  cp "$HAM_VERDICT_FILE" "$HAM_RUN_DIR/predicate-verdict.json" 2>/dev/null || true
+}
+
 # 4. Bounded exact-head CI wait; a changed head republishes its audit.
 ham_close_before_wait="${POST_REMEDIATION_SHA:-}"
 ham_close_phase_or_stop hammer-merge --wait-ci
@@ -403,50 +450,7 @@ if [ "${POST_REMEDIATION_SHA:-}" != "$ham_close_before_wait" ]; then
   ham_close_phase_or_stop hammer-publish
 fi
 
-# 5. Exact-head predicate inputs.
-HAM_CLOSE_STAGE=predicate-input-refresh
-export HAM_PROCEDURE_STEP=predicate-input-refresh
-HAM_PHASE_OUTCOME=predicate-input-refresh-failed
-"$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-predicate-inputs.mjs" || ham_close_finish $? predicate-input-refresh-failed
-
-# 6. Bind the closer's claim to the established head.
-HAM_CLOSE_STAGE=claim-build
-export HAM_PROCEDURE_STEP=claim-build
-HAM_PHASE_OUTCOME=claim-build-failed
-"$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/hammer-claim-head.mjs" "$HAM_RUN_DIR/terminal-remediation.json" \
-  || ham_close_finish 1 claim-build-failed
-
-# 7. The live predicate. Eligibility is judged by hammer-merge.sh, not here.
-HAM_CLOSE_STAGE=predicate
-export HAM_PROCEDURE_STEP=predicate
-HAM_PHASE_OUTCOME=predicate-build-failed
-HAM_VERDICT_FILE=$(mktemp "$HAM_RUN_DIR/ham-verdict.XXXXXX") || ham_close_finish 1
-chmod 600 "$HAM_VERDICT_FILE"
-export HAM_VERDICT_FILE
-# HAMVERDICTREADY-01: hammer-merge.sh merges only when this marker names the
-# verdict file. It stays empty until ama-check has written this run's verdict.
-HAM_VERDICT_READY_FILE=""
-export HAM_VERDICT_READY_FILE
-ham_tenure_review_args=()
-if [ "${HAM_TENURE_REVIEW_REQUIRED:-0}" = 1 ]; then ham_tenure_review_args=(--tenure-review); fi
-"$HAM_NODE_BIN" "$HAM_CLOSE_ROOT/bin/ama-check.mjs" \
-  "${ham_tenure_review_args[@]}" \
-  --pr "$HAM_RUN_DIR/pr-after.json" \
-  --reviews "$HAM_RUN_DIR/reviews.json" \
-  --protection "$HAM_RUN_DIR/protection.json" \
-  --timeline "$HAM_RUN_DIR/timeline.json" \
-  --repo "$HAM_REPO" \
-  --root-dir "$HAM_CLOSE_ROOT" \
-  --reviewed-sha "$HAM_REVIEWED_SHA" \
-  --reviewer "$HAM_REVIEWER" \
-  --risk-class "$HAM_RISK_CLASS" \
-  --ham-terminal-remediation "$HAM_RUN_DIR/terminal-remediation.json" \
-  --ham-commit "$HAM_RUN_DIR/commit.json" \
-  --ham-range "$HAM_RUN_DIR/range.json" \
-  > "$HAM_VERDICT_FILE" || ham_close_finish 1 predicate-build-failed
-HAM_VERDICT_READY_FILE="$HAM_VERDICT_FILE"
-# Kept for diagnosis (Appendix E1); the owned verdict file is removed after merge.
-cp "$HAM_VERDICT_FILE" "$HAM_RUN_DIR/predicate-verdict.json" 2>/dev/null || true
+ham_close_build_predicate || ham_close_finish $? "$HAM_PHASE_OUTCOME"
 
 # 8. In-lease merge with every existing fence (exact head, never --admin).
 ham_close_phase hammer-merge

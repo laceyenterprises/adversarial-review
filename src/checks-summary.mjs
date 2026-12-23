@@ -18,6 +18,21 @@ function checkIdentity(item) {
   return String(item?.context || item?.name || item?.workflowName || '').trim().toLowerCase();
 }
 
+// Dispatch admission only. An empty but complete rollup can prove absence.
+// A reported non-green check keeps its ordinary wait or repair owner.
+export function missingRequiredContexts(rollup, contexts) {
+  if (!Array.isArray(rollup) || !Array.isArray(contexts)
+    || (rollup.length && classifyCheckRollup(rollup) !== 'SUCCESS')) return [];
+  const reported = new Set(rollup.map(checkIdentity));
+  const missing = new Map();
+  for (const context of contexts) {
+    if (typeof context !== 'string') continue;
+    const key = checkIdentity({ context });
+    if (key && !reported.has(key) && !missing.has(key)) missing.set(key, context.trim());
+  }
+  return [...missing.values()];
+}
+
 function checkTimestampMs(item) {
   // Run creation/start orders reruns. An older run can finish (or be
   // cancelled) after its replacement succeeded; completion is not recency.

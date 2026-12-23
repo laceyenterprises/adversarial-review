@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { ciRecoveryStateDir, startMissingRequiredWorkflows } from '../src/ci-recovery.mjs';
+import { rekeyRepositoryValue } from '../src/repository-state-files.mjs';
+import { requiredWorkflowGitHub, workflowFile } from './helpers/required-workflow-fixture.mjs';
+
+const repo = 'acme/testing';
+const head = 'a'.repeat(40);
+const next = 'b'.repeat(40);
+const leakScan = { name: 'leak-scan', conclusion: 'SUCCESS' };
+
+function fixture(t) {
+  const rootDir = mkdtempSync(join(tmpdir(), 'required-workflow-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const gh = requiredWorkflowGitHub({ repo, head });
+  const start = (extra = {}) => startMissingRequiredWorkflows({ rootDir, repo, prNumber: 7, base: 'main',
+    headSha: head, rollup: [leakScan], requiredContexts: ['unit-tests'], stillOwns: () => true,
+    execFileImpl: gh.execFileImpl, logger: { info() {}, warn() {} }, ...extra });
+  const receipts = () => readdirSync(ciRecoveryStateDir(rootDir)).map(name =>
+    JSON.parse(readFileSync(join(ciRecoveryStateDir(rootDir), name), 'utf8')));
+  return { start, gh, receipts };
+}
+
+test('selects one literal job in a dispatchable workflow, with one shared start per exact head', async t => {
+  const { start, gh, receipts } = fixture(t);
+  gh.files.push(workflowFile('push.yml', 'on: [push]\njobs:\n  unit-tests: {}\n'),
+    workflowFile('unrelated.yml', 'on: {workflow_dispatch: {}}\njobs:\n  lint: {}\n'));
+  await Promise.all([start(), start()]);
+  assert.deepEqual(gh.posts, [head]);
+  assert.equal(receipts().find(row => row.context === 'unit-tests').state, 'started');
+  const reads = gh.reads.length;
+  await start();
+  assert.equal(gh.reads.length, reads, 'durable reservation suppresses reads on reentry');
+  gh.head = next;
+  await start();
+  assert.deepEqual(gh.posts, [head], 'a stale head has no second start');
+  await start({ headSha: next });
+  assert.deepEqual(gh.posts, [head, next]);
+});
+
+test('a fork, late report, moved head, or lost lease prevents a start', async t => {
+  const { start, gh } = fixture(t);
+  gh.fork = true;
+  await start();
+  gh.fork = false;
+  gh.checks = [{ name: 'unit-tests', status: 'QUEUED' }];
+  await start();
+  gh.checks = [];
+  gh.labels = [{ name: 'no-merge-hold' }];
+  await start();
+  gh.labels = [];
+  gh.head = next;
+  await start();
+  gh.head = head;
+  let owned = true;
+  gh.afterPreflight = () => { owned = false; };
+  await start({ stillOwns: () => owned });
+  assert.deepEqual(gh.posts, []);
+});
+
+test('two missing contexts served by one workflow share its single dispatch', async t => {
+  const { start, gh, receipts } = fixture(t);
+  gh.files[0].object.text += '  integration-tests: {runs-on: ubuntu-latest, steps: []}\n';
+  await start({ requiredContexts: ['unit-tests', 'integration-tests'] });
+  assert.deepEqual(gh.posts, [head]);
+  assert.deepEqual(receipts().filter(receipt => receipt.state === 'started').map(receipt => receipt.context).sort(),
+    ['integration-tests', 'unit-tests']);
+});
+
+test('lease loss after reservation still prevents the POST', async t => {
+  const { start, gh, receipts } = fixture(t);
+  await start({ stillOwns: () => !gh.reads.length || !receipts().some(receipt => receipt.workflow === 'unit.yml') });
+  assert.deepEqual(gh.posts, []);
+  assert.equal(receipts().find(row => row.context === 'unit-tests').state, 'workflow-start-unconfirmed');
+});
+
+for (const status of ['QUEUED', 'CANCELLED', 'FAILURE', 'SUCCESS']) {
+  test(`a previously reported ${status} context spends no API calls`, async t => {
+    const { start, gh } = fixture(t);
+    await start({ rollup: [{ name: 'unit-tests', status }] });
+    assert.deepEqual(gh.reads, []);
+    assert.deepEqual(gh.posts, []);
+  });
+}
+
+for (const [files, reason] of [[[], 'workflow-not-found'],
+  [[workflowFile('a.yml'), workflowFile('b.yaml')], 'workflow-ambiguous']]) {
+  test(`${reason} is recorded without starting a run`, async t => {
+    const { start, gh, receipts } = fixture(t);
+    gh.files = files;
+    await start();
+    await start();
+    assert.equal(gh.reads.length, 1);
+    assert.deepEqual(gh.posts, []);
+    assert.equal(receipts()[0].state, reason);
+  });
+}
+
+test('an unacknowledged start consumes the reservation without fabricating green CI', async t => {
+  const { start, gh, receipts } = fixture(t);
+  gh.fail = true;
+  assert.deepEqual(await start(), [{ context: 'unit-tests', reason: 'workflow-start-failed' }]);
+  await start();
+  assert.deepEqual(gh.posts, [head]);
+  assert.equal(receipts().find(row => row.context === 'unit-tests').state, 'workflow-start-failed');
+  assert.equal(receipts().find(row => row.context === 'unit-tests').failure, 'dispatch-transport-error');
+});
+
+test('repository rename preserves both reservation identities', async t => {
+  const { start, receipts } = fixture(t);
+  await start();
+  for (const receipt of receipts()) {
+    const migrated = rekeyRepositoryValue(receipt, repo, 'acme/renamed');
+    assert.equal(migrated.repo, 'acme/renamed');
+    assert.equal(migrated.identity, receipt.identity.replace(`:${repo}:`, ':acme/renamed:'));
+  }
+});

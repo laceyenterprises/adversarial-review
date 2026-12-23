@@ -26,6 +26,8 @@ evidence refuses recovery instead of combining the two repositories. See
 | `workflow-rerun:<lowercase repo>:<headSha>:<runId>` | `runId`, `attempt`, `state`, `reservedAt` | Deduplicates cancelled and infrastructure-failed checks in one workflow. `reserved` holds an in-flight request; `posted` means the POST succeeded. |
 | `page:<lowercase repo>:<prNumber>:<headSha>:<dedupeKey>` | `reason`, `state`, `reservedAt` | `reserved` holds delivery; `posted` means the shared operator-decision alert path accepted delivery. |
 | `missing-ci:<lowercase repo>:<headSha>` | `prNumber`, `state`, `reservedAt`, optional `closedAt` and `triggeredAt` | `reserved` holds the attempt. `closedAt` records an acknowledged close of this PR by recovery. `close-unconfirmed` holds the head budget after an ambiguous close. `posted` and `triggeredAt` record a completed recovery. Older posted records still count against the head budget. |
+| `required-workflow:<lowercase repo>:<prNumber>:<headSha>:<lowercase context>` | `repo`, `prNumber`, `headSha`, `context`, `state`, `reservedAt`, optional `workflow` and `failure` | `reserved` consumes the start budget. `started` records an acknowledged dispatch. `workflow-start-failed` and `workflow-start-unconfirmed` retain the budget and record a bounded failure class. `workflow-not-found` and `workflow-ambiguous` record discovery refusals. `workflow-already-reserved` records a budget already taken through another context. |
+| `required-workflow-file:<lowercase repo>:<prNumber>:<headSha>:<workflow filename>` | `repo`, `prNumber`, `headSha`, `workflow`, `state`, `reservedAt` | The `reserved` record serializes the dispatch when one workflow reports several required contexts. |
 
 `recoverInfrastructureChecks` admits only all-zero-step failed Actions checks,
 with no pending/missing contexts. It re-reads the latest jobs page and requires
@@ -39,7 +41,7 @@ merge. Restored billing may still need an operator rerun after this one
 recovery attempt was consumed during the outage. Conflict repair takes
 precedence over the infrastructure observer, subject to existing safety gates.
 
-A rejected POST or alert delivery removes its exclusive action reservation.
+A rejected rerun POST or alert delivery removes its exclusive action reservation.
 A later tick re-reads the PR head and workflow before retrying. Read calls use
 bounded GitHub retries; POST is attempted once per tick, because its response
 may be lost after GitHub accepts it. A queued/in-progress run prevents a second
@@ -99,6 +101,14 @@ suppresses later delivery. Trigger and page lookups resolve historical repositor
 names before re-reading GitHub evidence. Active reservations defer reads during
 their grace period. If CI started, nothing is reported. The recovery never
 writes a check, merges, or changes review policy.
+
+## Required workflow dispatch
+
+The daemon, hammer and queue executor share one reservation store. A closer
+reserves the context and workflow before sending the dispatch. A crash, failed
+request or expired lease leaves the reservation consumed. Resuming a closer
+does not resume the dispatch, even after the rerun grace period. An updated
+PR head uses its own keys. GitHub's ordinary rollup provides the check result.
 
 ## Legacy store migration
 

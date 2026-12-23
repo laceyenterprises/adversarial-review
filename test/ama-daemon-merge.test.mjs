@@ -17,6 +17,7 @@ import { acquireDaemonMergeLease, acquireMergeLease, releaseMergeLease, withDaem
 import { isPreMergeBaseDecline } from '../src/ama/daemon-decline.mjs';
 import { runDaemonCleanMergeAttempt } from '../src/daemon-clean-merge.mjs';
 import { timePostedReviewStep } from '../src/posted-review-row.mjs';
+import { requiredWorkflowGitHub } from './helpers/required-workflow-fixture.mjs';
 
 import {
   attemptDaemonCleanMerge,
@@ -195,6 +196,44 @@ function baseArgs(harness, overrides = {}) {
     ...overrides,
   };
 }
+
+test('daemon starts a missing required workflow under the lease and waits for green on the same head', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'daemon-required-workflow-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const gh = requiredWorkflowGitHub({ repo: 'o/r', head: HEAD });
+  const pending = { action: 'wait-for-CI', reason: 'checks-pending' };
+  const leakScan = { name: 'leak-scan', conclusion: 'SUCCESS' };
+  const unit = conclusion => ({ name: 'unit-tests', status: 'COMPLETED', conclusion });
+  const attempt = async ({ head = HEAD, checks = [leakScan], liveHead = head, nextAction = pending } = {}) => {
+    const liveGate = greenGate({ candidateHead: head, requiredChecks: checks });
+    const h = makeHarness({ liveGate: { ...liveGate, candidateHead: liveHead } });
+    const lease = { leaseId: 'leased', repo: 'o/r', base: 'main', holderPr: 7, holderHead: head };
+    let held = false;
+    const result = await attemptDaemonCleanMerge(baseArgs(h, { rootDir, hqRoot: rootDir, liveGate,
+      validatedHead: head, reviewState: cleanReview({ headSha: head }), requiredCheckContexts: ['unit-tests'],
+      getNextAction: () => nextAction, execFileImpl: gh.execFileImpl,
+      acquireLeaseImpl: () => { held = true; return { acquired: true, lease }; },
+      inspectMergeLeaseImpl: () => ({ lease: held ? lease : null, holderLiveness: 'live', pastDeadline: false }),
+      releaseLeaseImpl: () => { held = false; },
+    }));
+    return { result, merges: h.calls.merge };
+  };
+  assert.equal((await attempt()).result.reason, 'pending-required-checks');
+  assert.deepEqual(gh.posts, [HEAD]);
+  assert.equal((await attempt()).merges, 0, 'a new invocation keeps the existing reservation');
+  assert.equal((await attempt({ checks: [leakScan, unit('FAILURE')] })).merges, 0);
+  assert.equal((await attempt({ checks: [leakScan, unit('SUCCESS')], nextAction: null, liveHead: OTHER_HEAD })).merges, 0);
+  assert.deepEqual(gh.posts, [HEAD]);
+  gh.head = OTHER_HEAD;
+  gh.fork = true;
+  assert.equal((await attempt({ head: OTHER_HEAD })).merges, 0);
+  assert.deepEqual(gh.posts, [HEAD]);
+  gh.fork = false;
+  assert.equal((await attempt({ head: OTHER_HEAD })).result.reason, 'pending-required-checks');
+  assert.deepEqual(gh.posts, [HEAD, OTHER_HEAD]);
+  assert.equal((await attempt({ head: OTHER_HEAD, checks: [leakScan, unit('SUCCESS')], nextAction: null })).merges, 1);
+  assert.deepEqual(gh.posts, [HEAD, OTHER_HEAD]);
+});
 
 test('a raced hammer hold charges one daemon release and later passes avoid lease, gate, audit and page work', async t => {
   const rootDir = mkdtempSync(join(tmpdir(), 'daemon-writer-hold-'));

@@ -525,7 +525,7 @@ async function runDaemonCleanMergeAttemptInner({
   reportGateSnapshot({ candidateHead: liveHead, prState: liveRollup?.state,
     mergeable: liveRollup?.mergeable, mergeStateStatus: liveRollup?.mergeStateStatus,
     labels: liveRollup?.labels, requiredChecks: resolveRollupRequiredChecks(liveRollup),
-    requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg) });
+    requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }) });
   if (!liveHead) {
     return {
       disposition: DAEMON_MERGE_DISPOSITION.DEFERRED,
@@ -751,7 +751,7 @@ async function runDaemonCleanMergeAttemptInner({
       return await time('ci-bootstrap', () => inspectCiBootstrapImpl({ rootDir, repo: repoPath, prNumber,
         headSha: rollup?.headSha || rollup?.headRefOid, baseBranch: base,
         rollup: resolveRollupRequiredChecks(rollup), ownContext: requiredGateContext,
-        requiredContexts: resolveRequiredCheckContextsFromCfg(cfg), execFileImpl, env, signal }));
+        requiredContexts: resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }), execFileImpl, env, signal }));
     } catch (error) {
       signal?.throwIfAborted();
       logger?.warn?.(`[watcher] CI bootstrap unavailable for ${repoPath}#${prNumber}: ${error.message}`);
@@ -820,7 +820,7 @@ async function runDaemonCleanMergeAttemptInner({
   };
   const initialGate = {
     terminalReviewProof: await readOperatorReview(liveRollup),
-    requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
+    requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }),
     docsFastPath,
     ciRecoveryPending: ciMergePathPending,
     ciCost,
@@ -840,6 +840,10 @@ async function runDaemonCleanMergeAttemptInner({
   let clickBaseHold;
   const daemonResult = await attemptDaemonCleanMergeImpl({
     signal,
+    execFileImpl,
+    canStartMissingWorkflowsImpl: async () => !stopHold() && !(await guardStackedBaseImpl({
+      rootDir, repo: repoPath, prNumber, execFileImpl, signal, logger,
+    })),
     disabledRepositories: cfg?.disabledRepositories,
     rootDir,
     getNextAction,
@@ -868,8 +872,9 @@ async function runDaemonCleanMergeAttemptInner({
     requiredGateContext,
     branchProtectionRequiredContexts,
     requiredCheckContexts: docsFastPath
-      ? [...new Set([...resolveRequiredCheckContextsFromCfg(cfg), ...branchProtectionRequiredContexts])]
-      : resolveRequiredCheckContextsFromCfg(cfg),
+      ? [...new Set([...resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }), ...branchProtectionRequiredContexts])]
+      : resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }),
+    dispatchCheckContexts: resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }),
     // Initial (pre-lease) GitHub gate snapshot from the live fetch this tick.
     liveGate: initialGate,
     mergeMethod,
@@ -992,7 +997,7 @@ async function runDaemonCleanMergeAttemptInner({
       ciMergePathPending = mergePathPendingFor(rollup);
       return reportGateSnapshot({
         terminalReviewProof: await readOperatorReview(rollup),
-        requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg),
+        requiredCheckContexts: resolveRequiredCheckContextsFromCfg(cfg, { repository: repoPath }),
         ciRecoveryPending: ciMergePathPending,
         // A moving base tip is normal: the reader reclassifies its immutable
         // base/head range. A retarget still invalidates the base-scoped lease.
@@ -1001,6 +1006,7 @@ async function runDaemonCleanMergeAttemptInner({
         ciCostMode: costMode,
         strictNonBlockingRemediation: strictFindings,
         candidateHead: rollup?.headSha || rollup?.headRefOid || '',
+        baseSha: rollup?.baseRefOid,
         requiredChecks: freshBootstrap.mode === 'no-ci-bootstrap' ? true : resolveRollupRequiredChecks(rollup) ?? [],
         mergeable: rollup?.mergeable,
         mergeStateStatus: rollup?.mergeStateStatus,

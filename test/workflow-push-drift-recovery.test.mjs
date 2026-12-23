@@ -212,7 +212,13 @@ test('scope requires an exact finding for ordinary edits to an in-scope GitHub f
   await assert.rejects(check(['.github/workflows/y.yml']), { code: 'remediation-protected-paths' });
   assert.deepEqual((await check([path])).outsideDiff, []);
 
-  f.writeFiles({ [path]: `${readFileSync(join(f.work, path), 'utf8')}  lint:\n    steps:\n      - run: npm run lint\n` });
+  const original = readFileSync(join(f.work, path), 'utf8');
+  f.writeFiles({ [path]: original.replace('npm test', 'npm run verify') });
+  f.git('commit', '-m', 'Replace a command without adding steps');
+  await assert.rejects(check([path]), { code: 'remediation-ci-surface-added-without-citing-finding' });
+  assert.deepEqual((await check([path], [path])).outsideDiff, []);
+
+  f.writeFiles({ [path]: `${original}  lint:\n    steps:\n      - run: npm run lint\n` });
   f.git('commit', '-m', 'Add lint job');
   await assert.rejects(check([path]), { code: 'remediation-ci-surface-added-without-citing-finding' });
   assert.deepEqual((await check([path], [path])).outsideDiff, []);

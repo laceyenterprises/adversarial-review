@@ -814,17 +814,19 @@ async function readExactReviewRest(execFileImpl, path, {
   for (let attempt = 0; ;) {
     signal?.throwIfAborted();
     const ghEnv = buildGhEnv(env);
-    const host = ghEnv.GH_HOST || 'github.com';
+    const host = ghEnv.GH_HOST?.trim().toLowerCase() || 'github.com';
     const credentialEnv = host === 'github.com' && !repoCredentialResolved
       ? await githubEnvForTarget(env, ['api', path], { token: ghEnv.GH_TOKEN })
       : env;
-    const auth = host === 'github.com' && (credentialEnv === env ? ghEnv.GH_TOKEN : credentialEnv.GH_TOKEN);
+    const auth = host === 'github.com'
+      ? (credentialEnv === env ? ghEnv.GH_TOKEN : credentialEnv.GH_TOKEN)?.trim() : null;
     const baseUrl = host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
     let timeoutSignal;
     try {
       const token = auth || (await meteredExecFile(execFileImpl, 'gh', ['auth', 'token', '--hostname', host], {
         env: ghEnv, repoCredentialResolved: true, timeout, killSignal: 'SIGKILL', signal,
       })).stdout.trim();
+      if (!token) throw new Error(`No GitHub credential available for ${host}`);
       const client = createWatcherOctokit({ auth: token });
       timeoutSignal = AbortSignal.timeout(timeout);
       const response = await client.request(`GET /${path}`, {

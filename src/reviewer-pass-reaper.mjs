@@ -24,6 +24,7 @@ import { bouncedPostedReviewSettleSql, isDaemonBounceFailure } from './daemon-bo
 import { calculateReviewerCeilingSeconds, resolveReviewerCeilingConfig, resolveReviewerIdleTimeoutSeconds } from './reviewer-timeout-model.mjs';
 import { NEXT_ACTION_DEADLINE_MS } from './pr-next-action.mjs';
 import { readNoProgressLane } from './watcher-no-progress-lane.mjs';
+import { isOperatorHeld } from './operator-hold-labels.mjs';
 import { attachTtmOwnership, ensureTtmOwnerSchema, pageTtmStuckFlags } from './ttm-owner.mjs';
 import { currentRereviewCiAdmission } from './ttm-tracker.mjs';
 import {
@@ -767,6 +768,12 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
      WHERE pr_state = 'open' AND merged_at IS NULL AND is_draft = 0
        AND review_status IN ('pending', 'pending-upstream')
        AND NOT EXISTS (
+         SELECT 1 FROM ttm_owner_state AS owner
+          WHERE owner.repo = pr.repo AND owner.pr_number = pr.pr_number
+            AND owner.head_sha = COALESCE(NULLIF(pr.revision_ref, ''), pr.reviewer_head_sha)
+            AND owner.review_suppressed = 1
+       )
+       AND NOT EXISTS (
          SELECT 1 FROM ttm_stuck_pages AS page
           WHERE page.repo = pr.repo AND page.pr_number = pr.pr_number
             AND page.head_sha = COALESCE(NULLIF(pr.revision_ref, ''), pr.reviewer_head_sha)
@@ -781,7 +788,10 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
       AND julianday(started_at) >= julianday(?) LIMIT 1`);
   for (const row of rows) {
     const { repo, pr_number: prNumber, head_sha: headSha } = row;
-    if (!headSha || !watched.has(repo)) continue;
+    if (!headSha || !watched.has(repo) || isOperatorHeld(row.labels_json)) continue;
+    const quotaReset = parseTimestampMs(row.quota_reset_at_utc);
+    const quotaDeadline = quotaReset === null ? -Infinity : quotaReset + NEXT_ACTION_DEADLINE_MS.admission;
+    if (now < quotaDeadline) continue;
     // The tracker owns the CI and reviewer deadlines for this unanswered request.
     if (currentRereviewCiAdmission(row) && !hasPassSinceRereview.get(repo, prNumber, row.rereview_requested_at)) continue;
     const lane = readNoProgressLane(rootDir, { repo, prNumber }, { logger: log });
@@ -790,8 +800,9 @@ async function scanOverduePendingReviews({ db, rootDir, hqRoot, repos, deliverAl
     const waitStarts = [row.head_wait_started_at, row.rereview_requested_at, row.last_attempted_at, row.failed_at, row.reviewed_at]
       .map(parseTimestampMs).filter(at => at !== null);
     const deadline = selected?.head === headSha ? parseTimestampMs(selected.deadline?.at) : null;
-    const fallback = waitStarts.length ? Math.max(...waitStarts) + NEXT_ACTION_DEADLINE_MS.admission : Infinity;
-    const dueAt = deadline ?? fallback;
+    const fallback = waitStarts.length ? Math.max(...waitStarts) + NEXT_ACTION_DEADLINE_MS.admission
+      : quotaReset === null ? Infinity : quotaDeadline;
+    const dueAt = Math.max(deadline ?? fallback, quotaDeadline);
     if (now < dueAt) continue;
     // This alert diagnoses a stalled admission in the review lane itself.
     const [{ ownership }] = attachTtmOwnership(db, [{

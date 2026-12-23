@@ -1185,6 +1185,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           try {
             await maybeDeliverOperatorDecisionNotice({ rootDir: ROOT, repo: repoPath,
               prNumber, headSha: subject.headSha, decision: projected.decision, reviewRow,
+              latestLiveJob: projected.snapshot?.latestJob,
               // GitHub subject terminal means PR closure, not review completion
               // (stateFromSnapshot in the GitHub-PR subject adapter).
               terminal: subject.terminal || ['merged', 'closed'].includes(reviewRow?.pr_state),
@@ -4751,7 +4752,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                   }
                   transferGeminiFallbackSession(db, {
                     repo: repoPath, prNumber, previousSessionUuid: reviewerSessionUuid,
-                    reviewerSessionUuid: nextSessionUuid, reviewerModel, codexBrokerProvider,
+                    reviewerSessionUuid: nextSessionUuid, reviewerModel, codexBrokerProvider, explicitIntent: dispatchReviewIntent,
                   });
                   reviewerSessionUuid = nextSessionUuid;
                   reviewerProcessStarted = false;
@@ -4848,6 +4849,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 // session and do not touch Gemini quota/probe reservations.
                 transferReviewerFallbackSession(db, {
                   ...fallback, repo: repoPath, prNumber, previousSessionUuid: reviewerSessionUuid,
+                  explicitIntent: dispatchReviewIntent,
                 });
                 reviewerSessionUuid = fallback.reviewerSessionUuid;
               };

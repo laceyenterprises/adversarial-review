@@ -413,6 +413,11 @@ For an advisory edit on a zero-blocking, non-strict review, set
 `codeRepair: "required-ci"` or `codeRepair: "conflict"` only for the
 corresponding code repair described in Appendix A, or `codeRepair: "canonical-docs"`
 with `path` for a doc update mandate 2c requires (canonical doc surfaces only).
+For a required mandate 2c correction with no finding, omit `kind` and
+`findingNumber`. Set `codeRepair: "canonical-docs"`,
+`documentationObligation: "schema" | "interface" | "state-smoke" | "migration"`,
+`editKind: "author-lines"`, the canonical `path`, and reviewed coordinates
+`startLine` and `endLine`. Verify mandate 2c applies and the lines are in scope.
 One object/invocation; for cited repairs, invoke once/finding.
 Blocking in-place: `editKind: "in-place"`. Run B1 owner setup through `fi`:
 

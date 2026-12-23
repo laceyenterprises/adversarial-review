@@ -24,9 +24,11 @@ group reset detection is tracked by OSUPDATEPGIDPAGE-01.
 `reviewer.agy_identity_down` covers a qualifying fault in a multi-seat
 pool after 60 minutes, repeats at most every 24 hours, and re-arms on
 recovery. The account, elapsed time, and reason are reported in a bounded
-summary. Settings failures and unreadable reasons include a primary-group
+summary. Invalid settings and unreadable reasons include a primary-group
 check. The first-fault and last-page timestamps survive restart in the
-existing holder state directory.
+existing holder state directory. A ready observation clears the clock even
+when the pool has one seat, and a readiness probe repairs malformed alert
+timestamp records.
 
 ## Readiness reason audit
 

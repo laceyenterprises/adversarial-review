@@ -23,9 +23,11 @@ function readers(openerRow = opener, launchRow = launch) {
 }
 
 test('private PR-open evidence verifies a public publisher without returning its ticket', async () => {
-  assert.deepEqual(await readPublicHammerPublication(subject, readers()), {
-    ticketVerified: true, publisherLogins: ['fixture-publisher[bot]'],
-  });
+  for (const receipt of [launch, { ...launch, tenureId: 'fixture-tenure' }]) {
+    assert.deepEqual(await readPublicHammerPublication(subject, readers(opener, receipt)), {
+      ticketVerified: true, publisherLogins: ['fixture-publisher[bot]'],
+    });
+  }
 });
 
 test('public publication falls closed on foreign or missing receipt evidence', async () => {

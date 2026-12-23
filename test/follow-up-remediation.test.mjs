@@ -14104,7 +14104,7 @@ test('KBCLOSE-01 a transient KB commit read requeues the job without spending a 
   assert.ok(pending.remediationPlan.retryAfter);
 });
 
-test('KBCLOSE-01 correcting source policy rearms the same untagged job and dispatches iq at the round cap', async t => {
+for (const legacy of [false, true]) test(`KBCLOSE-01 source policy rearm refunds exactly once (legacy=${legacy})`, async t => {
   const { rootDir, created, result, dispatches, consume, writePolicy } = await consumeKbJob(t, {
     messages: [kbTrailer('sample-writer')],
     agents: { 'sample-writer': { permittedRepos: ['elsewhere'] } },
@@ -14113,9 +14113,16 @@ test('KBCLOSE-01 correcting source policy rearms the same untagged job and dispa
   assert.equal(stopped.reason, 'batch-kb-source-agent-unattributable');
   assert.equal(dispatches.length, 0);
   writePolicy({ 'sample-writer': { permittedRepos: ['sample-kb'] } });
+  if (legacy) {
+    const disk = JSON.parse(readFileSync(stopped.jobPath, 'utf8'));
+    disk.remediationPlan.currentRound = 1;
+    disk.remediationPlan.rounds = [{ round: 1, state: 'stopped', stop: disk.remediationPlan.stop }];
+    writeFileSync(stopped.jobPath, JSON.stringify(disk));
+  }
   const requeued = requeueFollowUpJobForNextRound({ rootDir, jobPath: stopped.jobPath,
     requestedBy: 'operator', revisionRef: KB_HEAD });
   assert.equal(requeued.job.remediationPlan.currentRound, 0);
+  assert.deepEqual(requeued.job.remediationPlan.rounds, []);
   const resumed = await consume('2026-07-04T10:01:00.000Z');
   assert.equal(resumed.spawned, 1, JSON.stringify(resumed.results.map(entry => [entry.reason, entry.job?.failure])));
   assert.equal(resumed.results[0].job.jobId, created.job.jobId);
@@ -14125,16 +14132,16 @@ test('KBCLOSE-01 correcting source policy rearms the same untagged job and dispa
   assert.equal(dispatches[0][dispatches[0].indexOf('--project') + 1], 'adversarial-review');
 });
 
-test('KB remediation supplies watcher dispatch attribution when the base environment lacks it', async t => {
+test('KB remediation defaults blank parent attribution and retains an explicitly configured project', async t => {
   const { result, dispatches, warnings } = await consumeKbJob(t, {
     messages: [kbTrailer('sample-writer')],
     agents: { 'sample-writer': { permittedRepos: ['sample-kb'] } },
-    dispatchContext: { HQ_PARENT_SESSION: undefined, HQ_PROJECT: undefined },
+    dispatchContext: { HQ_PARENT_SESSION: '  ', HQ_PROJECT: ' selected-project ' },
   });
   assert.equal(result.spawned, 1, warnings.join('\n'));
   const args = dispatches[0];
   assert.equal(args[args.indexOf('--parent-session') + 1], 'session:adversarial-review:watcher');
-  assert.equal(args[args.indexOf('--project') + 1], 'pr-merge-orchestration');
+  assert.equal(args[args.indexOf('--project') + 1], 'selected-project');
   assert.equal(args[args.indexOf('--worker-class') + 1], 'iq');
   assert.equal(args[args.indexOf('--kb-source-agent') + 1], 'sample-writer');
 });

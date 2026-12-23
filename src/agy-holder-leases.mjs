@@ -53,13 +53,20 @@ export function createAgyHolderLeaseStore(stateDir) {
     const path = paths(user, '.outage');
     return updateRecord(path, () => {
       try {
-        const { since, alertedAt } = JSON.parse(readFileSync(path.record, 'utf8'));
+        const parsed = JSON.parse(readFileSync(path.record, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const { since, alertedAt } = parsed;
         return { since: Number.isFinite(since) ? since : null, alertedAt: Number.isFinite(alertedAt) ? alertedAt : null };
       } catch (error) {
+        if (error instanceof SyntaxError) return {};
         if (error.code === 'ENOENT') return { since: null, alertedAt: null };
         throw error;
       }
-    }, fn);
+    }, row => {
+      row.since ??= null;
+      row.alertedAt ??= null;
+      return fn(row);
+    });
   }
   return { read, update: (user, fn) => updateRecord(paths(user), () => read(user), fn), updateOutage };
 }

@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 import { parseBlockingFindingsSection, parseNonBlockingFindingsSection } from './kernel/review-findings.mjs';
@@ -134,10 +135,20 @@ async function addsCiSurface(git, previous, candidate, path) {
   };
   const after = await read(candidate), before = await read(previous);
   if (after === null || before === null) return true;
-  const steps = job => Array.isArray(job?.steps) ? job.steps.length : 0;
-  if (!workflow) return steps(after.runs) > steps(before.runs);
-  return Object.entries(after.jobs ?? {}).some(([id, job]) =>
-    !Object.hasOwn(before.jobs ?? {}, id) || steps(job) > steps(before.jobs[id]));
+  const fieldsDiffer = (left, right, keys) => keys.some(key => !isDeepStrictEqual(left?.[key], right?.[key]));
+  const steps = job => Array.isArray(job?.steps) ? job.steps : [];
+  const stepExecution = job => steps(job).map(step => [step?.run, step?.uses]);
+  const stepsChanged = (left, right) => steps(left).length > steps(right).length
+    || !isDeepStrictEqual(stepExecution(left), stepExecution(right));
+  if (!workflow) return fieldsDiffer(after.runs, before.runs, ['using', 'main', 'pre', 'post'])
+    || stepsChanged(after.runs, before.runs);
+  return fieldsDiffer(after, before, ['on', 'permissions'])
+    || Object.entries(after.jobs ?? {}).some(([id, job]) => {
+      const previousJob = before.jobs?.[id];
+      return !Object.hasOwn(before.jobs ?? {}, id) || stepsChanged(job, previousJob)
+        || fieldsDiffer(job, previousJob, ['permissions', 'uses'])
+        || fieldsDiffer(job?.strategy, previousJob?.strategy, ['matrix']);
+    });
 }
 
 async function replayScopeBase(git, previousBase, candidateBase, previous) {
@@ -146,7 +157,9 @@ async function replayScopeBase(git, previousBase, candidateBase, previous) {
     output = await git(['merge-tree', '--write-tree', '--name-only', '-z',
       `--merge-base=${previousBase}`, candidateBase, previous]);
   } catch (error) {
-    if ((error.status ?? error.code) !== 1 || !error.stdout) throw error;
+    if ((error.status ?? error.code) !== 1 || !error.stdout) {
+      throw scopeUnproven('Workflow scope replay unavailable', error);
+    }
     output = error.stdout.toString();
   }
   const records = output.split('\0');
@@ -314,7 +327,8 @@ export async function observeRemediationScope({ git, base, originalHead, previou
     const conflicted = githubConflict(path);
     if (!blockingCitations.has(path) && (conflicted || githubNetChanges.has(path))
       && await addsCiSurface(git, conflicted ? previous : githubBefore, candidate, path)) {
-      throw Object.assign(new Error(`CI surface added without a blocking finding citing ${JSON.stringify(path)}`),
+      const reason = conflicted ? 'Conflicted CI surface requires a blocking finding' : 'CI surface changed without a blocking finding';
+      throw Object.assign(new Error(`${reason} citing ${JSON.stringify(path)}`),
         { code: 'remediation-ci-surface-added-without-citing-finding', phaseOutcome: 'validation-failed' });
     }
   }

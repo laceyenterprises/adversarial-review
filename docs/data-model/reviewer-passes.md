@@ -324,7 +324,7 @@ from automatic infrastructure recovery. Updating configuration alone does not
 re-arm the same head: an operator retrigger or a new head is required.
 
 A pass retried on an allowlisted model after such a refusal carries
-`metadata.reviewerModelSubstitution: { refusedModel, chosenModel, source:
+`metadata.reviewerModelSubstitution: { refusedModel, chosenModel, allowedModel, source:
 'live-catalog', matchRule: 'exact' | 'unversioned-alias' }`. It is a new ledger
 attempt; the refused pass keeps its failure metadata. Absent otherwise.
 

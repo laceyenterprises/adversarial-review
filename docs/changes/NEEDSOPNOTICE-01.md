@@ -13,8 +13,10 @@ The closer reports `operator-hold` with the stop code. The notice names the PR,
 head, code and operator action. The notice store retains the enqueue receipt key.
 The watcher scopes asynchronous job lookup to unresolved remediation and
 rechecks the selected job file before enqueueing. Same-head clearances bypass
-stop lookup. A stop receipt suppresses repeat delivery of that stop while
-independent closer holds continue through ordinary notice evaluation.
+stop lookup. While the latest matching job still carries a receipted explicit
+stop, the idle backstop and duplicate stop notice are suppressed. Independent
+closer holds continue through ordinary notice evaluation. The watcher reuses
+matching live gate evidence for the notice lookup and still checks the archive.
 
 ## Verification
 

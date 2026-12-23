@@ -223,7 +223,7 @@ test('tiny context budgets never exceed the cap', () => {
 
 test('an oversized single line keeps UTF-8-safe excerpts from both ends', () => {
   const context = 'Start ' + '漢'.repeat(200) + ' end';
-  const excerpt = boundChunkExtraContext(context, 180);
+  const excerpt = boundChunkExtraContext(`${context}\n`, 180);
   assert.match(excerpt, /^Start 漢+\n\n\[Reviewer context truncated[^\n]*\n\n漢+ end$/);
   assert.ok(Buffer.byteLength(excerpt) <= 180);
 });

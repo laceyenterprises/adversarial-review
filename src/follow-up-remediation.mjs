@@ -3290,11 +3290,13 @@ async function consumeNextFollowUpJobWithinRepositoryCycle({
     const accountBoundHandoff = !remediatorRouting.pooled && laneRuntimeMode !== runtimeMode;
     const remediationMode = remediatorRouting.pooled ? 'os' : laneRuntimeMode;
     const finalFixAll = claimed.job.closureHandoff?.reason === 'final-fix-all';
+    // Final fix-all binds produced attestation custody to the local HQ owner.
+    // Ordinary KB branch pushes use direct dispatch with source-agent attribution.
     if (finalFixAll) assertHqDispatchOwnerMatches(jobEnv);
     // KB rounds bypass OSG routing and use the existing watcher dispatch identity.
     if (finalFixAll || kbSourceAgent) {
-      jobEnv.HQ_PARENT_SESSION ||= 'session:adversarial-review:watcher';
-      jobEnv.HQ_PROJECT ||= 'pr-merge-orchestration';
+      jobEnv.HQ_PARENT_SESSION = jobEnv.HQ_PARENT_SESSION?.trim() || 'session:adversarial-review:watcher';
+      jobEnv.HQ_PROJECT = jobEnv.HQ_PROJECT?.trim() || 'pr-merge-orchestration';
     }
     if (accountBoundHandoff) applyHqDispatchHandoffEnv(jobEnv, { workerClass, runtimeMode, log });
     const remediationDispatchPath = remediationMode === 'os' ? 'hq' : 'bare';

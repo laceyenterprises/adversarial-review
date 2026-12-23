@@ -1486,7 +1486,8 @@ test('same validated HAM target head can recover until hammer cap is exhausted',
   assert.equal(ledger.lifetimeAttemptCount, 2);
 });
 
-for (const timeout of [false, true]) test(`same-head terminal HAM remediation auto-merges when structural gates pass (timeout=${timeout})`, async (t) => {
+for (const interruption of ['tls', 'timeout', 'abort']) test(`same-head terminal HAM remediation auto-merges after ${interruption}`, async (t) => {
+  const mustRefresh = interruption !== 'tls';
   const successRoot = mkdtempSync(join(tmpdir(), 'hammer-lease-success-'));
   t.after(() => rmSync(successRoot, { recursive: true, force: true }));
 
@@ -1549,7 +1550,8 @@ for (const timeout of [false, true]) test(`same-head terminal HAM remediation au
             'lease must not be succeeded before gh merge returns success',
           );
           if (mergeCalls.length === 1) {
-            if (timeout) throw Object.assign(new Error(`Command failed: gh ${args.join(' ')}\n`),
+            if (interruption === 'abort') throw new DOMException('This operation was aborted', 'AbortError');
+            if (interruption === 'timeout') throw Object.assign(new Error(`Command failed: gh ${args.join(' ')}\n`),
               { killed: true, signal: 'SIGTERM', code: null, stderr: '', stdout: '' });
             const err = new Error('TLS handshake timeout');
             err.stderr = 'TLS handshake timeout';
@@ -1570,7 +1572,7 @@ for (const timeout of [false, true]) test(`same-head terminal HAM remediation au
         return { stdout: JSON.stringify({ ticketRef: `AMA-PR-${PR_NUMBER}`, dispatchId: 'unexpected', launchRequestId: 'unexpected' }), stderr: '' };
       },
       fetchPullRequestRollupImpl: async () => ({
-        state: timeout && mergeCalls.length ? 'MERGED' : 'OPEN',
+        state: mustRefresh && mergeCalls.length ? 'MERGED' : 'OPEN',
         headSha: REVIEWED_HEAD,
         reviews: [{
           user: { login: 'lacey-claude-reviewer' },
@@ -1590,7 +1592,7 @@ for (const timeout of [false, true]) test(`same-head terminal HAM remediation au
   });
   assert.equal(successProbe.reason, 'current-head-hammer-terminal-remediation-merged');
   assert.equal(successProbe.needsOperator, undefined);
-  assert.equal(mergeCalls.length, timeout ? 1 : 2);
+  assert.equal(mergeCalls.length, mustRefresh ? 1 : 2);
   assert.equal(
     readAmaCloserLease(successRoot, { repo: REPO, prNumber: PR_NUMBER, headSha: REVIEWED_HEAD }).terminalOutcome,
     'succeeded',

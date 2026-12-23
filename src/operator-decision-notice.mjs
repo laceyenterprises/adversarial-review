@@ -64,24 +64,40 @@ async function readStopCandidate(path, identity, logger) {
   return null;
 }
 
-export async function remediationOperatorStop(rootDir, identity, reviewRow, logger = console) {
+export async function remediationOperatorStop(rootDir, identity, reviewRow, logger = console, latestLiveJob) {
   if (!identity.headSha || reviewRow?.reviewer_head_sha !== identity.headSha) return null;
   const verdict = normalizeEffectiveReviewVerdict(reviewRow?.reviewBody ?? reviewRow?.review_body ?? reviewRow?.review_text);
   if (['approved', 'comment-only'].includes(verdict)) return null;
   const matches = followUpJobFileFilter({ rootDir, ...identity });
   const archive = join(rootDir, ...FOLLOW_UP_JOB_DIRS.stoppedArchived);
-  const dirs = ['pending', 'inProgress', 'completed', 'failed', 'stopped']
+  const name = `${latestLiveJob?.jobId}.json`;
+  const hasLiveSnapshot = latestLiveJob === null || (latestLiveJob?.revisionRef === identity.headSha
+    && !/[\\/]/u.test(name) && matches(name));
+  const dirs = hasLiveSnapshot ? [] : ['pending', 'inProgress', 'completed', 'failed', 'stopped']
     .map(bucket => join(rootDir, ...FOLLOW_UP_JOB_DIRS[bucket]));
+  // A live stop may move to the archive before the final exact-head check.
+  const cachedPath = hasLiveSnapshot && latestLiveJob?.status === 'stopped'
+    ? join(rootDir, ...FOLLOW_UP_JOB_DIRS.stopped, name) : null;
+  try {
+    return await latestRemediationOperatorStop(dirs, archive, matches, identity, logger,
+      hasLiveSnapshot ? latestLiveJob : null, cachedPath);
+  } catch (error) {
+    logger.warn?.(`[operator-decision-notice] Job lookup failed for ${identity.repo}#${identity.prNumber}: ${error.message}`);
+    return null;
+  }
+}
+
+async function latestRemediationOperatorStop(dirs, archive, matches, identity, logger, latest, path) {
+  const cachedStopPath = path;
   const archived = await jobDirectoryEntries(archive);
   dirs.push(...archived.filter(entry => entry.isDirectory()).map(entry => join(archive, entry.name)).sort());
-  let latest = null;
-  let path;
   for (const dir of dirs) {
     const names = (await jobDirectoryEntries(dir)).map(entry => entry.name).filter(matches).sort();
     for (const name of names) {
       const candidatePath = join(dir, name);
       const job = await readStopCandidate(candidatePath, identity, logger);
-      if (job && (!latest || jobTime(job) > jobTime(latest))) {
+      const archivedCachedJob = cachedStopPath && path === cachedStopPath && job?.jobId === latest?.jobId;
+      if (job && (!latest || jobTime(job) > jobTime(latest) || archivedCachedJob)) {
         latest = job;
         path = candidatePath;
       }
@@ -128,7 +144,7 @@ export function recordOperatorNoticeCloserOutcome(rootDir, identity, result) {
 export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumber, headSha,
   decision, reviewRow, terminal = false, handoffAwaitingReview = false,
   now = Date.now(), deliverAlertFn, readLivePR, logger = console,
-  readLaunchRequestStatusImpl, timeoutOptions = {} }) {
+  readLaunchRequestStatusImpl, timeoutOptions = {}, latestLiveJob }) {
   const identity = { repo, prNumber, headSha };
   // Label waivers cannot be supplied by a remediator or closer. Deliver their
   // own durable notice even while those actors repair the other findings.
@@ -141,7 +157,7 @@ export async function maybeDeliverOperatorDecisionNotice({ rootDir, repo, prNumb
       deliverAlertImpl: deliverAlertFn, logger, now: new Date(now).toISOString() });
   }
   const explicitStop = !terminal && readLivePR && ['blocking-review', 'remediation-stopped'].includes(decision?.reason)
-    ? await remediationOperatorStop(rootDir, identity, reviewRow, logger) : null;
+    ? await remediationOperatorStop(rootDir, identity, reviewRow, logger, latestLiveJob) : null;
   let stopAlreadyNoticed = false;
   if (explicitStop) {
     const key = JSON.stringify([headSha, explicitStop.code]);

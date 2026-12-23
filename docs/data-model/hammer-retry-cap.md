@@ -72,7 +72,9 @@ continuation records `decision-held`. Its optional `ownerLive` field is `true`
 for a running process observation, `false` for complete matched worker evidence
 of closed processes, and `null` when evidence is inconclusive. Older epochs
 acquire these fields on observation. An unavailable launch read clears the
-liveness observation and retains recorded decision custody. A live or queued
+liveness observation and retains recorded decision custody. The decision-held
+page also asks the operator to verify the loaded watcher’s dispatch-read switch
+when the lookup reports `dispatch-read-disabled`. A live or queued
 continuation restores ordinary repair ownership. A decision hold fences
 review and replacement, including after verified publication. Expiry retains
 the reservation, publication proof and spend while decision custody persists.

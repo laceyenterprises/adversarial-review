@@ -8,7 +8,12 @@ exact file. A new job or added steps require a blocking citation.
 Out-of-diff `.github/` paths use the existing protected-path reduction for
 fast-forwards. When the base moves, the scope check compares workflow edits
 against a replay of the previous PR onto the candidate's base and still
-requires citations for conflicted workflow paths.
+requires citations for conflicted workflow paths. The blocking-citation check
+also covers changed triggers, permissions, matrices, action references and
+step commands. An unreadable YAML baseline still requires blocking evidence.
+A conflicting replay names the conflict in its refusal. Replaying scope uses
+`git merge-tree --merge-base` from Git 2.40 or newer, and an unavailable replay
+returns `remediation-scope-unproven`.
 
 ## Interface changes
 

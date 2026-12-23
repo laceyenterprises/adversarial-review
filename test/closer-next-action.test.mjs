@@ -1784,7 +1784,6 @@ for (const priorReceipt of [false, true]) {
       await maybeDeliverOperatorDecisionNotice({ ...options, readLivePR, decision: { reason: 'operator-approved' } });
       await maybeDeliverOperatorDecisionNotice({ ...options, reviewRow: { ...reviewRow,
         review_body: '## Verdict\nComment only' }, readLivePR, decision: { reason: 'remediation-stopped' } });
-      rmSync(getFollowUpJobDir(rootDir, 'stoppedArchived'));
     }
     recordOperatorNoticeCloserOutcome(rootDir, identity, { needsOperator: true, reason: 'hammer-retry-cap' });
     await maybeDeliverOperatorDecisionNotice({ ...options, ...(priorReceipt ? { readLivePR } : {}),

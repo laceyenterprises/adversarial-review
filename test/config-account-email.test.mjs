@@ -50,5 +50,10 @@ test('OAuth account emails default empty and validate after the cascade', () => 
     legacyContract.properties.oauth.properties.account_email = { type: 'object', additionalProperties: { type: 'string' } };
     writeFileSync(contractPath, JSON.stringify(legacyContract));
     assert.equal(schemaForConfig(contractPath).__keys.oauth.__keys.account_email.__type, 'dict');
+    write(account.account_email, addresses);
+    assert.deepEqual(load().get('oauth.account_email'), addresses);
+    write(account.account_email, { 'gemini/seat-1': ['private-marker@example.com'] });
+    assert.throws(load, error => error.message.includes('oauth.account_email')
+      && !error.message.includes('private-marker'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

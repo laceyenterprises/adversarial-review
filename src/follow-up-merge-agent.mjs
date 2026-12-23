@@ -2610,7 +2610,7 @@ async function dispatchMergeAgentForPRWithinRepositoryCycle({
   const hqDispatchHeadArgs = [
     'dispatch',
     '--worker-class', mergeAgentWorkerClass,
-    '--task-kind', 'merge',
+    '--task-kind', mergeAgentWorkerClass === 'iq' ? 'coding' : 'merge',
     '--required-outcome', 'terminal-audit',
     ...(kbRoute.kbSourceAgent ? ['--kb-source-agent', kbRoute.kbSourceAgent] : []),
   ];

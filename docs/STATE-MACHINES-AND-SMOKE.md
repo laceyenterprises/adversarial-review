@@ -91,6 +91,16 @@ Offline repair-owner fixtures verify that a disabled dispatch read keeps
 `repair-owner-unproven` and directs the operator to check the loaded watcher
 plist. A subsequent inconclusive read clears the disabled-lookup diagnostic.
 
+### Reviewer model substitution
+
+An Antigravity model refusal can transfer the reviewing claim to one eligible
+same-route substitute. The substitute uses a fresh session and ledger attempt
+within the same logical round. Its success completes the pass. A second model
+refusal can enter cross-model fallback or settle terminally. A consumed explicit
+review intent follows the claim in the same transaction and can return to pending
+if the substitute fails before starting. Offline reviewer substitution, settlement
+and explicit-intent fixtures cover these transitions.
+
 ### Closure recovery and repair successors
 
 When a pending repair epoch owns the PR, orphan Hammer recovery observes that
@@ -128,8 +138,9 @@ rows, get one bounded series under the corrected key on the same reservation.
 A terminal refusal spends the reservation. Backoff grants no live custody.
 Dispatch refusals log the process exit code when available and a bounded
 redacted stderr tail. `detail: no-acknowledgement` with `exitCode: 0` means HQ
-exited successfully and returned a receipt without a launch ID. Retain the
-next organic launch ID or refusal.
+exited successfully and returned a receipt without a launch ID.
+A `transport-failure` with `exitCode: 0` means HQ exited successfully without
+a parseable receipt. Retain the next organic launch ID or refusal.
 
 An unreadable initial empty-close probe can release a PR to ordinary review
 admission when a fresh GitHub subject read confirms the same open, nonempty
@@ -1849,6 +1860,10 @@ probe adds them, including when region history follows the summary suffix.
 Original merge-base regions and region history remain identity inputs.
 Existing lifecycle states, revision-change release and smoke promises are unchanged.
 
+`doc-currency-owed` records an exact-head deterministic refusal when a required
+canonical documentation update cannot be completed in the closer’s scope.
+The builder owns the correction through the existing scoped PR-update route.
+
 SAFETYSTOPOWNER-01 gives an R05 deterministic refusal with a recorded repair
 one scoped PR-update executor per head/refusal key. Its brief carries the exact
 missing-evidence line and protected regions. Recovery reserves the existing
@@ -2235,8 +2250,12 @@ wake. Readable ownerless receipt/lease recovery enters hammer admission under
 existing caps and lease; input-dependent or unreadable evidence escalates once
 with row, reason and evidence. The handoff smoke and scoped recovery-deadline
 fixtures cover dispatch, escalation, duplicate protection, retained recovery clocks
-and existing running notices for proven live closers. After deployment,
-SRE observes no open recovery deadline more than one wake overdue; see
+and existing running notices for proven live closers. An open repair reservation
+retains custody after the closure deadline. The watchdog observes the verified
+head on the repair cadence without spending a dispatch attempt or issuing a
+closure-refusal page. An ordinary overdue dispatch refusal still escalates.
+After deployment, SRE verifies overdue heads have either active repair
+observation or closure escalation no more than one wake past due; see
 [the recovery runbook](RUNBOOK-ama-closure.md#every-recovery-deadline-recoverydeadline-01)
 and SEVDOCS-333. No worker live action is authorized.
 

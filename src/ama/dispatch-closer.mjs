@@ -8738,7 +8738,7 @@ async function maybeDispatchAmaCloserAttempt({
     '--idempotency-key', dispatchIdempotencyKey,
     '--defer-provision',
     '--worker-class', dispatchWorkerClass,
-    '--task-kind', kbRoute.kb ? 'coding' : 'merge',
+    '--task-kind', dispatchWorkerClass === 'iq' ? 'coding' : 'merge',
     // MRQ-21: on queue-v2 lanes the terminal audit is the admitted handoff.
     '--completion-shape', 'decision-only',
     '--required-outcome', 'terminal-audit',

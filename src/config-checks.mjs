@@ -304,7 +304,13 @@ export function validateDictPresentKeysOnly(
     }
     const child = allowed[key];
     if (child.__type === TYPE_DICT) {
-      out[key] = validateDictPresentKeysOnly(raw, child, full, childSource, null, tolerateUnknown, nested);
+      try {
+        out[key] = validateDictPresentKeysOnly(raw, child, full, childSource, null, tolerateUnknown, nested);
+      } catch (error) {
+        if (full !== 'oauth.account_email' || !(error instanceof AgentOSConfigError)) throw error;
+        throw new AgentOSConfigError(`${full}: expected a mapping of auth paths to email strings`,
+          { key: full, source: childSource });
+      }
       continue;
     }
     if (child.__read_only) {

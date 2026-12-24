@@ -246,6 +246,37 @@ test('DOCSFASTPATH-01 request-review and operator requests select the full path,
   assert.equal(eligibility.reasons.includes('fast-merge-state-unsupported'), false);
 });
 
+test('TENUREDOCSFAST-01 unreadable tenure defers without changing the docs gate status', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'docs-tenure-outage-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const statuses = [];
+  const args = { rootDir, subject: { headSha: head, labels: [] }, repoPath: 'example/docs', prNumber: 8,
+    cfg: { enabled: true }, logger: quiet, readDocsFastPathImpl: async () => evidence,
+    readGateRecordImpl: () => statuses.at(-1),
+    readAttemptsImpl: () => [],
+    publishStatusImpl: async (_root, { decision }) => { statuses.push(decision); },
+    fetchProtectionImpl: async () => ({}),
+  };
+  const runWithUnavailableTenure = () => maybeRunDocsFastPath({ ...args,
+    runDaemonImpl: options => runDaemonCleanMergeAttempt({ ...options,
+      time: async (step, run) => {
+        if (step !== 'tenure') return run();
+        throw new Error('synthetic tenure outage');
+      },
+      acquireMergeLeaseImpl: async () => assert.fail('unreadable tenure must stop before lease acquisition'),
+    }),
+  });
+  assert.equal(await runWithUnavailableTenure(), 'tenure-evidence-unavailable');
+  assert.deepEqual(statuses, []);
+
+  await maybeRunDocsFastPath({ ...args, runDaemonImpl: async ({ publishDocsWaiver }) => {
+    await publishDocsWaiver();
+  } });
+  assert.equal(await runWithUnavailableTenure(), 'tenure-evidence-unavailable');
+  assert.deepEqual(statuses.map(({ state, reason }) => ({ state, reason })),
+    [{ state: 'success', reason: 'docs-fast-path' }]);
+});
+
 test('DOCSFASTPATH-01 prior waiver is withdrawn before admission hands an explicit request to review', async () => {
   const statuses = [];
   let daemonCalls = 0;

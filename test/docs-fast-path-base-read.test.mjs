@@ -119,11 +119,18 @@ test('DOCSFASTBASE-01 only repeated base read holds count toward withdrawal', as
       { pr: 99, head, noMergeReason: 'stacked-base-read-failed', noMergeReleases: 50 },
       { pr: prNumber, head: 'f'.repeat(40), noMergeReason: 'stacked-base-read-failed', noMergeReleases: 50 },
       { pr: prNumber, head, noMergeReason, noMergeReleases }] });
-    const outcome = await run({ runDaemonImpl: async () => ({ reason: 'stacked-base-read-failed', readError: 'timeout' }) });
+    const outcome = await run({ runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
+      return { reason: 'stacked-base-read-failed', readError: 'timeout' };
+    } });
     assert.equal(outcome === null, withdrawn, `${noMergeReason}:${noMergeReleases}`);
     assert.equal(state.statuses.at(-1).state, withdrawn ? 'pending' : 'success');
   }
   // Unreadable retry evidence keeps the wait and never fails the pass.
-  const { run } = harness(t, { readAttemptsImpl: () => { throw new Error('synthetic record outage'); } });
-  assert.equal(await run({ runDaemonImpl: async () => ({ reason: 'stacked-base-read-failed' }) }), 'stacked-base-read-failed');
+  const { state, run } = harness(t, { readAttemptsImpl: () => { throw new Error('synthetic record outage'); } });
+  assert.equal(await run({ runDaemonImpl: async ({ publishDocsWaiver }) => {
+    await publishDocsWaiver();
+    return { reason: 'stacked-base-read-failed' };
+  } }), 'stacked-base-read-failed');
+  assert.deepEqual(state.statuses.map(decision => decision.state), ['success']);
 });

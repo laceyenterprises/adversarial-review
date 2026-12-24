@@ -1117,6 +1117,9 @@ retains the fast-path wait for retry. Pending checks and unknown mergeability
 keep the docs waiver while the watcher rechecks the same head. A settled check
 failure, definite mergeability refusal, or daemon tenure refusal withdraws it
 and admits ordinary review in the same poll.
+`tenure-evidence-unavailable` keeps the head on the fast path for another poll
+without attempting a merge or publishing a gate status. An existing same-head
+waiver stays green during that wait.
 The exact-head withdrawal receipt keeps ordinary admission active while routing waits.
 Its gate-record flag survives reviewer assignment, running status and routing
 reset, including nullish reviewer fields; new heads are classified independently.

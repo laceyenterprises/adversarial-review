@@ -236,6 +236,30 @@ function fileViolatesAdditiveOnly(file, { prForcedByPostMergeAction = false } = 
   return !additiveOnlyPathAllowed(pathname);
 }
 
+// GitHub lists a merge commit's files against its first parent, so a merge of the
+// base branch reports every file the base brought in. Keep only paths in the PR's
+// net diff against its merge base: content identical to the base drops out, while
+// conflict resolutions and files from non-base parents stay. Unknown or truncated
+// net evidence leaves the merge commit's full list in place (fail closed).
+function scopeMergeCommitFiles(commits = [], filesByCommit = {}, mergeBaseFiles = null) {
+  if (!mergeBaseFiles || mergeBaseFiles.truncated !== false || !Array.isArray(mergeBaseFiles.files)) {
+    return filesByCommit;
+  }
+  const netPaths = new Set(mergeBaseFiles.files.flatMap((file) =>
+    [normalizeChangedPath(file), String(file?.previous_filename || '').trim()]).filter(Boolean));
+  const scoped = { ...filesByCommit };
+  for (const commit of commits) {
+    const sha = normalizeSha(commit?.sha);
+    if (!sha || !Array.isArray(commit?.parents) || commit.parents.length < 2) continue;
+    const entry = commitFileEntry(filesByCommit, commit);
+    scoped[sha] = {
+      files: entry.files.filter((file) => netPaths.has(normalizeChangedPath(file))),
+      truncated: entry.truncated,
+    };
+  }
+  return scoped;
+}
+
 function collectFinalFilesForCommits(commits = [], filesByCommit = {}) {
   const filesByPath = new Map();
   for (const commit of commits) {
@@ -395,6 +419,26 @@ async function fetchOpeningDiff({ owner, repoName, prNumber, pr, commits, execFi
   return { openingHeadSha: null, openingFiles: null };
 }
 
+async function fetchMergeBaseFiles({ owner, repoName, pr, commits, execFileImpl, logger }) {
+  // The live base ref, not pr.base.sha: a stale base SHA predating the merged base
+  // commit would pull the merged-in base content back into the net diff.
+  const base = normalizeSha(pr?.base?.ref) || normalizeSha(pr?.base?.sha);
+  const head = normalizeSha(pr?.head?.sha);
+  if (!base || !head || !commits.some((commit) => commit?.parents?.length > 1)) return null;
+  try {
+    // Three-dot compare diffs against the merge base; GitHub caps files at 300.
+    const comparison = await ghJson(
+      `repos/${owner}/${repoName}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
+      { execFileImpl },
+    );
+    if (!Array.isArray(comparison?.files)) return null;
+    return { files: comparison.files, truncated: comparison.files.length >= 300 };
+  } catch (err) {
+    logger?.warn?.(`[additive-only-scope] merge-base diff unavailable; scanning merge commits in full: ${err?.message || err}`);
+    return null;
+  }
+}
+
 async function fetchAdditiveOnlyScopeSnapshot({
   repo,
   prNumber,
@@ -419,6 +463,7 @@ async function fetchAdditiveOnlyScopeSnapshot({
     if (!sha) return;
     filesByCommit[sha] = await fetchCommitFiles({ owner, repoName, sha, execFileImpl, logger });
   });
+  const mergeBaseFiles = await fetchMergeBaseFiles({ owner, repoName, pr, commits, execFileImpl, logger });
 
   return {
     repo,
@@ -430,6 +475,7 @@ async function fetchAdditiveOnlyScopeSnapshot({
     labels,
     commits,
     filesByCommit,
+    mergeBaseFiles,
     timeline,
   };
 }
@@ -465,11 +511,13 @@ function evaluateAdditiveOnlyScope({
   prAuthor = null,
   currentHeadSha = null,
   commits = [],
-  filesByCommit = {},
+  filesByCommit: rawFilesByCommit = {},
+  mergeBaseFiles = null,
   timeline = [],
   openingHeadSha = null,
   openingFiles = null,
 } = {}) {
+  const filesByCommit = scopeMergeCommitFiles(commits, rawFilesByCommit, mergeBaseFiles);
   const labeledAdditiveOnly = hasLabel(labels, ADDITIVE_ONLY_LABEL);
   const overrideActive = hasLabel(labels, SCOPE_EXPAND_LABEL) &&
     currentHeadLabelAuthorized({

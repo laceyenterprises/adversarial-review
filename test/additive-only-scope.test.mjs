@@ -479,3 +479,63 @@ test('net opening evidence derives freely but never brands unreadable opening hi
   assert.equal(result.finding, null);
   assert.equal(result.backfillNeeded, false);
 });
+
+function mergeFromMain(overrides = {}) {
+  return evaluate({
+    labels: [{ name: ADDITIVE_ONLY_LABEL }],
+    currentHeadSha: 'merge',
+    commits: [commit('initial'), { ...commit('merge'), parents: [{ sha: 'initial' }, { sha: 'main' }] }],
+    filesByCommit: {
+      initial: [{ filename: 'projects/sample-pack/plan.json' }],
+      merge: [{ filename: 'docs/architecture/reviews/ARR.json' }, { filename: 'src/from-main.mjs', status: 'removed' }],
+    },
+    mergeBaseFiles: { files: [{ filename: 'projects/sample-pack/plan.json' }], truncated: false },
+    timeline: [],
+    ...overrides,
+  });
+}
+
+test('merge from main ignores base-branch files identical to the merge base', () => {
+  assert.equal(mergeFromMain().finding, null);
+});
+
+test('merge commit resolution editing a non-allowlisted file still violates', () => {
+  const result = mergeFromMain({ mergeBaseFiles: { files: [
+    { filename: 'projects/sample-pack/plan.json' }, { filename: 'docs/architecture/reviews/ARR.json' },
+  ], truncated: false } });
+  assert.deepEqual(result.finding?.violating_files, ['docs/architecture/reviews/ARR.json']);
+  assert.match(result.finding?.detail, /commit merge/);
+});
+
+test('unknown or truncated merge-base evidence and truncated merge commits fail closed', () => {
+  for (const mergeBaseFiles of [null, { files: [], truncated: true }]) {
+    assert.deepEqual(mergeFromMain({ mergeBaseFiles }).finding?.violating_files,
+      ['docs/architecture/reviews/ARR.json', 'src/from-main.mjs']);
+  }
+  const truncated = mergeFromMain({ filesByCommit: {
+    initial: [{ filename: 'projects/sample-pack/plan.json' }], merge: { files: [], truncated: true },
+  } });
+  assert.equal(truncated.finding?.file_list_truncated, true);
+});
+
+test('snapshot fetches the merge-base diff from the live base ref only for merge commits', async () => {
+  const calls = [];
+  const snapshot = await fetchAdditiveOnlyScopeSnapshot({
+    // The config.json org keeps the read off the broker-minted owner-token route.
+    repo: 'laceyenterprises/review-service', prNumber: 57, logger: { warn() {} },
+    execFileImpl: async (_file, args) => {
+      const endpoint = args[1];
+      calls.push(endpoint);
+      let data = [];
+      if (endpoint.endsWith('/pulls/57')) data = { head: { sha: 'merge' }, base: { ref: 'main', sha: 'stale' } };
+      else if (endpoint.includes('/labels?')) data = [{ name: ADDITIVE_ONLY_LABEL }];
+      else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'initial' }, { sha: 'merge', parents: [{}, {}] }];
+      else if (endpoint.includes('/compare/')) data = { files: [{ filename: 'projects/sample/SCOPE.md' }] };
+      else if (endpoint.includes('/commits/initial?')) data = { files: [{ filename: 'projects/sample/SCOPE.md' }] };
+      else if (endpoint.includes('/commits/merge?')) data = { files: [{ filename: 'src/from-main.mjs' }] };
+      return { stdout: JSON.stringify(data) };
+    },
+  });
+  assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/main...merge?per_page=1'));
+  assert.equal(evaluateAdditiveOnlyScope(snapshot).finding, null);
+});

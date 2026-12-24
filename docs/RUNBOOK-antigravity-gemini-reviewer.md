@@ -185,6 +185,45 @@ identities are inert, and the watcher logs this once per runtime:
 Gemini reviews on those runtimes stay on the HQ-owner path, with no lease and
 the broker cap.
 
+#### Sign in a second Google AI Ultra reviewer seat
+
+Run the [Agent OS reviewer identity activation](https://github.com/laceyenterprises/agent-os/blob/main/modules/worker-pool/RUNBOOK-agy-reviewer-identities.md#activation-ccx-09)
+from the Agent OS deploy checkout for the dedicated OS user for the second seat. The examples use `reviewer-seat-two`.
+After provisioning its isolated keychain, run this one-time command from an
+admin shell and choose the second Google AI Ultra account in the browser.
+Leave that account signed in.
+
+```bash
+sudo -u reviewer-seat-two -H /usr/local/libexec/agent-os/agy-reviewer-agy
+```
+
+Re-run the bootstrap as the HQ owner and verify the identity as an admin.
+Check for `READY`, `token.file=ready` and `keychain.item=readable`.
+
+```bash
+modules/worker-pool/bin/agy-keychain-bootstrap-start --user reviewer-seat-two
+sudo scripts/verify-reviewer-os-user.sh --user reviewer-seat-two
+```
+
+Append `reviewer-seat-two` after the HQ owner in the `reviewer.gemini.identities`
+list above. Use a watcher running the `cli-direct` reviewer runtime. Confirm the
+effective runtime before activation. The existing `ADVERSARIAL_REVIEWER_RUNTIME=cli-direct`
+watcher override can select it if needed. Each OS user has a separate
+`gemini/antigravity` item. The next eligible pass can use the second seat when
+the first is busy, held or cooled. Check a completed pass
+from the review service checkout with the following read-only query.
+
+```bash
+sqlite3 -readonly data/reviews.db "
+  SELECT repo, pr_number, ended_at,
+         json_extract(metadata_json, '$.reviewerAttribution.tokenAccountId') AS account,
+         token_total
+  FROM reviewer_passes
+  WHERE json_extract(metadata_json, '$.reviewerAttribution.holderRef') = 'reviewer-seat-two'
+    AND status = 'completed'
+  ORDER BY ended_at DESC LIMIT 5;"
+```
+
 **How the Gemini cap is chosen, per watcher drain:**
 
 A Gemini candidate is one whose reviewer is Gemini, or, on a pipeline-enabled
@@ -259,7 +298,8 @@ A lease does not depend on that drain: before leasing, the pool runs the same
 pass itself when none has run yet, when an added identity has never been
 checked, or when the last pass is more than 60s old. The pool-disabled watcher
 path (`ADVERSARIAL_REVIEWER_POOL_ENABLED=false`) and pipeline stages lease this
-way. The owner needs no sudo helper; acquisition still checks durable claims and
+way. With multiple holders, the pool checks the HQ owner’s keychain item
+directly before offering its seat. Acquisition also checks durable claims and
 surviving run records before admission.
 
 An identity is isolated when:
@@ -270,9 +310,10 @@ An identity is isolated when:
   directory mode other than `700`. This is the token file background reviews
   read. Ownership and file-mode diagnostics are checked only when the token
   file is ready; the home-directory mode check remains independent.
-  When `token.file` is present, `keychain.item` is diagnostic only;
-  when an older pinned helper omits `token.file`, the watcher retains the
-  `keychain.item=readable` requirement until that helper is re-installed;
+  In a multi-holder pool, a confirmed missing `keychain.item` also isolates
+  the seat. With a ready token file, other item lookup failures remain
+  diagnostic. Older pinned helpers that omit `token.file` require
+  `keychain.item=readable`;
 - its settings drift from the HQ-owner path's effective agy settings;
 - a CCX-07 keychain-bootstrap record marks it not ready;
 - a review it ran fails with any failure class other than `cancelled`,
@@ -665,8 +706,8 @@ that account id. Do not hand-edit refresh tokens.
 
 ## Current Non-Goals
 
-- No multi-account scheduler, rotation policy, all-capped hold decision, or
-  AGR-06 account telemetry is enabled for the live `agy` runtime.
+- The legacy AGR bridge account IDs apply only to that bridge. The live
+  `agy` runtime uses the reviewer holder list and per-holder cooldown above.
 - No OAuth client secrets are committed to the repository.
 
 

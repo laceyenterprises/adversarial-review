@@ -9,6 +9,8 @@ import { runBoundedReviewerDispatchQueue } from '../src/watcher-reviewer-pool.mj
 import { readIdentityPoolProjection } from '../src/identity-token-snapshot.mjs';
 import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
 import { createAgyHolderLeaseStore } from '../src/agy-holder-leases.mjs';
+import { checkAgyReviewerKeychain } from '../src/agy-reviewer-auth.mjs';
+import { buildReviewerAttribution } from '../src/reviewer-attribution.mjs';
 
 const owner = 'fixture-owner';
 const users = ['fixture-login-a', 'fixture-login-b'];
@@ -81,6 +83,50 @@ for (const ready of [2, 1]) test(`ITP-11: ${ready} ready holder(s) dispatch ${re
       completions.forEach(resolve => resolve());
       await Promise.all(runs);
     }
+});
+
+for (const [label, primary, secondary] of [
+  ['both present', true, true],
+  ['only the first', true, false],
+  ['only the second', false, true],
+  ['neither', false, false],
+]) test(`two keychain seats: ${label}`, async t => {
+  const root = fixture(t);
+  const [added] = users;
+  const p = pool(root, {
+    loadIdentities: () => [owner, added],
+    loadTokenPools: () => declarations([owner, added]),
+    checkHqOwnerAuthImpl: ({ keychainOnly }) => {
+      assert.equal(keychainOnly, true);
+      return checkAgyReviewerKeychain({
+        env: { HOME: root },
+        execFileImpl: async (command, args) => {
+          assert.equal(command, 'security');
+          assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity',
+            join(root, 'Library/Keychains/login.keychain-db')]);
+          if (!primary) throw Object.assign(new Error('item missing'), { code: 44 });
+          return {};
+        },
+      });
+    },
+    runPinnedImpl: async ({ user, args }) => {
+      assert.equal(user, added);
+      return { code: 0, stdout: args[0] === 'status' ? [
+        'keychain.exists=yes', `keychain.item=${secondary ? 'readable' : 'missing'}`,
+        'settings.valid=yes', 'token.file=ready', 'token.owner=yes', 'token.mode=600', 'home.mode=700',
+      ].join('\n') : '' };
+    },
+  });
+  assert.equal(await p.refreshReadiness(), Number(primary) + Number(secondary));
+  const lease = await p.acquire({ reviewId: 'keychain-seat' });
+  const expected = primary ? owner : secondary ? added : null;
+  assert.equal(lease?.user ?? null, expected);
+  if (lease) {
+    const attribution = buildReviewerAttribution({ reviewerModel: 'gemini', agyHolderLease: lease });
+    assert.equal(attribution.holderRef, expected);
+    assert.equal(attribution.tokenAccountId, primary ? 'agy-login-0' : 'agy-login-1');
+    await p.release(lease);
+  }
 });
 
 test('ITP-11: independent watcher contention never leases the same holder twice (25 trials)', async t => {
@@ -231,7 +277,10 @@ test('ITP-11: terminal run records retain a live holder process on restart, incl
   const p = pool(root, { loadTokenPools: () => declarations([owner, users[1]]), loadIdentities: () => [],
     readActiveRunRecordsImpl: undefined, isPgidAliveImpl: () => alive,
     readRunRecordImpl: session => { sessionsRead.push(session); return { state: 'failed' }; },
-    checkHqOwnerAuthImpl: async () => { recoveryProbes++; return { ok: true }; },
+    checkHqOwnerAuthImpl: async ({ keychainOnly }) => {
+      if (!keychainOnly) recoveryProbes++;
+      return { ok: true };
+    },
   });
   const lease = await p.acquire();
   assert.equal(lease.user, users[1]);

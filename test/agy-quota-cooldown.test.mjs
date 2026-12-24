@@ -18,6 +18,7 @@ function fixture(identities = [owner, added]) {
   const pool = createAgyReviewerIdentityPool({
     hqOwner: owner, env, now: () => clock, runStateRootDir: rootDir,
     loadIdentities: () => identities, resolveRuntime: () => 'antigravity',
+    checkHqOwnerAuthImpl: async () => ({ ok: true }),
     log: { info() {}, log() {}, warn() {} }, leaseWaitMs: 0,
     readActiveRunRecordsImpl: () => [], readBootstrapRecordImpl: () => ({ ready: true }),
     referenceSettings: () => [], listUserProcessesImpl: async () => ({ ok: true, processes: [] }),

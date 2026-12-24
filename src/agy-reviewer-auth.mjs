@@ -290,14 +290,12 @@ function clearAgyReviewerAuthCache() {
   AGY_AUTH_SUCCESS_CACHE.clear();
 }
 
-async function checkAgyReviewerAuthOnce({
-  agyCli,
+async function checkAgyReviewerKeychain({
   env = process.env,
   execFileImpl = safeExecFile,
   timeoutMs = resolveAgyAuthProbeTimeoutMs(env),
   securityCli = 'security',
 } = {}) {
-  agyCli ||= await resolveReviewCliPathAsync('agy', env);
   try {
     await runProbe(securityCli, agyKeychainProbeArgs(env), {
       execFileImpl,
@@ -309,6 +307,12 @@ async function checkAgyReviewerAuthOnce({
     if (keychainMissingFromError(err)) return failure('keychain-missing', formatDetail(err));
     return failure('keychain-probe-failed', formatDetail(err));
   }
+  return { ok: true };
+}
+
+async function checkAgyReviewerAuthOnce({ agyCli, env, execFileImpl, timeoutMs, securityCli }) {
+  const keychain = await checkAgyReviewerKeychain({ env, execFileImpl, timeoutMs, securityCli });
+  if (!keychain.ok) return keychain;
 
   try {
     const { stdout = '' } = await runProbe(agyCli, ['models'], {
@@ -399,6 +403,7 @@ export {
   agyKeychainProbeArgs,
   resolveAgyKeychainPath,
   checkAgyReviewerAuth,
+  checkAgyReviewerKeychain,
   clearAgyReviewerAuthCache,
   resolveAgyAuthProbeMaxAttempts,
   resolveAgyAuthProbeRetryBackoffMs,

@@ -21,6 +21,7 @@ import { writeFileAtomic } from './atomic-write.mjs';
 import { isClosureRecoveryDecision } from './pr-next-action.mjs';
 import { launchRequestOwned } from './ama/launch-request-status.mjs';
 import { isUnresolvedLaunchReference } from './launch-reference.mjs';
+import { readAmaAuditEntry } from './ama/audit.mjs';
 
 // Mirrors the definition in follow-up-remediation.mjs: the repo root is two
 // levels up from this module, not something either file imports.
@@ -67,10 +68,16 @@ function staleHammerWakeReservation(record, auditPath, nowMs = Date.now(), maxAg
 function hasNoActingCloser(shared) {
   const launches = shared?.snapshot?.observations?.launches;
   const leases = shared?.snapshot?.observations?.leases;
-  if (launches?.state !== 'complete' || leases?.state !== 'complete') return false;
+  if (leases?.state !== 'complete') return false;
   if (isUnresolvedLaunchReference(launches)) return false;
-  const closer = launches.value?.closer;
+  const closer = launches?.value?.closer;
   const lease = leases.value?.closer;
+  // The daemon route can have no launch observation because there is no
+  // lease or launch reference to probe.
+  if (launches?.state !== 'complete') {
+    return shared.decision.action === 'daemon-merge' && (launches?.state ?? 'unknown') === 'unknown'
+      && leases.value?.closer === null && !closer;
+  }
   if (!closer) return !lease?.lrqId;
   if (closer.retryChainUnreadable === true) return false;
   const probe = closer.probe || { ok: true, row: closer.row || { status: closer.status },
@@ -145,6 +152,7 @@ function scheduleHammerWakeAuditSweep(rootDir) {
  */
 function requestEligibleHammerWake({
   rootDir = ROOT,
+  hqRoot = rootDir,
   reviewStateDb = null,
   repo,
   prNumber,
@@ -268,6 +276,17 @@ function requestEligibleHammerWake({
           const deadline = prior.wakeDeadline || prior.nextAction?.deadline;
           const atMs = Date.parse(deadline?.at || '');
           if (!Number.isFinite(atMs) || nowMs < atMs) break;
+          if (decision.action === 'daemon-merge' && prior.nextAction?.action === 'daemon-merge') {
+            const audit = readAmaAuditEntry(hqRoot, identity.repo, identity.prNumber, identity.headSha);
+            const requestedMs = Date.parse(prior.requestedAt || prior.observedAt || '');
+            if (audit?.attempts?.some(attempt => attempt.path === 'daemon-merge'
+              && ['succeeded', 'failed-without-merge', 'deferred'].includes(attempt.outcome)
+              && Date.parse(attempt.startedAt) >= requestedMs)) {
+              outcome = 'duplicate';
+              reason = 'wake-already-recorded';
+              return finish();
+            }
+          }
           const anchoredMs = Date.parse(deadline?.anchoredAt || prior.observedAt || '');
           const budgetMs = Number(deadline?.budgetMs) > 0 ? Number(deadline.budgetMs) : atMs - anchoredMs;
           if (!Number.isFinite(budgetMs) || budgetMs <= 0) break;
@@ -396,6 +415,7 @@ function requestEligibleHammerWake({
                 renameSync(auditPath, archivePath);
                 return requestEligibleHammerWake({
                   rootDir,
+                  hqRoot,
                   reviewStateDb,
                   ...identity,
                   shared,
@@ -410,6 +430,7 @@ function requestEligibleHammerWake({
                 if (retryErr?.code === 'ENOENT') {
                   return requestEligibleHammerWake({
                     rootDir,
+                    hqRoot,
                     reviewStateDb,
                     ...identity,
                     shared,

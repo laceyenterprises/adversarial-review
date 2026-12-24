@@ -1994,7 +1994,10 @@ Initial delivery starts a fresh admission budget at reservation, even when the
 original decision deadline (retained in the audit) is already overdue.
 An expired wake with complete absent/terminal closer evidence reserves a
 deterministic successor attempt with a fresh admission window and a predecessor
-audit link. Unexpired wakes and live/unreadable ownership remain deduplicated.
+audit link. A selected daemon wake can also renew when the snapshot confirms an
+empty closer lease and has no launch reference to resolve. A completed daemon
+audit attempt for the exact head at or after the request keeps it deduplicated.
+Unexpired wakes and live/unreadable ownership remain deduplicated.
 AMA refuses new dispatch without reviewed provenance, after reconciling existing
 closer custody. `ama-reviewed-head-unavailable` (known current head) and
 `ama-head-unavailable` (neither head known) retain operator ownership through the

@@ -298,9 +298,13 @@ A lease does not depend on that drain: before leasing, the pool runs the same
 pass itself when none has run yet, when an added identity has never been
 checked, or when the last pass is more than 60s old. The pool-disabled watcher
 path (`ADVERSARIAL_REVIEWER_POOL_ENABLED=false`) and pipeline stages lease this
-way. With multiple holders, the pool checks the HQ owner’s keychain item
-directly before offering its seat. Acquisition also checks durable claims and
-surviving run records before admission.
+way. With multiple holders, the pool checks the idle HQ owner's keychain item
+directly. The check retries timeouts within the existing auth probe attempt
+and backoff limits. Success is cached for the auth probe success TTL
+(`AGY_AUTH_PROBE_SUCCESS_TTL_MS`, 60s by default). Failures are checked again on
+the next eligible pass. A timeout after retries or an indeterminate result
+preserves the owner's readiness and logs a diagnostic. Acquisition also checks
+durable claims and surviving run records before admission.
 
 An identity is isolated when:
 
@@ -314,6 +318,8 @@ An identity is isolated when:
   the seat. With a ready token file, other item lookup failures remain
   diagnostic. Older pinned helpers that omit `token.file` require
   `keychain.item=readable`;
+- a multi-holder readiness pass confirms that the HQ owner's keychain item is
+  missing;
 - its settings drift from the HQ-owner path's effective agy settings;
 - a CCX-07 keychain-bootstrap record marks it not ready;
 - a review it ran fails with any failure class other than `cancelled`,

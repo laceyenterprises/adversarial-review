@@ -5,8 +5,10 @@
 Use the existing ordered Antigravity holder pool with a separate macOS user
 and keychain for the second Google account. Multi-holder readiness checks the
 owner's keychain before offering its seat and skips added holders with a
-confirmed missing keychain item. Existing holder attribution identifies the
-account used for each review pass.
+confirmed missing keychain item. The owner check retries timeouts, isolates
+only on a confirmed missing item, and keeps the previous readiness for
+inconclusive results. Successful owner checks use the auth probe success TTL.
+Existing holder attribution identifies the account used for each review pass.
 
 ## Interface changes
 
@@ -15,5 +17,5 @@ None. The reviewer runbook describes sign-in and verification with the existing
 
 ## Verification
 
-`node --test --test-concurrency=1 --test-name-pattern='two keychain seats' test/agy-token-holders.test.mjs`
-passed all four stub-keychain cases.
+Run `npm test -- test/agy-token-holders.test.mjs` to verify seat isolation,
+transient owner failures, and success-cache expiry with stub keychain probes.

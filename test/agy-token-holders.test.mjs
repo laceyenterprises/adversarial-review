@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAgyReviewerIdentityPool, runWithAgyReviewerIdentity } from '../src/agy-reviewer-identities.mjs';
+import { createAgyReviewerIdentityPool, readReviewerGeminiPoolAvailability, runWithAgyReviewerIdentity } from '../src/agy-reviewer-identities.mjs';
 import { resolveGeminiCredentialConcurrencyForDispatchCandidates } from '../src/reviewer-runtime-support.mjs';
 import { runBoundedReviewerDispatchQueue } from '../src/watcher-reviewer-pool.mjs';
 import { readIdentityPoolProjection } from '../src/identity-token-snapshot.mjs';
 import { writeReviewerRunRecord } from '../src/adapters/reviewer-runtime/run-state.mjs';
 import { createAgyHolderLeaseStore } from '../src/agy-holder-leases.mjs';
-import { checkAgyReviewerKeychain } from '../src/agy-reviewer-auth.mjs';
+import { checkAgyReviewerAuth, clearAgyReviewerAuthCache } from '../src/agy-reviewer-auth.mjs';
 import { buildReviewerAttribution } from '../src/reviewer-attribution.mjs';
 
 const owner = 'fixture-owner';
@@ -85,26 +85,40 @@ for (const ready of [2, 1]) test(`ITP-11: ${ready} ready holder(s) dispatch ${re
     }
 });
 
-for (const [label, primary, secondary] of [
+const keychainTimeout = () => Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+const keychainMissing = () => Object.assign(new Error('item missing'), { code: 44 });
+const keychainUnknown = () => new Error('The specified keychain could not be found.');
+
+for (const [label, primary, secondary, ownerErrors = primary ? [null] : [keychainMissing()]] of [
   ['both present', true, true],
   ['only the first', true, false],
   ['only the second', false, true],
   ['neither', false, false],
+  ['owner timeout then success', true, false, [keychainTimeout(), null]],
+  ['owner timeout on every attempt', true, false, [keychainTimeout(), keychainTimeout()]],
+  ['owner probe indeterminate', true, false, [keychainUnknown()]],
 ]) test(`two keychain seats: ${label}`, async t => {
   const root = fixture(t);
   const [added] = users;
+  let ownerAttempts = 0;
+  const backoffs = [];
   const p = pool(root, {
     loadIdentities: () => [owner, added],
     loadTokenPools: () => declarations([owner, added]),
     checkHqOwnerAuthImpl: ({ keychainOnly }) => {
       assert.equal(keychainOnly, true);
-      return checkAgyReviewerKeychain({
+      return checkAgyReviewerAuth({
         env: { HOME: root },
+        keychainOnly,
+        maxAttempts: 2,
+        retryBackoffMs: 25,
+        sleepImpl: async ms => { backoffs.push(ms); },
         execFileImpl: async (command, args) => {
           assert.equal(command, 'security');
           assert.deepEqual(args, ['find-generic-password', '-s', 'gemini', '-a', 'antigravity',
             join(root, 'Library/Keychains/login.keychain-db')]);
-          if (!primary) throw Object.assign(new Error('item missing'), { code: 44 });
+          const error = ownerErrors[ownerAttempts++];
+          if (error) throw error;
           return {};
         },
       });
@@ -118,6 +132,9 @@ for (const [label, primary, secondary] of [
     },
   });
   assert.equal(await p.refreshReadiness(), Number(primary) + Number(secondary));
+  assert.equal(ownerAttempts, ownerErrors.length);
+  assert.deepEqual(backoffs, ownerErrors.length === 2 ? [25] : []);
+  assert.equal((await readReviewerGeminiPoolAvailability({ pool: p })).state, primary || secondary ? 'ok' : 'exhausted');
   const lease = await p.acquire({ reviewId: 'keychain-seat' });
   const expected = primary ? owner : secondary ? added : null;
   assert.equal(lease?.user ?? null, expected);
@@ -127,6 +144,42 @@ for (const [label, primary, secondary] of [
     assert.equal(attribution.tokenAccountId, primary ? 'agy-login-0' : 'agy-login-1');
     await p.release(lease);
   }
+  if (label === 'neither') {
+    ownerErrors.push(keychainUnknown());
+    assert.equal(await p.refreshReadiness(), 0, 'an indeterminate probe preserves confirmed isolation');
+    ownerErrors.push(null);
+    assert.equal(await p.refreshReadiness(), 1, 'a successful probe restores the owner seat');
+  }
+});
+
+test('owner keychain success expires, failures are re-probed, and full auth still checks models', async t => {
+  const root = fixture(t);
+  t.after(clearAgyReviewerAuthCache);
+  let error;
+  const commands = [];
+  const options = {
+    env: { HOME: root },
+    cacheSuccess: true,
+    successTtlMs: 60_000,
+    execFileImpl: async command => {
+      commands.push(command);
+      if (command === 'security' && error) throw error;
+      return { stdout: 'models' };
+    },
+  };
+  const probe = nowMs => checkAgyReviewerAuth({ ...options, keychainOnly: true, nowMs });
+  assert.equal((await probe(0)).ok, true);
+  assert.equal((await probe(59_999)).cached, true);
+  assert.deepEqual(commands, ['security']);
+  assert.equal((await checkAgyReviewerAuth({ ...options, agyCli: 'agy', nowMs: 59_999 })).ok, true);
+  assert.deepEqual(commands, ['security', 'security', 'agy']);
+  error = keychainMissing();
+  assert.equal((await probe(60_000)).reason, 'keychain-missing');
+  error = keychainUnknown();
+  assert.equal((await probe(60_001)).reason, 'keychain-probe-failed');
+  error = null;
+  assert.equal((await probe(60_002)).ok, true);
+  assert.deepEqual(commands.slice(3), ['security', 'security', 'security']);
 });
 
 test('ITP-11: independent watcher contention never leases the same holder twice (25 trials)', async t => {

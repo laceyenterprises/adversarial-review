@@ -45,7 +45,7 @@ import { fileURLToPath } from 'node:url';
 import {
   readReviewerRunRecord, reapStaleLaunchingReviewerRunRecord, REVIEWER_LAUNCH_GRACE_MS, scanActiveReviewerRunRecords,
 } from './adapters/reviewer-runtime/run-state.mjs';
-import { checkAgyReviewerAuth, checkAgyReviewerKeychain } from './agy-reviewer-auth.mjs';
+import { checkAgyReviewerAuth } from './agy-reviewer-auth.mjs';
 import { readGeminiQuotaCooldown, readGeminiQuotaCooldownForIdentities } from './gemini-quota-cooldown.mjs';
 import { deliverAlert } from './alert-delivery.mjs';
 import { isPgidAlive, PGID_IDENTITY_TOLERANCE_MS, verifyPgidIdentity } from './process-group-identity.mjs';
@@ -665,8 +665,7 @@ async function readPinnedCopyWarnings({ env = process.env, runImpl = runBoundedP
 
 async function defaultCheckHqOwnerAuth({ env, keychainOnly = false }) {
   const { env: scrubbed } = scrubOAuthFallbackEnv({ ...env, HOME: env.HOME || homedir() });
-  if (keychainOnly) return checkAgyReviewerKeychain({ env: scrubbed });
-  return checkAgyReviewerAuth({ env: scrubbed, cacheSuccess: false });
+  return checkAgyReviewerAuth({ env: scrubbed, keychainOnly, cacheSuccess: keychainOnly });
 }
 
 // AGYSTALELAUNCH-01: a PGID is not an identity. macOS reuses process group
@@ -1294,13 +1293,6 @@ function createAgyReviewerIdentityPool({
             return;
           }
         }
-        if (identity.hqOwner && requireKeychainItem && !state.lease) {
-          const keychain = await checkHqOwnerAuthImpl({ env, keychainOnly: true });
-          if (!keychain.ok) {
-            transition(state, false, [`agy owner keychain check failed (${keychain.reason || 'unknown'})`]);
-            return;
-          }
-        }
         if (durable.lease && !state.lease) {
           const reclaimed = await holderStore.update(state.user, async row => {
             if (row.lease && !(await canReclaimHolder(state, row.lease))) return false;
@@ -1318,6 +1310,17 @@ function createAgyReviewerIdentityPool({
           transition(state, false, [state.probeFailureReason || 'authenticated holder probe required']);
           startProbe(state);
           return;
+        }
+        if (identity.hqOwner && requireKeychainItem && !state.lease) {
+          const keychain = await checkHqOwnerAuthImpl({ env, keychainOnly: true });
+          if (!keychain.ok) {
+            if (keychain.reason === 'keychain-missing') {
+              transition(state, false, ['agy owner keychain check failed (keychain-missing)']);
+            } else {
+              log.warn?.(`[agy-identities] identity=${state.user} owner keychain readiness inconclusive (${keychain.reason || 'unknown'})`);
+            }
+            return;
+          }
         }
         transition(state, true, []);
       } catch (error) {

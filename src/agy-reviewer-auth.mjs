@@ -229,7 +229,7 @@ function formatDetail(err) {
 function keychainMissingFromError(err) {
   const detail = formatDetail(err);
   return err?.code === 44
-    || /could not be found|specified item could not be found|not found/i.test(detail);
+    || /the specified item could not be found in the keychain/i.test(detail);
 }
 
 function failure(reason, detail = '', remediation = AGY_KEYCHAIN_REMEDIATION) {
@@ -271,9 +271,10 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function agyAuthSuccessCacheKey({ agyCli, env, securityCli, timeoutMs }) {
+function agyAuthSuccessCacheKey({ agyCli, env, keychainOnly, securityCli, timeoutMs }) {
   return JSON.stringify({
     agyCli,
+    keychainOnly,
     securityCli,
     timeoutMs,
     home: env?.HOME || '',
@@ -343,6 +344,7 @@ async function checkAgyReviewerAuthOnce({ agyCli, env, execFileImpl, timeoutMs, 
 async function checkAgyReviewerAuth({
   agyCli = null,
   env = process.env,
+  keychainOnly = false,
   execFileImpl = safeExecFile,
   timeoutMs = resolveAgyAuthProbeTimeoutMs(env),
   securityCli = 'security',
@@ -353,11 +355,11 @@ async function checkAgyReviewerAuth({
   cacheSuccess,
   nowMs = Date.now(),
 } = {}) {
-  agyCli ||= await resolveReviewCliPathAsync('agy', env);
+  if (!keychainOnly) agyCli ||= await resolveReviewCliPathAsync('agy', env);
   const attempts = Math.max(1, maxAttempts);
   const useSuccessCache = (cacheSuccess ?? execFileImpl === safeExecFile) && successTtlMs > 0;
   const cacheKey = useSuccessCache
-    ? agyAuthSuccessCacheKey({ agyCli, env, securityCli, timeoutMs })
+    ? agyAuthSuccessCacheKey({ agyCli, env, keychainOnly, securityCli, timeoutMs })
     : null;
   if (cacheKey) {
     const cached = AGY_AUTH_SUCCESS_CACHE.get(cacheKey);
@@ -367,13 +369,10 @@ async function checkAgyReviewerAuth({
     AGY_AUTH_SUCCESS_CACHE.delete(cacheKey);
   }
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const result = await checkAgyReviewerAuthOnce({
-      agyCli,
-      env,
-      execFileImpl,
-      timeoutMs,
-      securityCli,
-    });
+    const options = { agyCli, env, execFileImpl, timeoutMs, securityCli };
+    const result = keychainOnly
+      ? await checkAgyReviewerKeychain(options)
+      : await checkAgyReviewerAuthOnce(options);
     if (result.ok || !isRetriableAgyAuthFailure(result) || attempt === attempts) {
       const finalResult = withAttemptDetail(result, attempt, attempts);
       if (cacheKey && finalResult?.ok) {
@@ -403,7 +402,6 @@ export {
   agyKeychainProbeArgs,
   resolveAgyKeychainPath,
   checkAgyReviewerAuth,
-  checkAgyReviewerKeychain,
   clearAgyReviewerAuthCache,
   resolveAgyAuthProbeMaxAttempts,
   resolveAgyAuthProbeRetryBackoffMs,

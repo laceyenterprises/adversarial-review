@@ -346,10 +346,12 @@ test('watcher service credential loss produces a failed guarded poll', () => {
   }
 });
 
-for (const scenario of ['first review', 'repair custody', 'legacy rescue intent']) {
-  test(`rowless subject with failed CI handles ${scenario}`, () => {
+for (const scenario of ['first review', 'repair custody', 'legacy rescue intent', 'tenured docs', 'untenured docs']) {
+  test(`rowless docs subject handles ${scenario}`, () => {
     const repairOwned = scenario === 'repair custody';
     const legacyIntent = scenario === 'legacy rescue intent';
+    const tenured = scenario === 'tenured docs';
+    const fastMerged = scenario === 'untenured docs';
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-first-review-'));
     const head = 'b'.repeat(40);
     const identity = { repo: 'laceyenterprises/adversarial-review', prNumber: 101 };
@@ -358,8 +360,11 @@ for (const scenario of ['first review', 'repair custody', 'legacy rescue intent'
       const registerPath = path.join(tmp, 'register.mjs');
       const runnerPath = path.join(tmp, 'runner.mjs');
       const docsUrl = fileUrl('src', 'docs-fast-path.mjs');
+      const tenureUrl = fileUrl('src', 'pr-tenure.mjs');
       const docsFixture = `
+        import assert from 'node:assert/strict';
         import { maybeRunDocsFastPath as actual } from ${JSON.stringify(`${docsUrl}?actual`)};
+        import { runDaemonCleanMergeAttempt } from ${JSON.stringify(fileUrl('src', 'daemon-clean-merge.mjs'))};
         const gateRecords = new Map();
         const key = ({ repo, prNumber, headSha }) => repo + '#' + prNumber + '@' + headSha;
         export const maybeRunDocsFastPath = args => actual({ ...args,
@@ -370,8 +375,23 @@ for (const scenario of ['first review', 'repair custody', 'legacy rescue intent'
             (globalThis.__docsStatuses ||= []).push(status.decision.state);
           },
           fetchProtectionImpl: async () => ({}),
-          runDaemonImpl: async () => ({ reason: 'not-eligible', reasons: ['ci-not-green'], docsReviewRequired: true }),
+          runDaemonImpl: async options => {
+            if (${tenured}) return runDaemonCleanMergeAttempt({ ...options,
+              acquireMergeLeaseImpl: async () => assert.fail('tenured docs must not acquire a merge lease'),
+              emitDocsFastPathAttestationImpl: async () => assert.fail('tenured docs must not attest'),
+              attemptDaemonCleanMergeImpl: async () => assert.fail('tenured docs must not merge'),
+            });
+            await options.publishDocsWaiver();
+            if (${fastMerged}) return { merged: true };
+            return { reason: 'not-eligible', reasons: ['ci-not-green'], docsReviewRequired: true };
+          },
         });
+      `;
+      const tenureFixture = `
+        export * from ${JSON.stringify(`${tenureUrl}?actual`)};
+        export async function readPrTenure({ prNumber }) {
+          return prNumber === 101 ? { tenureId: 'ten_docs', workerClass: 'codex' } : null;
+        }
       `;
       const loader = buildLoaderSource({
         subjectHeads: { 101: head },
@@ -379,6 +399,9 @@ for (const scenario of ['first review', 'repair custody', 'legacy rescue intent'
         omitFetchedRefFor101: repairOwned,
       });
       writeFileSync(loaderPath, loader.replace('  return nextLoad(url, context);', `
+        if (${tenured} && url === ${JSON.stringify(tenureUrl)}) {
+          return { format: 'module', shortCircuit: true, source: ${JSON.stringify(tenureFixture)} };
+        }
         if (url === ${JSON.stringify(docsUrl)}) {
           return { format: 'module', shortCircuit: true, source: ${JSON.stringify(docsFixture)} };
         }
@@ -405,7 +428,11 @@ for (const scenario of ['first review', 'repair custody', 'legacy rescue intent'
           stamp.run('2026-05-15T12:01:00.000Z', 102);
           stamp.run('2026-05-15T12:00:00.000Z', 103);
         ` : '',
-        afterFirstPoll: `
+        afterFirstPoll: fastMerged ? `
+          assert.ok(!claims.some(claim => claim.prNumber === 101));
+          assert.ok(!readPassRows(db).some(pass => pass.pr_number === 101));
+          assert.deepEqual(globalThis.__docsStatuses, ['success']);
+        ` : `
           const row = db.prepare('SELECT * FROM reviewed_prs WHERE pr_number=101').get();
           assert.ok(row, 'discovery must persist a review row');
           if (${repairOwned}) {
@@ -425,7 +452,7 @@ for (const scenario of ['first review', 'repair custody', 'legacy rescue intent'
           assert.equal(readPassRows(db).find(pass => pass.pr_number === 101).pass_kind, ${JSON.stringify(legacyIntent ? 'rereview' : 'first-pass')});
           await pollOnce(octokit, pollOptions);
           assert.equal(claims.filter(claim => claim.prNumber === 101).length, 1);
-          assert.deepEqual(globalThis.__docsStatuses, ['success', 'pending']);
+          assert.deepEqual(globalThis.__docsStatuses, ${JSON.stringify(tenured ? ['pending'] : ['success', 'pending'])});
           if (${repairOwned}) {
             const { processReviewSubject } = await import(${JSON.stringify(fileUrl('src', 'pollonce-phases.mjs'))});
             const repoPath = ${JSON.stringify(identity.repo)};
@@ -449,11 +476,12 @@ if [[ "\${1:-}" == api && "\${2:-}" == *'/compare/'* ]]; then
   printf '{"files":[{"filename":"docs/example.md","status":"modified"}]}\\n'
   exit 0
 fi
-`).replace('"conclusion":"SUCCESS"', '"status":"COMPLETED","conclusion":"FAILURE"'));
+`).replace('"conclusion":"SUCCESS"', fastMerged ? '"conclusion":"SUCCESS"' : '"status":"COMPLETED","conclusion":"FAILURE"'));
       const result = spawnSync(process.execPath, ['--no-warnings', '--import', pathToFileURL(registerPath).href, runnerPath],
         { cwd: REPO_ROOT, encoding: 'utf8', env: fixtureEnv({ ...env, WATCHER_CLAIM_LOOP_FIXTURE_HEAD_101: head }), timeout: 60000 });
       assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`);
-      assert.match(result.stdout, /PR 101: not-eligible gates=ci-not-green/);
+      assert.match(result.stdout, tenured ? /PR 101: tenure-independent-review-required/
+        : fastMerged ? /PR 101: docs-merge-deferred/ : /PR 101: not-eligible gates=ci-not-green/);
       if (repairOwned) {
         assert.match(result.stdout, /discovery-first ordering.*\(#101\) promoted/);
         assert.match(result.stdout, /re-review FIFO ordering.*\(#103,#102\)/);

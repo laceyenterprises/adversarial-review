@@ -2384,7 +2384,13 @@ check classifier, including the pipeline gate, which records the docs waiver as
 success as a review waiver, independently of external CI. A late review request
 withdraws that waiver with a pending status and selects full review. Requests
 already visible at poll admission or classification do the same; failed status
-withdrawal keeps the PR waiting for a later retry. Kill switch,
+withdrawal keeps the PR waiting for a later retry. A daemon tenure refusal
+withdraws the waiver and hands the head to ordinary review in the same poll.
+An unreadable tenure record yields `tenure-evidence-unavailable` and defers
+before waiver publication. The watcher retries the fast path without admitting
+review. No gate status is published on the failed poll and any existing
+same-head waiver stays green.
+Kill switch,
 exact-head review, protection, capability, protective
 predecessors, stop holds and audit remain authoritative. No reviewer result or
 finding count is invented. On a settled check failure or definite mergeability

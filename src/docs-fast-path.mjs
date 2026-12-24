@@ -70,10 +70,10 @@ export async function maybeRunDocsFastPath({ subject, reviewRow, cfg, loadCfg = 
     }
     const branchProtection = await fetchProtectionImpl({
       repoPath, baseBranch: evidence.baseBranch, execFileImpl });
-    await publishStatusImpl(rootDir, { repo: repoPath, prNumber, headSha: evidence.headSha,
+    const publishDocsWaiver = () => publishStatusImpl(rootDir, { repo: repoPath, prNumber, headSha: evidence.headSha,
       decision: { state: 'success', reason: 'docs-fast-path', description: 'Docs-only head: adversarial review waived by DOCSFASTPATH-01.' }, execFileImpl });
     const result = await runDaemonImpl({ rootDir, repoPath, prNumber, cfg, docsFastPath: evidence,
-      readDocsFastPathImpl: read, candidate: { headSha: evidence.headSha, baseBranch: evidence.baseBranch,
+      readDocsFastPathImpl: read, publishDocsWaiver, candidate: { headSha: evidence.headSha, baseBranch: evidence.baseBranch,
         labels: subject.labels, branchProtection }, currentPrHeadSha: evidence.headSha,
       reviewState: {}, execFileImpl, logger });
     if (result?.liveGate?.docsFastPath?.reviewRequested) {
@@ -85,8 +85,10 @@ export async function maybeRunDocsFastPath({ subject, reviewRow, cfg, loadCfg = 
     if (result?.merged || ['MERGED', 'CLOSED'].includes(result?.liveGate?.prState)) {
       return 'terminal';
     }
-    // Settled CI failures and definite mergeability refusals take ordinary review.
-    if (result?.docsReviewRequired) return withdrawWaiver(evidence.headSha, DOCS_WITHDRAWAL_REASON);
+    // Tenure refusals, settled CI failures, and definite mergeability refusals take ordinary review.
+    if (reason === 'tenure-independent-review-required' || result?.docsReviewRequired) {
+      return withdrawWaiver(evidence.headSha, DOCS_WITHDRAWAL_REASON);
+    }
     // A head the lease keeps releasing for an unreadable base is not waiting on
     // anything this path can settle. The existing no-merge record sets the limit.
     if (baseReadHoldExhausted({ rootDir, repoPath, prNumber, evidence, readAttemptsImpl, logger })) {

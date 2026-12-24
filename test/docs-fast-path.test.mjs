@@ -246,13 +246,47 @@ test('DOCSFASTPATH-01 request-review and operator requests select the full path,
   assert.equal(eligibility.reasons.includes('fast-merge-state-unsupported'), false);
 });
 
+test('TENUREDOCSFAST-01 unreadable tenure defers without changing the docs gate status', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'docs-tenure-outage-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const statuses = [];
+  const args = { rootDir, subject: { headSha: head, labels: [] }, repoPath: 'example/docs', prNumber: 8,
+    cfg: { enabled: true }, logger: quiet, readDocsFastPathImpl: async () => evidence,
+    readGateRecordImpl: () => statuses.at(-1),
+    readAttemptsImpl: () => [],
+    publishStatusImpl: async (_root, { decision }) => { statuses.push(decision); },
+    fetchProtectionImpl: async () => ({}),
+  };
+  const runWithUnavailableTenure = () => maybeRunDocsFastPath({ ...args,
+    runDaemonImpl: options => runDaemonCleanMergeAttempt({ ...options,
+      time: async (step, run) => {
+        if (step !== 'tenure') return run();
+        throw new Error('synthetic tenure outage');
+      },
+      acquireMergeLeaseImpl: async () => assert.fail('unreadable tenure must stop before lease acquisition'),
+    }),
+  });
+  assert.equal(await runWithUnavailableTenure(), 'tenure-evidence-unavailable');
+  assert.deepEqual(statuses, []);
+
+  await maybeRunDocsFastPath({ ...args, runDaemonImpl: async ({ publishDocsWaiver }) => {
+    await publishDocsWaiver();
+  } });
+  assert.equal(await runWithUnavailableTenure(), 'tenure-evidence-unavailable');
+  assert.deepEqual(statuses.map(({ state, reason }) => ({ state, reason })),
+    [{ state: 'success', reason: 'docs-fast-path' }]);
+});
+
 test('DOCSFASTPATH-01 prior waiver is withdrawn before admission hands an explicit request to review', async () => {
   const statuses = [];
   let daemonCalls = 0;
   const args = { subject: { headSha: head, labels: [] }, repoPath: 'example/withdraw', prNumber: 4,
     cfg: { enabled: true }, logger: quiet, readDocsFastPathImpl: async () => evidence,
     publishStatusImpl: async (_root, status) => { statuses.push(status); },
-    fetchProtectionImpl: async () => ({}), runDaemonImpl: async () => { daemonCalls++; } };
+    fetchProtectionImpl: async () => ({}), runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
+      daemonCalls++;
+    } };
   assert.equal(await maybeRunDocsFastPath(args), 'docs-merge-deferred');
   assert.equal(statuses.at(-1).decision.state, 'success');
   for (const override of [
@@ -289,7 +323,8 @@ test('REVIEWROWLESS-01 settled refusal hands the head to review while routing wa
       states.push(decision.state);
       receipts.set(headSha, decision);
     },
-    fetchProtectionImpl: async () => ({}), runDaemonImpl: async () => {
+    fetchProtectionImpl: async () => ({}), runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
       daemonCalls++;
       return { docsReviewRequired: currentEvidence.headSha === head };
     } };
@@ -325,7 +360,11 @@ test('queued-review projection keeps a withdrawn docs waiver pending across drai
     subject: { headSha: head, labels: [] }, cfg: { enabled: true }, logger: quiet,
     readDocsFastPathImpl: async () => evidence, fetchProtectionImpl: async () => ({}),
     publishStatusImpl: (root, status) => publishAdversarialGateStatus(root, { ...status, env }),
-    runDaemonImpl: async () => { daemonCalls++; return { docsReviewRequired: true }; } };
+    runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
+      daemonCalls++;
+      return { docsReviewRequired: true };
+    } };
   assert.equal(await maybeRunDocsFastPath(args), null);
   const reviewRow = { reviewer: '', revision_ref: head, review_status: 'pending',
     failure_message: '[watcher-drain] owner=watcher-operator' };
@@ -380,7 +419,8 @@ test('DOCSFASTPATH-01 reader delegates live labels and retains row requests afte
     },
     publishStatusImpl: async (_root, { decision }) => { statuses.push(decision.state); },
     fetchProtectionImpl: async () => ({}),
-    runDaemonImpl: async ({ readDocsFastPathImpl }) => {
+    runDaemonImpl: async ({ readDocsFastPathImpl, publishDocsWaiver }) => {
+      await publishDocsWaiver();
       assert.equal((await readDocsFastPathImpl({ live: true })).reviewRequested, true);
       row = { rereview_reason: 'retrigger-review: operator requested review' };
       assert.equal((await readDocsFastPathImpl({ live: false })).reviewRequested, true);

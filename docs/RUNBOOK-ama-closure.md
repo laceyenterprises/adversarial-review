@@ -9530,10 +9530,15 @@ Uncertain/empty/capped inventories retain full review. No label is needed.
 native requested reviewers/teams and `fast-merge-veto` also select full review.
 The former broad `fast-merge:docs` authorization is retired.
 
-Required checks must be green on the exact head. The watcher publishes the
-existing gate context as a docs waiver, then uses the ordinary daemon lease and
-merge predicate. That context certifies the review waiver; external CI and
-mergeability remain separate gates. A live review request withdraws the waiver
+Required checks must be green on the exact head. The daemon checks tenure before
+the watcher publishes the docs waiver on the existing gate context. A tenure
+refusal sets the gate pending and hands the head to review in the same poll.
+If the tenure read fails, the daemon reports `tenure-evidence-unavailable`.
+The watcher retries the fast path on later polls without dispatching review.
+The failed poll publishes no gate status. A previously published waiver stays
+green while the daemon waits for tenure evidence before pursuing a merge.
+The daemon uses its ordinary merge lease and eligibility predicate. External CI
+and mergeability remain separate gates. A live review request withdraws the waiver
 with a pending status before returning to full review, including requests already
 visible at poll admission or classification. A failed withdrawal retains the
 fast-path wait for a later retry; it does not hand off with a stale green waiver.

@@ -480,6 +480,10 @@ test('net opening evidence derives freely but never brands unreadable opening hi
   assert.equal(result.backfillNeeded, false);
 });
 
+function baseDiff(files) {
+  return { files, truncated: false, mergeBaseSha: 'main' };
+}
+
 function mergeFromMain(overrides = {}) {
   return evaluate({
     labels: [{ name: ADDITIVE_ONLY_LABEL }],
@@ -489,7 +493,8 @@ function mergeFromMain(overrides = {}) {
       initial: [{ filename: 'projects/sample-pack/plan.json' }],
       merge: [{ filename: 'docs/architecture/reviews/ARR.json' }, { filename: 'src/from-main.mjs', status: 'removed' }],
     },
-    mergeBaseFiles: { files: [{ filename: 'projects/sample-pack/plan.json' }], truncated: false },
+    mergeBaseFiles: baseDiff([{ filename: 'projects/sample-pack/plan.json' }]),
+    baseDiffsByMerge: { merge: baseDiff([]) },
     timeline: [],
     ...overrides,
   });
@@ -500,16 +505,16 @@ test('merge from main ignores base-branch files identical to the merge base', ()
 });
 
 test('merge commit resolution editing a non-allowlisted file still violates', () => {
-  const result = mergeFromMain({ mergeBaseFiles: { files: [
-    { filename: 'projects/sample-pack/plan.json' }, { filename: 'docs/architecture/reviews/ARR.json' },
-  ], truncated: false } });
+  const result = mergeFromMain({ baseDiffsByMerge: {
+    merge: baseDiff([{ filename: 'docs/architecture/reviews/ARR.json' }]),
+  } });
   assert.deepEqual(result.finding?.violating_files, ['docs/architecture/reviews/ARR.json']);
   assert.match(result.finding?.detail, /commit merge/);
 });
 
 test('unknown or truncated merge-base evidence and truncated merge commits fail closed', () => {
-  for (const mergeBaseFiles of [null, { files: [], truncated: true }]) {
-    assert.deepEqual(mergeFromMain({ mergeBaseFiles }).finding?.violating_files,
+  for (const merge of [null, { ...baseDiff([]), truncated: true }, { ...baseDiff([]), mergeBaseSha: 'other' }]) {
+    assert.deepEqual(mergeFromMain({ baseDiffsByMerge: { merge } }).finding?.violating_files,
       ['docs/architecture/reviews/ARR.json', 'src/from-main.mjs']);
   }
   const truncated = mergeFromMain({ filesByCommit: {
@@ -529,8 +534,8 @@ test('snapshot fetches the merge-base diff from the live base ref only for merge
       let data = [];
       if (endpoint.endsWith('/pulls/57')) data = { head: { sha: 'merge' }, base: { ref: 'main', sha: 'stale' } };
       else if (endpoint.includes('/labels?')) data = [{ name: ADDITIVE_ONLY_LABEL }];
-      else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'initial' }, { sha: 'merge', parents: [{}, {}] }];
-      else if (endpoint.includes('/compare/')) data = { files: [{ filename: 'projects/sample/SCOPE.md' }] };
+      else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'initial' }, { sha: 'merge', parents: [{ sha: 'initial' }, { sha: 'main-tip' }] }];
+      else if (endpoint.includes('/compare/')) data = { merge_base_commit: { sha: 'main-tip' }, files: [{ filename: 'projects/sample/SCOPE.md' }] };
       else if (endpoint.includes('/commits/initial?')) data = { files: [{ filename: 'projects/sample/SCOPE.md' }] };
       else if (endpoint.includes('/commits/merge?')) data = { files: [{ filename: 'src/from-main.mjs' }] };
       return { stdout: JSON.stringify(data) };
@@ -540,26 +545,35 @@ test('snapshot fetches the merge-base diff from the live base ref only for merge
   assert.equal(evaluateAdditiveOnlyScope(snapshot).finding, null);
 });
 
-function mergeSnapshotExecutor({ heads, compareFiles = [], compareErrors = [] }) {
+function mergeSnapshotExecutor({ heads, compareFiles = [], compareErrors = [], labeled = true,
+  commitFiles = [{ filename: 'src/merge-edit.mjs' }] }) {
   const calls = [];
   const compareTimeouts = [];
+  const metadataTimeouts = [];
   let reads = 0;
   return {
     calls,
     compareTimeouts,
+    metadataTimeouts,
     execFileImpl: async (_file, args, options) => {
       const endpoint = args[1];
       calls.push(endpoint);
       let data = [];
-      if (endpoint.endsWith('/pulls/57')) data = { head: { sha: heads[reads++] }, base: { ref: 'main' } };
-      else if (endpoint.includes('/labels?')) data = [{ name: ADDITIVE_ONLY_LABEL }];
-      else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'merge', parents: [{}, {}] }];
-      else if (endpoint.includes('/commits/merge?')) data = { files: [{ filename: 'src/merge-edit.mjs' }] };
+      if (endpoint.endsWith('/pulls/57')) {
+        metadataTimeouts.push(options.timeout);
+        const head = heads[reads++];
+        if (head instanceof Error) throw head;
+        data = { id: 42, head: { sha: head }, base: { ref: 'main' } };
+      } else if (endpoint.includes('/labels?')) data = labeled ? [{ name: ADDITIVE_ONLY_LABEL }] : [];
+      else if (endpoint.includes('/events?')) data = [openedEvent('merge')];
+      else if (endpoint.includes('/compare/base...merge?')) data = { files: commitFiles };
+      else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'merge', parents: [{ sha: 'initial' }, { sha: 'main-tip' }] }];
+      else if (endpoint.includes('/commits/merge?')) data = { files: commitFiles };
       else if (endpoint.includes('/compare/')) {
         compareTimeouts.push(options.timeout);
         const error = compareErrors[compareTimeouts.length - 1];
         if (error) throw new Error(error);
-        data = { files: compareFiles };
+        data = { merge_base_commit: { sha: 'main-tip' }, files: compareFiles };
       }
       return { stdout: JSON.stringify(data) };
     },
@@ -631,7 +645,7 @@ test('a post-merge action merged in from the base does not license a baseline bu
   assert.deepEqual(result.finding?.violating_files, ['scripts/oss-readiness-category-baseline.json']);
 });
 
-test('a merge commit rename whose source is in the net diff still counts', () => {
+test('a merge commit rename whose source differs from the base parent still counts', () => {
   const result = mergeFromMain({
     commits: [commit('initial'), { ...commit('merge'), parents: [{ sha: 'initial' }, { sha: 'main' }] }, commit('later')],
     filesByCommit: {
@@ -639,9 +653,9 @@ test('a merge commit rename whose source is in the net diff still counts', () =>
       merge: [{ filename: 'src/moved.mjs', previous_filename: 'projects/sample/README.md', status: 'renamed' }],
       later: [{ filename: 'projects/sample/MOVED.md', previous_filename: 'src/moved.mjs', status: 'renamed' }],
     },
-    mergeBaseFiles: { files: [{ filename: 'projects/sample-pack/plan.json' },
-      { filename: 'projects/sample/MOVED.md', previous_filename: 'projects/sample/README.md', status: 'renamed' }],
-    truncated: false },
+    baseDiffsByMerge: { merge: baseDiff([
+      { filename: 'projects/sample/MOVED.md', previous_filename: 'projects/sample/README.md', status: 'renamed' },
+    ]) },
   });
   assert.deepEqual(result.finding?.violating_files, ['src/moved.mjs']);
 });
@@ -655,10 +669,67 @@ test('the merge-base compare keeps a mixed-case base branch name verbatim', asyn
       calls.push(endpoint);
       let data = [];
       if (endpoint.endsWith('/pulls/58')) data = { head: { sha: 'merge' }, base: { ref: ' Release/V1 ', sha: 'stale' } };
-      else if (endpoint.includes('/pulls/58/commits?')) data = [{ sha: 'merge', parents: [{}, {}] }];
+      else if (endpoint.includes('/pulls/58/commits?')) data = [{ sha: 'merge', parents: [{ sha: 'initial' }, { sha: 'main-tip' }] }];
       else if (endpoint.includes('/compare/') || endpoint.includes('/commits/merge?')) data = { files: [] };
       return { stdout: JSON.stringify(data) };
     },
   });
   assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/Release%2FV1...merge?per_page=1'));
+});
+
+
+test('a later merge restoring a path cannot erase an earlier merge resolution', async () => {
+  const path = 'src/merge-edit.mjs';
+  const calls = [];
+  const snapshot = await fetchAdditiveOnlyScopeSnapshot({
+    repo: 'laceyenterprises/review-service', prNumber: 57,
+    execFileImpl: async (_file, args) => {
+      const endpoint = args[1];
+      calls.push(endpoint);
+      let data = [];
+      if (endpoint.endsWith('/pulls/57')) data = { head: { sha: 'restore' }, base: { ref: 'main' } };
+      else if (endpoint.includes('/labels?')) data = [{ name: ADDITIVE_ONLY_LABEL }];
+      else if (endpoint.includes('/pulls/57/commits?')) data = [
+        { sha: 'initial' },
+        { sha: 'merge', parents: [{ sha: 'initial' }, { sha: 'base-one' }] },
+        { sha: 'restore', parents: [{ sha: 'merge' }, { sha: 'base-two' }] },
+      ];
+      else if (endpoint.includes('/commits/initial?')) data = { files: [] };
+      else if (endpoint.includes('/commits/')) data = { files: [{ filename: path }] };
+      else if (endpoint.includes('/compare/main...restore?')) data = { merge_base_commit: { sha: 'base-two' }, files: [] };
+      else if (endpoint.includes('/compare/base-two...merge?')) {
+        data = { merge_base_commit: { sha: 'base-one' }, files: [{ filename: path }] };
+      }
+      return { stdout: JSON.stringify(data) };
+    },
+  });
+  assert.ok(calls.some((url) => url.includes('/compare/base-two...merge?')));
+  const result = evaluateAdditiveOnlyScope(snapshot);
+  assert.equal(result.violatingCommitSha, 'merge');
+  assert.deepEqual(result.violatingFiles, [path]);
+});
+
+test('a clean but stale commit list cannot backfill the derived label', async () => {
+  const executor = mergeSnapshotExecutor({
+    heads: ['newer', 'newer'], labeled: false, commitFiles: [{ filename: 'projects/sample/SCOPE.md' }],
+  });
+  const result = await resolveAdditiveOnlyScopeReview({
+    repo: 'laceyenterprises/review-service', prNumber: 57, execFileImpl: executor.execFileImpl,
+    backfillLabelImpl: () => assert.fail('stale commit list triggered label backfill'),
+  });
+  assert.equal(result.derivedAdditiveOnly, true);
+  assert.equal(result.backfillNeeded, false);
+  assert.equal(result.finding.file_list_truncated, true);
+  assert.match(result.finding.detail, /could not verify the commit list for head newer/);
+});
+
+test('a transient snapshot retry failure preserves initial violations', async () => {
+  const executor = mergeSnapshotExecutor({ heads: ['old', new Error('net/http: TLS handshake timeout')] });
+  const snapshot = await fetchAdditiveOnlyScopeSnapshot({
+    repo: 'laceyenterprises/review-service', prNumber: 57, execFileImpl: executor.execFileImpl,
+    logger: { warn() {} },
+  });
+  assert.equal(executor.metadataTimeouts[1], 15_000);
+  assert.equal(snapshot.snapshotComplete, false);
+  assert.deepEqual(evaluateAdditiveOnlyScope(snapshot).violatingFiles, ['src/merge-edit.mjs']);
 });

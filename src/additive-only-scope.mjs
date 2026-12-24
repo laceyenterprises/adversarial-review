@@ -250,21 +250,20 @@ function changedPathAndSource(file) {
 }
 
 // GitHub lists a merge commit's files against its first parent, so a merge of the
-// base branch reports every file the base brought in. Keep only paths in the PR's
-// net diff against its merge base: content identical to the base drops out, while
-// conflict resolutions and files from non-base parents stay. Unknown or truncated
-// net evidence leaves the merge commit's full list in place (fail closed).
-function scopeMergeCommitFiles(commits = [], filesByCommit = {}, mergeBaseFiles = null) {
-  const netFiles = netMergeBaseFiles(mergeBaseFiles);
-  if (!netFiles) return filesByCommit;
-  const netPaths = new Set(netFiles.flatMap(changedPathAndSource));
+// base branch reports every file the base brought in. Only a complete diff
+// from the verified base-side parent to this merge can establish inheritance.
+function scopeMergeCommitFiles(commits, filesByCommit, baseDiffsByMerge) {
   const scoped = { ...filesByCommit };
   for (const commit of commits) {
     const sha = normalizeSha(commit?.sha);
-    if (!sha || !Array.isArray(commit?.parents) || commit.parents.length < 2) continue;
+    const diff = baseDiffsByMerge[sha];
+    const files = netMergeBaseFiles(diff);
+    const baseParent = normalizeSha(commit?.parents?.[1]?.sha);
+    if (!files || !baseParent || commit.parents.length !== 2 || diff.mergeBaseSha !== baseParent) continue;
+    const changedPaths = new Set(files.flatMap(changedPathAndSource));
     const entry = commitFileEntry(filesByCommit, commit);
     scoped[sha] = {
-      files: entry.files.filter((file) => changedPathAndSource(file).some((path) => netPaths.has(path))),
+      files: entry.files.filter((file) => changedPathAndSource(file).some((path) => changedPaths.has(path))),
       truncated: entry.truncated,
     };
   }
@@ -301,17 +300,21 @@ function buildScopeViolationFinding({
   commitSha,
   violatingFiles = [],
   fileListTruncated = false,
+  snapshotIncomplete = false,
 } = {}) {
   const normalizedViolatingFiles = uniqueSorted(violatingFiles);
-  const detail = fileListTruncated && normalizedViolatingFiles.length === 0
+  let detail = fileListTruncated && normalizedViolatingFiles.length === 0
     ? `PR is labeled ${ADDITIVE_ONLY_LABEL}, but commit ${commitSha} touched more files than the additive-only guard could verify. Treating truncated scope input as inconclusive; to override, add label '${SCOPE_EXPAND_LABEL}' on the current head from a non-author actor.`
     : `PR is labeled ${ADDITIVE_ONLY_LABEL} but commit ${commitSha} added files outside the additive-only allowlist. To override, add label '${SCOPE_EXPAND_LABEL}' on the current head from a non-author actor.`;
+  if (snapshotIncomplete && normalizedViolatingFiles.length === 0) {
+    detail = `The additive-only guard could not verify the commit list for head ${commitSha}. Treating scope coverage as inconclusive.`;
+  }
   return {
     kind: SCOPE_VIOLATION_KIND,
     severity: 'high',
     pr_url: `https://github.com/${repo}/pull/${prNumber}`,
     violating_files: normalizedViolatingFiles,
-    file_list_truncated: Boolean(fileListTruncated),
+    file_list_truncated: Boolean(fileListTruncated || snapshotIncomplete),
     detail,
   };
 }
@@ -349,11 +352,11 @@ async function ghJson(path, { execFileImpl = execFileAsync, timeout } = {}) {
   return JSON.parse(String(stdout || 'null'));
 }
 
-async function fetchPagedGh(repo, path, { execFileImpl = execFileAsync, maxPages = MAX_REST_PAGES } = {}) {
+async function fetchPagedGh(repo, path, { execFileImpl = execFileAsync, maxPages = MAX_REST_PAGES, timeout } = {}) {
   const out = [];
   for (let page = 1; page <= maxPages; page += 1) {
     const separator = path.includes('?') ? '&' : '?';
-    const data = await ghJson(`${path}${separator}per_page=100&page=${page}`, { execFileImpl });
+    const data = await ghJson(`${path}${separator}per_page=100&page=${page}`, { execFileImpl, timeout });
     const pageItems = Array.isArray(data) ? data : [];
     out.push(...pageItems);
     if (pageItems.length < 100) break;
@@ -432,22 +435,22 @@ async function fetchOpeningDiff({ owner, repoName, prNumber, pr, commits, execFi
 
 function commitsMatchHead(pr, commits) {
   const head = normalizeSha(pr?.head?.sha);
-  return Boolean(head && head === normalizeSha(commits.at(-1)?.sha));
+  return Boolean(head && head === normalizeSha(commits.at(-1)?.sha) &&
+    (!Number.isInteger(pr.commits) || pr.commits === commits.length));
 }
 
-async function fetchMergeBaseFiles({ owner, repoName, pr, commits, execFileImpl, logger }) {
-  // The live base ref, not pr.base.sha: a stale base SHA predating the merged base
-  // commit would pull the merged-in base content back into the net diff.
-  const base = String(pr?.base?.ref || '').trim() || normalizeSha(pr?.base?.sha);
-  const head = normalizeSha(pr?.head?.sha);
-  if (!base || !commitsMatchHead(pr, commits) || !commits.some((commit) => commit?.parents?.length > 1)) return null;
-  // Pin the compare to the confirmed commit-list tip. GitHub caps files at 300.
+async function fetchMergeBaseFiles({ owner, repoName, base, head, execFileImpl, logger }) {
+  // GitHub caps comparison files at 300, even on a paginated commit response.
   const path = `repos/${owner}/${repoName}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const comparison = await ghJson(path, { execFileImpl, timeout: MERGE_COMPARE_TIMEOUT_MS });
       if (!Array.isArray(comparison?.files)) return null;
-      return { files: comparison.files, truncated: comparison.files.length >= 300 };
+      return {
+        files: comparison.files,
+        truncated: comparison.files.length >= 300,
+        mergeBaseSha: normalizeSha(comparison.merge_base_commit?.sha),
+      };
     } catch (err) {
       if (attempt === 0 && isTransientGhError(err)) {
         await delay(MERGE_COMPARE_RETRY_DELAY_MS);
@@ -469,9 +472,9 @@ async function fetchAdditiveOnlyScopeSnapshot({
   const { owner, repoName } = splitRepo(repo);
   const prPath = `repos/${owner}/${repoName}/pulls/${prNumber}`;
   const commitsPath = `${prPath}/commits`;
-  const fetchHeadAndCommits = () => Promise.all([
-    ghJson(prPath, { execFileImpl }),
-    fetchPagedGh(repo, commitsPath, { execFileImpl }),
+  const fetchHeadAndCommits = (timeout) => Promise.all([
+    ghJson(prPath, { execFileImpl, timeout }),
+    fetchPagedGh(repo, commitsPath, { execFileImpl, timeout }),
   ]);
   const [initialHeadAndCommits, labels, timeline] = await Promise.all([
     fetchHeadAndCommits(),
@@ -480,8 +483,17 @@ async function fetchAdditiveOnlyScopeSnapshot({
   ]);
   let [pr, commits] = initialHeadAndCommits;
   if (!commitsMatchHead(pr, commits)) {
-    [pr, commits] = await fetchHeadAndCommits();
+    try {
+      const [retryPr, retryCommits] = await fetchHeadAndCommits(MERGE_COMPARE_TIMEOUT_MS);
+      if (commitsMatchHead(retryPr, retryCommits)) {
+        pr = retryPr;
+        commits = retryCommits;
+      }
+    } catch (err) {
+      logger?.warn?.(`[additive-only-scope] snapshot retry unavailable; scanning initial commit list: ${err?.message || err}`);
+    }
   }
+  const snapshotComplete = commitsMatchHead(pr, commits);
 
   const opening = hasLabel(labels, ADDITIVE_ONLY_LABEL)
     ? { openingHeadSha: null, openingFiles: null }
@@ -492,7 +504,20 @@ async function fetchAdditiveOnlyScopeSnapshot({
     if (!sha) return;
     filesByCommit[sha] = await fetchCommitFiles({ owner, repoName, sha, execFileImpl, logger });
   });
-  const mergeBaseFiles = await fetchMergeBaseFiles({ owner, repoName, pr, commits, execFileImpl, logger });
+  const base = String(pr?.base?.ref || '').trim() || normalizeSha(pr?.base?.sha);
+  const head = normalizeSha(pr?.head?.sha);
+  const merges = commits.filter((commit) => commit?.parents?.length > 1);
+  const compare = (base, head) => fetchMergeBaseFiles({ owner, repoName, base, head, execFileImpl, logger });
+  const mergeBaseFiles = snapshotComplete && base && merges.length ? await compare(base, head) : null;
+  const baseDiffsByMerge = {};
+  if (mergeBaseFiles?.mergeBaseSha) {
+    const pinnedBase = mergeBaseFiles.mergeBaseSha;
+    await mapWithConcurrency(merges, MAX_CONCURRENT_COMMIT_FILE_FETCHES, async (merge) => {
+      const sha = normalizeSha(merge?.sha);
+      if (!sha || merge.parents.length !== 2 || !normalizeSha(merge.parents[1]?.sha)) return;
+      baseDiffsByMerge[sha] = sha === head ? mergeBaseFiles : await compare(pinnedBase, sha);
+    });
+  }
 
   return {
     repo,
@@ -505,6 +530,8 @@ async function fetchAdditiveOnlyScopeSnapshot({
     commits,
     filesByCommit,
     mergeBaseFiles,
+    baseDiffsByMerge,
+    snapshotComplete,
     timeline,
   };
 }
@@ -542,13 +569,15 @@ function evaluateAdditiveOnlyScope({
   commits = [],
   filesByCommit: rawFilesByCommit = {},
   mergeBaseFiles = null,
+  baseDiffsByMerge = {},
+  snapshotComplete = true,
   timeline = [],
   openingHeadSha = null,
   openingFiles = null,
 } = {}) {
-  const filesByCommit = scopeMergeCommitFiles(commits, rawFilesByCommit, mergeBaseFiles);
+  const filesByCommit = scopeMergeCommitFiles(commits, rawFilesByCommit, baseDiffsByMerge);
   const labeledAdditiveOnly = hasLabel(labels, ADDITIVE_ONLY_LABEL);
-  const overrideActive = hasLabel(labels, SCOPE_EXPAND_LABEL) &&
+  const overrideActive = snapshotComplete && hasLabel(labels, SCOPE_EXPAND_LABEL) &&
     currentHeadLabelAuthorized({
       events: timeline,
       labelName: SCOPE_EXPAND_LABEL,
@@ -595,7 +624,7 @@ function evaluateAdditiveOnlyScope({
   const finalFiles = netFiles
     ? netFiles.filter((file) => !['removed', 'deleted'].includes(String(file?.status || '').trim().toLowerCase()))
     : collectFinalFilesForCommits(commits, rawFilesByCommit);
-  const prForced = forcedByPostMergeAction(finalFiles);
+  const prForced = snapshotComplete && forcedByPostMergeAction(finalFiles);
   const commitsToScan = labeledAdditiveOnly ? commits : laterCommits;
   for (const commit of commitsToScan) {
     const sha = normalizeSha(commit?.sha);
@@ -618,6 +647,7 @@ function evaluateAdditiveOnlyScope({
           commitSha: sha,
           violatingFiles,
           fileListTruncated: fileEntry.truncated,
+          snapshotIncomplete: !snapshotComplete,
         }),
         // Violating, or unreadable (`fileEntry.truncated`). Either way this PR
         // has not been shown to satisfy the label, so it does not get branded.
@@ -631,11 +661,16 @@ function evaluateAdditiveOnlyScope({
     derivedAdditiveOnly,
     labeledAdditiveOnly,
     initialHeadSha,
-    finding: null,
+    finding: snapshotComplete ? null : buildScopeViolationFinding({
+      repo,
+      prNumber,
+      commitSha: currentHeadSha,
+      snapshotIncomplete: true,
+    }),
     // A net opening diff can hide a reverted historical violation or a huge
     // commit. Do not brand a clean derived PR if the label's wider scan would
     // immediately produce a finding on the next pass.
-    backfillNeeded: derivedAdditiveOnly && !labeledAdditiveOnly && commits.every((commit) => {
+    backfillNeeded: snapshotComplete && derivedAdditiveOnly && !labeledAdditiveOnly && commits.every((commit) => {
       const entry = commitFileEntry(filesByCommit, commit);
       return !entry.truncated && entry.files.every((file) =>
         !fileViolatesAdditiveOnly(file, { prForcedByPostMergeAction: prForced }));

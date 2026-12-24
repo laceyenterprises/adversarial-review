@@ -9,14 +9,12 @@ brought in as the PR's own and raised a false high-severity scope violation.
 agent-os#13060 was blocked this way by two review docs that were identical to
 the merge base.
 
-Merge commits (two or more `parents`) now keep only the files that are also in
-the PR's net diff against its merge base: `compare/<base ref>...<head sha>`.
-That diff uses the live base ref, not `pr.base.sha`. Files merged in unchanged
-from the base drop out. Conflict resolutions, files that differ from both
-parents, and content from a non-base parent are in the net diff and still count.
-A merge commit entry also counts when its `previous_filename` is in the net
-diff, so a rename inside a merge stays visible. The base branch name is passed
-verbatim, keeping its case.
+For each two-parent merge, the guard excludes paths only when a complete
+comparison from the verified base-side parent proves that the merge inherited
+them unchanged. Historical comparisons use the merge-base SHA from the live
+base-to-head comparison. A merge-only edit still counts if a later commit
+restores the path to its base version. Both names of a rename participate in
+path matching, and the base branch ref keeps its case.
 
 The OSS-readiness baseline exception reads the final PR state from the net
 diff's non-removed files. A post-merge action removed inside a merge commit, or
@@ -25,17 +23,14 @@ usable net evidence, the final state comes from the unscoped commit lists.
 
 ## Interface changes
 
-- `fetchAdditiveOnlyScopeSnapshot` returns `mergeBaseFiles` (`{ files, truncated }`
-  or `null`). It retries the metadata and commit list once when their heads
-  disagree. For a PR with a merge commit and matching heads, it compares the
-  live base ref against the confirmed head SHA. The compare retries once
-  after a transient failure, with a timeout on each attempt.
-- `evaluateAdditiveOnlyScope` accepts `mergeBaseFiles`. If that input is
-  missing, unreadable or truncated at 300 files, the guard uses the merge
-  commit's full file list, which is the old behavior. A truncated merge-commit
-  file list is still an inconclusive violation.
-- The override label, its non-author and current-head rules, and the allowlist
-  are unchanged.
+- `fetchAdditiveOnlyScopeSnapshot` returns the final `mergeBaseFiles`,
+  per-merge `baseDiffsByMerge`, and `snapshotComplete`. It retries a mismatched
+  metadata and commit-list pair once with bounded reads. If that retry fails or
+  still disagrees, the initial list remains available for violation detection.
+- `evaluateAdditiveOnlyScope` scans full merge file lists when per-merge
+  evidence is unavailable, ambiguous or truncated. A truncated merge file list
+  or unverified additive-only snapshot is inconclusive and cannot backfill
+  the label. A scope expansion requires a verified current head.
 
 ## Verification
 
@@ -44,3 +39,7 @@ the eight new merge-commit tests pass. The seven older `fetchAdditiveOnlyScopeSn
 tests fail identically on the unmodified base code in a worker environment
 (`github-owner-token-unavailable` for the `example/` fixture owner). Two of the
 new tests and the new snapshot test fail on the base code, as expected.
+
+Hammer regression cases cover a merge-only edit restored by a later merge,
+a stale list that would otherwise backfill the label, and a timed-out retry
+that preserves the violations in the original list.

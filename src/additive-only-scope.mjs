@@ -1,5 +1,7 @@
 import { meteredExecFile } from './metered-gh.mjs';
+import { isTransientGhError } from './gh-cli.mjs';
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -10,6 +12,8 @@ const SCOPE_VIOLATION_KIND = 'scope-violation';
 const MAX_REST_PAGES = 10;
 const MAX_COMMIT_FILE_PAGES = 10;
 const MAX_CONCURRENT_COMMIT_FILE_FETCHES = 4;
+const MERGE_COMPARE_TIMEOUT_MS = 15_000;
+const MERGE_COMPARE_RETRY_DELAY_MS = 250;
 
 const ADDITIVE_ONLY_ALLOWLIST = Object.freeze([
   /^projects\/[^/]+(?:\/.*)?$/,
@@ -340,8 +344,8 @@ function reviewBodyHasScopeViolationFinding(reviewBody) {
   return false;
 }
 
-async function ghJson(path, { execFileImpl = execFileAsync } = {}) {
-  const { stdout } = await meteredExecFile(execFileImpl, 'gh', ['api', path], { maxBuffer: 10 * 1024 * 1024 });
+async function ghJson(path, { execFileImpl = execFileAsync, timeout } = {}) {
+  const { stdout } = await meteredExecFile(execFileImpl, 'gh', ['api', path], { maxBuffer: 10 * 1024 * 1024, timeout });
   return JSON.parse(String(stdout || 'null'));
 }
 
@@ -426,24 +430,34 @@ async function fetchOpeningDiff({ owner, repoName, prNumber, pr, commits, execFi
   return { openingHeadSha: null, openingFiles: null };
 }
 
+function commitsMatchHead(pr, commits) {
+  const head = normalizeSha(pr?.head?.sha);
+  return Boolean(head && head === normalizeSha(commits.at(-1)?.sha));
+}
+
 async function fetchMergeBaseFiles({ owner, repoName, pr, commits, execFileImpl, logger }) {
   // The live base ref, not pr.base.sha: a stale base SHA predating the merged base
   // commit would pull the merged-in base content back into the net diff.
   const base = String(pr?.base?.ref || '').trim() || normalizeSha(pr?.base?.sha);
   const head = normalizeSha(pr?.head?.sha);
-  if (!base || !head || !commits.some((commit) => commit?.parents?.length > 1)) return null;
-  try {
-    // Three-dot compare diffs against the merge base; GitHub caps files at 300.
-    const comparison = await ghJson(
-      `repos/${owner}/${repoName}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`,
-      { execFileImpl },
-    );
-    if (!Array.isArray(comparison?.files)) return null;
-    return { files: comparison.files, truncated: comparison.files.length >= 300 };
-  } catch (err) {
-    logger?.warn?.(`[additive-only-scope] merge-base diff unavailable; scanning merge commits in full: ${err?.message || err}`);
-    return null;
+  if (!base || !commitsMatchHead(pr, commits) || !commits.some((commit) => commit?.parents?.length > 1)) return null;
+  // Pin the compare to the confirmed commit-list tip. GitHub caps files at 300.
+  const path = `repos/${owner}/${repoName}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const comparison = await ghJson(path, { execFileImpl, timeout: MERGE_COMPARE_TIMEOUT_MS });
+      if (!Array.isArray(comparison?.files)) return null;
+      return { files: comparison.files, truncated: comparison.files.length >= 300 };
+    } catch (err) {
+      if (attempt === 0 && isTransientGhError(err)) {
+        await delay(MERGE_COMPARE_RETRY_DELAY_MS);
+        continue;
+      }
+      logger?.warn?.(`[additive-only-scope] merge-base diff unavailable; scanning merge commits in full: ${err?.message || err}`);
+      break;
+    }
   }
+  return null;
 }
 
 async function fetchAdditiveOnlyScopeSnapshot({
@@ -454,12 +468,20 @@ async function fetchAdditiveOnlyScopeSnapshot({
 } = {}) {
   const { owner, repoName } = splitRepo(repo);
   const prPath = `repos/${owner}/${repoName}/pulls/${prNumber}`;
-  const [pr, labels, commits, timeline] = await Promise.all([
+  const commitsPath = `${prPath}/commits`;
+  const fetchHeadAndCommits = () => Promise.all([
     ghJson(prPath, { execFileImpl }),
+    fetchPagedGh(repo, commitsPath, { execFileImpl }),
+  ]);
+  const [initialHeadAndCommits, labels, timeline] = await Promise.all([
+    fetchHeadAndCommits(),
     fetchPagedGh(repo, `repos/${owner}/${repoName}/issues/${prNumber}/labels`, { execFileImpl }),
-    fetchPagedGh(repo, `repos/${owner}/${repoName}/pulls/${prNumber}/commits`, { execFileImpl }),
     fetchPagedGh(repo, `repos/${owner}/${repoName}/issues/${prNumber}/timeline`, { execFileImpl }),
   ]);
+  let [pr, commits] = initialHeadAndCommits;
+  if (!commitsMatchHead(pr, commits)) {
+    [pr, commits] = await fetchHeadAndCommits();
+  }
 
   const opening = hasLabel(labels, ADDITIVE_ONLY_LABEL)
     ? { openingHeadSha: null, openingFiles: null }

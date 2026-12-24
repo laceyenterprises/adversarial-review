@@ -354,7 +354,7 @@ function snapshotExecutor({ events = [], openingFiles = [], fail = null, labeled
       calls.push(endpoint);
       if (fail && endpoint.includes(fail)) throw new Error('synthetic lookup failure');
       let data;
-      if (endpoint === 'repos/example/review-service/pulls/57') data = { id: 42, head: { sha: 'later' } };
+      if (endpoint === 'repos/laceyenterprises/review-service/pulls/57') data = { id: 42, head: { sha: 'later' } };
       else if (endpoint.includes('/labels?')) data = labeled ? [{ name: ADDITIVE_ONLY_LABEL }] : [];
       else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'initial' }, { sha: 'later' }];
       else if (endpoint.includes('/timeline?')) data = [];
@@ -379,7 +379,7 @@ function openedEvent(head = 'later', overrides = {}) {
 async function acquire(options) {
   const executor = snapshotExecutor(options);
   const snapshot = await fetchAdditiveOnlyScopeSnapshot({
-    repo: 'example/review-service', prNumber: 57, execFileImpl: executor.execFileImpl,
+    repo: 'laceyenterprises/review-service', prNumber: 57, execFileImpl: executor.execFileImpl,
     logger: { warn() {} },
   });
   return { snapshot, calls: executor.calls, result: evaluateAdditiveOnlyScope(snapshot) };
@@ -391,7 +391,7 @@ test('snapshot classifies the net diff of both opening SHAs, including all openi
   ] });
   assert.equal(result.additiveOnly, false);
   assert.equal(result.finding, null);
-  assert.ok(calls.includes('repos/example/review-service/compare/base...later?per_page=1'));
+  assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/base...later?per_page=1'));
 });
 
 test('snapshot retains enforcement for code pushed after a doc-only opening', async () => {
@@ -417,7 +417,7 @@ test('opening event lookup paginates and ignores other PRs and later actions', a
   });
   assert.equal(result.additiveOnly, false);
   assert.ok(calls.some((endpoint) => endpoint.endsWith('/events?per_page=100&page=2')));
-  assert.ok(calls.includes('repos/example/review-service/compare/base...later?per_page=1'));
+  assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/base...later?per_page=1'));
 });
 
 test('missing, expired, mismatched, rebased or unreadable opening evidence declines derivation', async () => {
@@ -538,6 +538,74 @@ test('snapshot fetches the merge-base diff from the live base ref only for merge
   });
   assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/main...merge?per_page=1'));
   assert.equal(evaluateAdditiveOnlyScope(snapshot).finding, null);
+});
+
+function mergeSnapshotExecutor({ heads, compareFiles = [], compareErrors = [] }) {
+  const calls = [];
+  const compareTimeouts = [];
+  let reads = 0;
+  return {
+    calls,
+    compareTimeouts,
+    execFileImpl: async (_file, args, options) => {
+      const endpoint = args[1];
+      calls.push(endpoint);
+      let data = [];
+      if (endpoint.endsWith('/pulls/57')) data = { head: { sha: heads[reads++] }, base: { ref: 'main' } };
+      else if (endpoint.includes('/labels?')) data = [{ name: ADDITIVE_ONLY_LABEL }];
+      else if (endpoint.includes('/pulls/57/commits?')) data = [{ sha: 'merge', parents: [{}, {}] }];
+      else if (endpoint.includes('/commits/merge?')) data = { files: [{ filename: 'src/merge-edit.mjs' }] };
+      else if (endpoint.includes('/compare/')) {
+        compareTimeouts.push(options.timeout);
+        const error = compareErrors[compareTimeouts.length - 1];
+        if (error) throw new Error(error);
+        data = { files: compareFiles };
+      }
+      return { stdout: JSON.stringify(data) };
+    },
+  };
+}
+
+test('a head race retries the snapshot and compares only the matching merge tip', async () => {
+  const executor = mergeSnapshotExecutor({
+    heads: ['old', 'merge'], compareFiles: [{ filename: 'src/merge-edit.mjs' }],
+  });
+  const snapshot = await fetchAdditiveOnlyScopeSnapshot({
+    repo: 'laceyenterprises/review-service', prNumber: 57, execFileImpl: executor.execFileImpl,
+  });
+  assert.equal(executor.calls.filter((url) => url.includes('/pulls/57/commits?')).length, 2);
+  assert.deepEqual(executor.calls.filter((url) => url.includes('/compare/')), [
+    'repos/laceyenterprises/review-service/compare/main...merge?per_page=1',
+  ]);
+  assert.equal(snapshot.currentHeadSha, 'merge');
+  assert.ok(evaluateAdditiveOnlyScope(snapshot).finding);
+});
+
+test('a persistent head mismatch leaves merge files unfiltered', async () => {
+  const executor = mergeSnapshotExecutor({ heads: ['old', 'still-old'] });
+  const snapshot = await fetchAdditiveOnlyScopeSnapshot({
+    repo: 'laceyenterprises/review-service', prNumber: 57, execFileImpl: executor.execFileImpl,
+  });
+  assert.equal(executor.calls.filter((url) => url.includes('/pulls/57/commits?')).length, 2);
+  assert.equal(executor.compareTimeouts.length, 0);
+  assert.equal(snapshot.mergeBaseFiles, null);
+  assert.ok(evaluateAdditiveOnlyScope(snapshot).finding);
+});
+
+test('only transient merge compare failures retry and each attempt has a timeout', async () => {
+  const timeout = 'net/http: TLS handshake timeout';
+  for (const { errors, attempts, finding } of [
+    { errors: [timeout], attempts: 2, finding: false },
+    { errors: [timeout, timeout], attempts: 2, finding: true },
+    { errors: ['HTTP 404'], attempts: 1, finding: true },
+  ]) {
+    const executor = mergeSnapshotExecutor({ heads: ['merge'], compareErrors: errors });
+    const snapshot = await fetchAdditiveOnlyScopeSnapshot({
+      repo: 'laceyenterprises/review-service', prNumber: 57, execFileImpl: executor.execFileImpl, logger: { warn() {} },
+    });
+    assert.deepEqual(executor.compareTimeouts, Array(attempts).fill(15_000));
+    assert.equal(Boolean(evaluateAdditiveOnlyScope(snapshot).finding), finding);
+  }
 });
 
 test('a post-merge action removed in a merge commit does not license a baseline bump', () => {

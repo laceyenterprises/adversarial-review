@@ -26,8 +26,10 @@ usable net evidence, the final state comes from the unscoped commit lists.
 ## Interface changes
 
 - `fetchAdditiveOnlyScopeSnapshot` returns `mergeBaseFiles` (`{ files, truncated }`
-  or `null`). It makes one extra compare call, and only when a PR commit is a
-  merge commit.
+  or `null`). It retries the metadata and commit list once when their heads
+  disagree. For a PR with a merge commit and matching heads, it compares the
+  live base ref against the confirmed head SHA. The compare retries once
+  after a transient failure, with a timeout on each attempt.
 - `evaluateAdditiveOnlyScope` accepts `mergeBaseFiles`. If that input is
   missing, unreadable or truncated at 300 files, the guard uses the merge
   commit's full file list, which is the old behavior. A truncated merge-commit

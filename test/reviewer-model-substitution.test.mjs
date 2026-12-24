@@ -101,6 +101,7 @@ test('a refusal offering an allowlisted model retries once on it and completes',
   assert.notEqual(calls[1].sessionUuid, calls[0].sessionUuid);
   assert.equal(transfers.length, 1);
   assert.equal(transfers[0].reviewerSessionUuid, calls[1].sessionUuid);
+  assert.equal(transfers[0].modelRefused, true);
   assert.equal(alerts.length, 1);
   assert.match(alerts[0].message, /Retrying once on allowlisted Model B \(High\) \(exact\)/);
   assert.equal(settled.length, 1);
@@ -136,6 +137,7 @@ test('a refusal with no allowlisted model keeps fallback or terminal behavior', 
   const fallback = await run({ canFallback: true, results: [refusal(['Other (High)']), success] });
   assert.equal(fallback.result.ok, true);
   assert.deepEqual(fallback.calls.map(call => call.model), ['gemini', 'claude-code']);
+  assert.equal(fallback.transfers[0].modelRefused, true);
   assert.equal(fallback.calls[1].subjectContext.reviewerModelOverride, undefined);
 });
 

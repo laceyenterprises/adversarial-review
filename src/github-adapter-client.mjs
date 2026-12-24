@@ -733,8 +733,8 @@ async function readAdapterLatestLabelEvent(repo, prNumber, labelName, { currentH
   return { ...event, actor: typeof event.actor === 'string' ? { login: event.actor } : event.actor };
 }
 
-async function readAdapterIssueComments(repo, prNumber, options) {
-  const payload = await runGitHubAdapter('issue-comments', { repo, prNumber }, options);
+async function readAdapterIssueComments(repo, prNumber, { reviewerLogin, ...options } = {}) {
+  const payload = await runGitHubAdapter('issue-comments', { repo, prNumber, reviewerLogin }, options);
   if (!payload) return null;
   const comments = unwrapPayload(payload, 'comments', 'issue-comments');
   if (!Array.isArray(comments)) {

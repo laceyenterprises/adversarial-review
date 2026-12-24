@@ -135,20 +135,36 @@ async function addsCiSurface(git, previous, candidate, path) {
   };
   const after = await read(candidate), before = await read(previous);
   if (after === null || before === null) return true;
-  const fieldsDiffer = (left, right, keys) => keys.some(key => !isDeepStrictEqual(left?.[key], right?.[key]));
-  const steps = job => Array.isArray(job?.steps) ? job.steps : [];
-  const stepExecution = job => steps(job).map(step => [step?.run, step?.uses]);
-  const stepsChanged = (left, right) => steps(left).length > steps(right).length
-    || !isDeepStrictEqual(stepExecution(left), stepExecution(right));
-  if (!workflow) return fieldsDiffer(after.runs, before.runs, ['using', 'main', 'pre', 'post'])
-    || stepsChanged(after.runs, before.runs);
-  return fieldsDiffer(after, before, ['on', 'permissions'])
-    || Object.entries(after.jobs ?? {}).some(([id, job]) => {
-      const previousJob = before.jobs?.[id];
-      return !Object.hasOwn(before.jobs ?? {}, id) || stepsChanged(job, previousJob)
-        || fieldsDiffer(job, previousJob, ['permissions', 'uses'])
-        || fieldsDiffer(job?.strategy, previousJob?.strategy, ['matrix']);
-    });
+  const withoutName = value => {
+    const fields = { ...value };
+    delete fields.name;
+    return fields;
+  };
+  const execution = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const fields = withoutName(value);
+    if (Array.isArray(fields.steps)) {
+      fields.steps = fields.steps.map(step => step && typeof step === 'object' && !Array.isArray(step)
+        ? withoutName(step) : step);
+    }
+    return fields;
+  };
+  const workflowExecution = (value) => {
+    const fields = execution(value);
+    if (fields?.jobs && typeof fields.jobs === 'object' && !Array.isArray(fields.jobs)) {
+      fields.jobs = Object.fromEntries(Object.entries(fields.jobs).map(([id, job]) => [id, execution(job)]));
+    }
+    return fields;
+  };
+  const actionExecution = (value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const fields = withoutName(value);
+    for (const key of ['description', 'author', 'branding']) delete fields[key];
+    if (Object.hasOwn(fields, 'runs')) fields.runs = execution(fields.runs);
+    return fields;
+  };
+  const project = workflow ? workflowExecution : actionExecution;
+  return !isDeepStrictEqual(project(after), project(before));
 }
 
 async function replayScopeBase(git, previousBase, candidateBase, previous) {

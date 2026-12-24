@@ -379,7 +379,8 @@ import { loadEffectiveMergeAuthorityConfig } from '<<ROOT_DIR>>/src/ama/effectiv
 import { execGhWithRetry } from '<<ROOT_DIR>>/src/gh-cli.mjs';
 import { evaluateMergeEligibility } from '<<ROOT_DIR>>/src/ama/merge-eligibility.mjs';
 import { externalContributionBlockReason } from '<<ROOT_DIR>>/src/watcher-title-guardrails.mjs';
-import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems, missingRequiredContexts } from '<<ROOT_DIR>>/src/checks-summary.mjs';
+import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from '<<ROOT_DIR>>/src/checks-summary.mjs';
+import { hasUnreservedMissingRequiredContexts } from '<<ROOT_DIR>>/src/ci-recovery.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { closerReviewProof } from '<<ROOT_DIR>>/src/ama/closer-review-proof.mjs';
@@ -396,10 +397,13 @@ const reviewProofRequired = process.env.HAM_REVIEW_PROOF_REQUIRED === '1';
 const cfg = loadEffectiveMergeAuthorityConfig({ rootDir: '<<ROOT_DIR>>', repo, prNumber });
 // MRQ-20: a declared required context that has not reported reads PENDING.
 const requiredContexts = resolveRequiredCheckContextsFromCfg(cfg, { repository: repo });
+const unreservedMissing = rollup => hasUnreservedMissingRequiredContexts({
+  rootDir: '<<ROOT_DIR>>', repo, prNumber, headSha: expectedHead, rollup, requiredContexts,
+});
 const rollup = await fetchHammerPr(repo, prNumber, { withReviews: snapshot =>
-  reviewProofRequired && (classifyCheckRollup(snapshot.checks || [], { requiredContexts }) === 'SUCCESS'
-    || missingRequiredContexts(snapshot.checks, requiredContexts).length > 0)
-    && snapshot.state === 'OPEN' && snapshot.headSha === expectedHead,
+  reviewProofRequired && snapshot.state === 'OPEN' && snapshot.headSha === expectedHead
+    && (classifyCheckRollup(snapshot.checks || [], { requiredContexts }) === 'SUCCESS'
+      || unreservedMissing(snapshot.checks)),
 });
 const checks = Array.isArray(rollup.checks)
   ? rollup.checks
@@ -443,7 +447,7 @@ const state = String(rollup.state || '').toUpperCase();
 const open = state === 'OPEN';
 const missing = open && headMatches && rollup.isDraft === false && rollup.title?.trim()
   && cfg?.autonomousMergeExecutionEnabled !== false && !isMergeDisabledForRepository(cfg, repo)
-  && missingRequiredContexts(rollup.checks ?? rollup.statusCheckRollup, requiredContexts).length > 0;
+  && unreservedMissing(checks);
 // MSM-02: checks, mergeability and head matching use the shared predicate.
 // The shell holds the lease and ama-check established the verdict upstream.
 // HAMLATEAUDIT-01 also rechecks that verdict's review evidence here: unchanged

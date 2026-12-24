@@ -302,7 +302,9 @@ threshold (900-second nominal), never a refusal deadline. One informational noti
 is delivered after that threshold. Head movement, terminal PR or exhausted ceilings
 produce `refused` intent and a visible explanation. Notice failures remain durable
 delivery debt. A positively unstarted runtime launch returns its own consumed intent
-to pending under its session CAS without spending a review attempt. While an intent
+to pending under its session CAS without spending a review attempt. A model
+refusal followed by an unstarted replacement settles the intent as refused and
+the review row as failed. While an intent
 is queued or running, only configured bots' strictly superseded Request changes are
 dismissed through SVD-02 after a live head/state refresh; unreadable state defers
 dismissal, and moved/closed requests settle even during capacity holds.

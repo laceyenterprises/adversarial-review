@@ -584,14 +584,22 @@ Before claiming a finding that cites any path under `projects/<slug>/`, the
 collector uses the hammer's liveness resolver against the repository's default
 branch. Every cited pack needs a conclusive inactive verdict.
 `finding_backlog.live_pack_deferred`
-defaults to `0` and is set to `1` when a claim defers the finding. Deferred
-findings stay unowned and eligible after the merge-age window expires.
-Files directly under `projects/` have no pack slug and require no liveness
-verdict. Previously deferred root-level findings remain eligible for claim
+defaults to `0`, is set to `1` when a claim defers the finding and clears on
+assignment. Deferred findings stay unowned and eligible after the merge-age
+window expires. Bare pack names and citations wrapped in Markdown are checked.
+Ambiguous pack citations defer until they can be classified. Files directly
+under `projects/` have no pack slug and require no liveness verdict. Previously deferred root-level findings remain eligible for claim
 after the usual merge-age window.
 `finding_batches.deferred_findings_json` is a nullable snapshot of the same
 repository's deferred finding IDs and paths. Both worker prompts use it, and
 the publication prompt asks the publisher to include the list in the PR body.
+The pass summary reports deferrals by repository and separates live from
+unclassified findings, including when no batch forms. Resolver logs group
+unclassified packs by reason. On scan deadline, the next scheduled pass resumes
+near the first unread pack in that repository. The cursor is process-local.
+An active fleet stop skips pack reads, keeps pack-dependent repositories
+unclaimed and leaves the pass due. Repositories with no pack-dependent
+findings can still record local claims during the stop.
 
 After its ordinary poll, the watcher checks whether a findings batch pass is due.
 Each pass claims, submits, collects and publishes. Passes run hourly by default,
@@ -872,7 +880,10 @@ is 0. `review:findings_backlog_overdue` enters the existing
 pipeline-health/Sentinel findings path when the oldest batchable finding exceeds
 `ADVERSARIAL_FINDINGS_BACKLOG_MAX_AGE_MS` (default 172800000, 48 hours).
 It also fires whenever `outOfWindow > 0`, so ordinary merge-time enrollments
-remain visible after a stalled runner misses their first-claim window. Operator
+remain visible after a stalled runner misses their first-claim window. Pending
+live-pack deferrals are excluded from both criteria and have separate
+`livePackDeferredCount`, `oldestLivePackDeferredAt` and
+`oldestLivePackDeferredAgeMs` fields. Operator
 batch backfill can reclaim released findings regardless of age; never-claimed
 out-of-window findings can use an explicit consensus-validated manifest or an
 operator expiry disposition, including ungraded findings:
@@ -888,7 +899,8 @@ repeat with `--apply`. Each invocation reselects under an immediate transaction,
 so concurrent claims retain their owner. Only automatic, merged-source,
 never-claimed, unassigned, unresolved rows outside the configured window are
 eligible, including unknown merge times. Selected and released work is excluded.
-Apply retains every source/backlog record, writes `outcome='dropped'` and
+Live-pack deferrals require `--include-live-pack-deferred` and a capture older
+than the same configured cutoff. Apply retains every source/backlog record, writes `outcome='dropped'` and
 `reason='out-of-window: <rationale>'`, and uses the existing `resolved_at`
 transition trigger. It makes no correctness grade, batch, release or paid
 dispatch. Repeated bounded invocations clear the expired count and its alert;

@@ -55,9 +55,11 @@ the excluded paths for the author lane.
 
 Both hammer remediation transports protect `.github/` paths outside the
 original PR diff. For in-diff edits, they check exact file citations from
-applicable review findings. A new workflow job or an increase in steps
-requires a blocking citation. The publisher refuses an in-diff addition
-without that evidence with `remediation-ci-surface-added-without-citing-finding`.
+applicable review findings. Execution changes require a blocking citation.
+This includes deleting jobs, changing step inputs or conditions, and changing
+Docker action images or arguments. Display-name-only edits use the ordinary
+file citation. The publisher returns `remediation-ci-surface-added-without-citing-finding`
+when execution changes lack a blocking citation.
 When the base moves, the hammer uses a Git replay of the previous PR onto the
 candidate's base to identify inherited changes. Conflicted workflow paths
 still require review evidence. The existing reduction path applies to
@@ -6204,9 +6206,11 @@ A later eligible pass can retry that workflow once on the exact head. The
 exclusive retry claim consumes the budget before transport, including if the
 worker stops before sending the request. A second 403 leaves ordinary check
 observation in charge. Acknowledged starts and ambiguous failures keep their
-reservations across passes and closers. The daemon and certified park read these reservations before
-entering the merge lease path. Queue v2 skips dispatch evaluation when every
-missing context is reserved on the candidate. Ordinary check observation
+reservations across passes and closers. The daemon and certified park read these
+reservations before entering the merge lease path. The hammer and Queue v2 skip
+dispatch evaluation when every missing context is reserved on the candidate.
+The daemon checks the workflow-start hold before taking a lease solely to
+start a missing workflow, then rechecks the hold before dispatch. Ordinary check observation
 continues on all paths. A head with a reported check, such as `leak-scan`, is outside
 the separate zero-CI close/reopen recovery.
 

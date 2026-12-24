@@ -332,6 +332,7 @@ async function resolveSpecEditPackLiveness({
   headRef,
   changedPaths = null,
   plannedSpecPaths = [],
+  startAfterSlug,
   execFileImpl = execFileAsync,
   env,
   logger,
@@ -355,6 +356,8 @@ async function resolveSpecEditPackLiveness({
   const paths = changedPaths ?? await listPrFilesImpl(repo, prNumber);
   const specPaths = [...paths, ...plannedSpecPaths].filter((path) => SPEC_FILE_RE.test(path));
   const slugs = [...touchedPacksFromPaths(specPaths).keys()];
+  const resume = startAfterSlug === undefined ? -1 : slugs.findIndex(slug => slug.localeCompare(startAfterSlug) > 0);
+  if (resume > 0) slugs.push(...slugs.splice(0, resume));
   let listing;
   const listPackJson = () => (listing ??= listBasePlanPathsImpl(repo, baseRef, { pathRe: PACK_JSON_RE }));
   const readBasePlansImpl = basePlanReader({

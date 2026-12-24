@@ -3015,7 +3015,7 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
       sources[spawnUrl] = `
         import * as actual from '${spawnUrl}?actual';
         export * from '${spawnUrl}?actual';
-        export async function spawnReviewer(args) {
+        export async function spawnReviewer(args = {}) {
           if (args.prNumber !== 101) return actual.spawnReviewer(args);
           if (${JSON.stringify(lateLaunchMode)} === 'quota-refusal') return actual.spawnReviewer({
             ...args, readReviewerQuotaDecisionImpl: async () => ({
@@ -4741,7 +4741,7 @@ function seatIdleSynthetic(source) {
     .replaceAll("name: 'adversarial-review'", "name: 'review-fixture'");
 }
 
-for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split']) {
+for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held']) {
   test(`RETRIGGERDEDUP-01: real poll preserves same-head dedup and explicit intent (${mode})`, () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-explicit-intent-'));
     try {
@@ -4775,6 +4775,21 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
           "export function shouldPauseReviewerModel() { return { paused: Boolean(globalThis.explicitCredentialHold), reason: 'synthetic-credential-hold' }; }");
       loader = loader.replace('export async function load(url, context, nextLoad) {', `
         export async function load(url, context, nextLoad) {
+          if (${JSON.stringify(mode === 'spawn-model-fallback-held')} && url === ${JSON.stringify(fileUrl('src', 'reviewer-spawn-settle.mjs'))}) {
+            const result = await nextLoad(url, context);
+            result.source = String(result.source).replace('async function spawnReviewer(args = {}) {', \`
+              async function spawnReviewer(args = {}) {
+                if (args.prNumber === 101) {
+                  globalThis.primaryReviewRuns = (globalThis.primaryReviewRuns || 0) + 1;
+                  args.onReviewerPgid({ pgid: null });
+                  const reviewerSessionUuid = randomUUID();
+                  args.onGeminiQuotaFallback({ reviewerModel: args.reviewerModel, reviewerSessionUuid, modelRefused: true });
+                  const hold = { ok: false, failureClass: 'reviewer-account-held', reviewerSessionUuid };
+                  args.onPostOperationSettled?.(hold);
+                  return hold;
+                }\`);
+            return result;
+          }
           if (url === ${JSON.stringify(fileUrl('src', 'watcher.mjs'))}) {
             const result = await nextLoad(url, context);
             result.source = String(result.source).replace(
@@ -4845,6 +4860,13 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
             db.prepare("UPDATE reviewed_prs SET review_status='pending',reviewer_session_uuid=NULL WHERE pr_number=101").run();
             await pollOnce(octokit,pollOptions);
             assert.equal(spawns().length,1,'consumed request must never authorize a second dispatch');
+          } else if (${JSON.stringify(mode)} === 'spawn-model-fallback-held') {
+            assert.equal(globalThis.primaryReviewRuns, 1);
+            assert.equal(receipt().state, 'refused');
+            assert.equal(receipt().reason, 'reviewer-dispatch-failed');
+            assert.equal(db.prepare('SELECT review_status FROM reviewed_prs WHERE pr_number=101').pluck().get(), 'failed');
+            await pollOnce(octokit, pollOptions);
+            assert.equal(globalThis.primaryReviewRuns, 1);
           } else {
             assert.ok(${mode.startsWith('spawn-') ? 'spawns().length >= 1' : 'spawns().length === 0'});
             if (${JSON.stringify(mode.startsWith('spawn-'))}) {
@@ -4885,7 +4907,7 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
       const result = spawnSync(process.execPath,
         ['--no-warnings', '--import', pathToFileURL(registerPath).href, runnerPath],
         { cwd: REPO_ROOT, encoding: 'utf8', env: fixtureEnv({
-          ...env, ...(mode === 'spawn-held-split' ? { ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: 'true' } : {}),
+          ...env, ...(['spawn-held-split', 'spawn-model-fallback-held'].includes(mode) ? { ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: 'true' } : {}),
         }), timeout: 30_000 });
       assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
     } finally { rmSync(tmp, { recursive: true, force: true }); }

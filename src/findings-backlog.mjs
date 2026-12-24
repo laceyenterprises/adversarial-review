@@ -177,11 +177,16 @@ export function summarizeFindingBacklog(db, now = Date.now(), { maxAgeMs } = {})
     // retry progress remains unavailable.
     const requeue = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('finding_batches') WHERE name='released_at'").get());
     const livePackDeferral = Boolean(db.prepare("SELECT 1 FROM pragma_table_info('finding_backlog') WHERE name='live_pack_deferred'").get());
+    const deferred = livePackDeferral ? db.prepare(`SELECT count(*) AS livePackDeferredCount,
+      min(captured_at) AS oldestLivePackDeferredAt FROM finding_backlog
+      WHERE ${backlogScope}outcome IS NULL AND batch_id IS NULL AND live_pack_deferred=1`).get()
+      : { livePackDeferredCount: 0, oldestLivePackDeferredAt: null };
     const batchable = db.prepare(`SELECT count(*) AS batchableCount,min(b.captured_at) AS oldestBatchableAt
       FROM finding_backlog b JOIN reviewed_prs r USING(repo,pr_number)
       WHERE ${selectionScope ? 'b.manifest_sha256 IS NULL AND ' : ''}b.outcome IS NULL AND r.pr_state='merged'
         AND (b.batch_id IS NOT NULL OR ${requeue ? 'b.batch_attempts > 0 OR ' : ''}
-          ${livePackDeferral ? 'b.live_pack_deferred=1 OR ' : ''}julianday(r.merged_at) >= julianday(?))`).get(cutoff);
+          julianday(r.merged_at) >= julianday(?))
+        ${livePackDeferral ? 'AND (b.batch_id IS NOT NULL OR b.live_pack_deferred=0)' : ''}`).get(cutoff);
     const excluded = db.prepare(`SELECT (SELECT count(*)
       FROM finding_backlog b JOIN reviewed_prs r USING(repo,pr_number)
       WHERE ${selectionScope ? 'b.manifest_sha256 IS NULL AND ' : ''}b.outcome IS NULL
@@ -243,7 +248,9 @@ export function summarizeFindingBacklog(db, now = Date.now(), { maxAgeMs } = {})
       FROM finding_batches a WHERE completed_at IS NULL AND released_at IS NULL AND json_valid(hold_json)
         AND error IS json_extract(hold_json,'$.error') AND json_extract(hold_json,'$.reason') IS NOT NULL
       ORDER BY heldAt,batch_id`).all() : [];
-    return { available: true, areas, ...open, ...batchable, ...excluded, unbatchedCount: open.unbatchedCount || 0,
+    return { available: true, areas, ...open, ...batchable, ...excluded, ...deferred,
+      oldestLivePackDeferredAgeMs: deferred.oldestLivePackDeferredAt
+        ? Math.max(0, now - Date.parse(deferred.oldestLivePackDeferredAt)) : 0, unbatchedCount: open.unbatchedCount || 0,
       oldestOpenAgeMs: open.oldestOpenAt ? Math.max(0, now - Date.parse(open.oldestOpenAt)) : 0,
       oldestBatchableAgeMs: batchable.oldestBatchableAt ? Math.max(0, now - Date.parse(batchable.oldestBatchableAt)) : 0,
       perDay, rates, batchErrors, progress, selectedBacklog, heldBatches,
@@ -253,12 +260,12 @@ export function summarizeFindingBacklog(db, now = Date.now(), { maxAgeMs } = {})
 
 // Operator disposition only: preserve the source observation, queue identity
 // and terminal timestamp. Never release an owner or consume retry/selected work.
-export function retireExpiredFindings(db, { repo, reason, limit = 100, apply = false,
+export function retireExpiredFindings(db, { repo, reason, limit = 100, apply = false, includeLivePackDeferred = false,
   now = Date.now(), maxAgeMs = findingBacklogMaxAgeMs() } = {}) {
   if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)
     || typeof reason !== 'string' || !reason.trim() || /[\r\n]/.test(reason) || reason.length > 1200
     || !Number.isSafeInteger(limit) || limit < 1 || limit > 500
-    || typeof apply !== 'boolean'
+    || typeof apply !== 'boolean' || typeof includeLivePackDeferred !== 'boolean'
     || !Number.isFinite(now) || !Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) {
     throw Error('invalid expired finding disposition');
   }
@@ -267,10 +274,11 @@ export function retireExpiredFindings(db, { repo, reason, limit = 100, apply = f
   const retire = db.transaction(() => {
     const findings = db.prepare(`SELECT b.finding_id FROM finding_backlog b
       JOIN reviewed_prs r USING(repo,pr_number)
-      WHERE b.repo=? AND b.outcome IS NULL AND b.batch_id IS NULL
-        AND b.batch_attempts=0 AND b.live_pack_deferred=0 AND b.manifest_sha256 IS NULL AND r.pr_state='merged'
-        AND (julianday(r.merged_at) IS NULL OR julianday(r.merged_at) < julianday(?))
-      ORDER BY b.captured_at,b.finding_id LIMIT ?`).all(repo, cutoff, limit).map(row => row.finding_id);
+      WHERE b.repo=@repo AND b.outcome IS NULL AND b.batch_id IS NULL
+        AND b.batch_attempts=0 AND b.manifest_sha256 IS NULL AND r.pr_state='merged'
+        AND (b.live_pack_deferred=0 OR (@includeLivePackDeferred=1 AND julianday(b.captured_at) < julianday(@cutoff)))
+        AND (julianday(r.merged_at) IS NULL OR julianday(r.merged_at) < julianday(@cutoff))
+      ORDER BY b.captured_at,b.finding_id LIMIT @limit`).all({ repo, cutoff, limit, includeLivePackDeferred: Number(includeLivePackDeferred) }).map(row => row.finding_id);
     if (apply) db.prepare(`UPDATE finding_backlog SET outcome='dropped',reason=?
       WHERE finding_id IN (SELECT value FROM json_each(?))`).run(disposition, JSON.stringify(findings));
     return { applied: apply, findings, retired: apply ? findings.length : 0, reason: disposition, cutoff };

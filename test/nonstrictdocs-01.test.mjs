@@ -92,6 +92,11 @@ test('a clean review authorizes in-scope uncited canonical docs with a named obl
   assert.equal(check(clean, { ...docs, path: 'src/example.mjs' }).reason, 'code-repair-invalid');
   assert.equal(check(clean, { ...docs, editKind: 'defer' }).reason, 'edit-kind-invalid');
   assert.equal(check(clean, { ...docs, startLine: 0 }).reason, 'edit-location-invalid');
+  for (const path of [undefined, '']) {
+    const result = check(clean, { ...docs, path });
+    assert.equal(result.reason, 'edit-location-invalid');
+    assert.equal(editPlanExitCode(result), 21);
+  }
 });
 
 test('non-strict: required-ci and conflict repairs are unchanged', () => {

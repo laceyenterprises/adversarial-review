@@ -108,13 +108,14 @@ export function checkHammerEditPlan(review, plan, { strictNonBlockingRemediation
   }
   if (plan.kind === undefined && plan.findingNumber === undefined && plan.codeRepair === 'canonical-docs'
     && plan.requiredCiRepair !== true) {
-    if (!['schema', 'interface', 'state-smoke', 'migration'].includes(plan.documentationObligation)
-      || !isCanonicalDocsPath(plan.path)) return reject('code-repair-invalid',
+    if (!['schema', 'interface', 'state-smoke', 'migration'].includes(plan.documentationObligation)) return reject('code-repair-invalid',
       'Name the mandate 2c documentation obligation and an eligible canonical documentation path.');
     if (plan.editKind !== 'author-lines') return reject('edit-kind-invalid',
       'Use author-lines for uncited canonical documentation repairs.');
     if (!locationValid()) return reject('edit-location-invalid',
       'Supply a nonempty path and integer reviewed coordinates 1 <= startLine <= endLine.');
+    if (!isCanonicalDocsPath(plan.path)) return reject('code-repair-invalid',
+      'Name an eligible canonical documentation path.');
     return { action: 'allow', reason: 'in-place-repair' };
   }
   if (!['blocking', 'non-blocking'].includes(plan.kind)

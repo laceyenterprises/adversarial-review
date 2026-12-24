@@ -9037,6 +9037,29 @@ test('consumeNextFollowUpJob dispatches gemini through broker-backed hq without 
   }
 });
 
+test('a direct HQ dispatch persists the checkout selected within an aliased worker slot', async t => {
+  const { resolveHqWorkerWorkspace } = await import('../src/remediation-hq-dispatch.mjs');
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'direct-hq-workspace-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const { claimed } = makeQueuedJob(rootDir, { prNumber: 72 });
+  const hqRoot = path.join(rootDir, 'hq');
+  const alias = path.join(rootDir, 'hq-alias');
+  const slot = path.join(hqRoot, 'workers', 'fixture-worker');
+  const checkout = path.join(slot, 'service');
+  mkdirSync(path.join(checkout, '.git'), { recursive: true });
+  symlinkSync(hqRoot, alias, 'dir');
+  const { replyPath } = prepareCanonicalReply(rootDir, claimed.job, { hqRoot: alias });
+  const worker = { dispatchMode: 'hq', dispatchId: 'dispatch_fixture', workerClass: 'remediator-gemini' };
+  await withHqRootEnv(alias, async () => {
+    const workspaceDir = await resolveHqWorkerWorkspace({ worker,
+      execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'queued', workspacePath: slot, repo: checkout }) }) });
+    assert.equal(workspaceDir, checkout);
+    const { job } = markFollowUpJobSpawned({ jobPath: claimed.jobPath, spawnedAt: '2026-04-21T10:01:00.000Z',
+      worker: { ...worker, workspaceDir, workspaceRoot: path.dirname(workspaceDir), replyPath } });
+    assert.equal(buildReconciliationPaths(rootDir, job).workspaceDir, checkout);
+  });
+});
+
 test('KB HQ reconciliation rejects absolute workspaces outside the allowed roots', async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), 'kb-remediation-reconcile-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

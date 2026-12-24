@@ -127,7 +127,8 @@ function hasBatchMarker(body, batchId) {
 const FINDING_PRIORITY_SQL = `CASE lower(coalesce(json_extract(f.finding_json,'$.severity'),json_extract(f.finding_json,'$.category'),''))
         WHEN 'critical' THEN 0 WHEN 'p0' THEN 0 WHEN 'high' THEN 1 WHEN 'p1' THEN 1
         WHEN 'medium' THEN 2 WHEN 'p2' THEN 2 WHEN 'low' THEN 3 WHEN 'p3' THEN 3 ELSE 4 END`;
-const PROJECT_PACK_PATH = /(?:^|[\s,;`"'([{])(?:\.\/)*projects\/(?!\.{1,2}\/)([^/\s,;`"'()[\]{}]+)\//g;
+const PROJECT_PATH_PREFIX = /(?<![\w./-])(?:\.\/)*projects\//giu;
+const PROJECT_PACK_SLUG = /^([\w.-]+)(\/|(?=$|[\s,;`"'()[\]{}<>*:]))/u;
 
 // Bound host subprocess provisioning independently of HQ worker admission.
 const MAX_LIVE_FINDING_BATCH_CONCURRENCY = 8;
@@ -181,10 +182,16 @@ function recentlyClaimedRepos(db, windowStart) {
 }
 
 function findingPackSlugs(row) {
-  return [...String(row.file ?? '').matchAll(PROJECT_PACK_PATH)].map(match => match[1]);
+  const file = String(row.file ?? '');
+  return [...file.matchAll(PROJECT_PATH_PREFIX)].flatMap(prefix => {
+    const match = PROJECT_PACK_SLUG.exec(file.slice(prefix.index + prefix[0].length));
+    if (!match || match[1] === '.' || match[1] === '..') return [null];
+    // A bare filename like projects/README.md is rooted in projects/, outside any pack.
+    return match[2] || !match[1].includes('.') ? [match[1]] : [];
+  });
 }
 
-async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs, readPackLiveness, env, logger }) {
+async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs, readPackLiveness, env, logger, packScanCursors }) {
   const file = db.prepare('SELECT file FROM review_findings WHERE finding_id=?').pluck();
   const candidates = manifest
     ? [...validateFindingManifest(db, manifest).values()].map(row => ({ ...row, file: file.get(row.finding_id) }))
@@ -193,17 +200,36 @@ async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs
   const repos = new Map();
   for (const row of candidates) {
     if (recent.has(row.repo)) continue;
-    for (const slug of findingPackSlugs(row)) {
+    for (const slug of findingPackSlugs(row).filter(Boolean)) {
       if (!repos.has(row.repo)) repos.set(row.repo, new Set());
       repos.get(row.repo).add(`projects/${slug}/SPEC.md`);
     }
   }
   const inactivePacks = new Map();
+  const livePacks = new Map();
+  for (const repo of packScanCursors.keys()) {
+    if (!repos.has(repo) && !recent.has(repo)) packScanCursors.delete(repo);
+  }
   for (const [repo, paths] of repos) {
     try {
-      const verdicts = await readPackLiveness({ repo, plannedSpecPaths: [...paths], env, logger });
+      const verdicts = await readPackLiveness({ repo, plannedSpecPaths: [...paths], env, logger,
+        startAfterSlug: packScanCursors.get(repo) });
       if (!Array.isArray(verdicts)) continue;
       inactivePacks.set(repo, new Set(verdicts.filter(pack => pack.live === false).map(pack => pack.slug)));
+      livePacks.set(repo, new Set(verdicts.filter(pack => pack.live === true).map(pack => pack.slug)));
+      const unknown = verdicts.filter(pack => pack.live == null);
+      if (unknown.length) {
+        const counts = {};
+        for (const pack of unknown) {
+          const reason = /^[a-z-]{1,60}$/u.test(pack.reason) ? pack.reason : 'unavailable';
+          counts[reason] = (counts[reason] ?? 0) + 1;
+        }
+        logger.warn?.(`[findings-batch] unclassified packs for ${repo}: ${JSON.stringify(counts)}`);
+        if (unknown.some(pack => pack.reason === 'plan-scan-deadline') && verdicts.length) {
+          const firstUnread = verdicts.findIndex(pack => pack.reason === 'plan-scan-deadline');
+          packScanCursors.set(repo, verdicts[Math.max(0, firstUnread - 1)].slug);
+        }
+      }
     } catch (error) {
       const reason = error?.code === 'DEFAULT_BRANCH_SHA_UNAVAILABLE' ? 'default branch SHA unavailable'
         : error?.timedOut || error?.killed || error?.code === 'ETIMEDOUT' ? 'liveness read timed out'
@@ -211,10 +237,10 @@ async function readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs
       logger.warn?.(`[finding-batch] pack liveness unavailable for ${repo}: ${reason}`);
     }
   }
-  return inactivePacks;
+  return { inactivePacks, livePacks };
 }
 
-async function readDefaultBranchPackLiveness({ repo, plannedSpecPaths, env, logger }) {
+async function readDefaultBranchPackLiveness({ repo, plannedSpecPaths, env, logger, startAfterSlug }) {
   // Before there is a PR, pin the repository's default branch for the hammer's resolver.
   const { stdout } = await execGhWithRetry({ env, log: logger, args: ['api', `repos/${repo}/commits/HEAD`, '--jq', '.sha'],
     timeoutMs: loadAwareTimeoutMs(15_000) });
@@ -222,7 +248,7 @@ async function readDefaultBranchPackLiveness({ repo, plannedSpecPaths, env, logg
   if (!/^[a-f0-9]{40}$/i.test(baseRef)) {
     throw Object.assign(new Error('default branch SHA unavailable'), { code: 'DEFAULT_BRANCH_SHA_UNAVAILABLE' });
   }
-  return resolveSpecEditPackLiveness({ repo, baseRef, changedPaths: [], plannedSpecPaths, env, logger });
+  return resolveSpecEditPackLiveness({ repo, baseRef, changedPaths: [], plannedSpecPaths, env, logger, startAfterSlug });
 }
 
 // Immediate assignment is the CAS: every open finding gets one durable owner,
@@ -234,7 +260,7 @@ async function readDefaultBranchPackLiveness({ repo, plannedSpecPaths, env, logg
 // already has a non-manifest batch claimed within intervalMs. The check reads
 // finding_batches inside the claim transaction, so it holds across restarts.
 export function claimFindingBatches(db, day, { batchSize = 100, manifest = null, readConsensus = readRemediationConsensus,
-  now = Date.now(), env = process.env, maxAgeMs, intervalMs, inactivePacks } = {}) {
+  now = Date.now(), env = process.env, maxAgeMs, intervalMs, inactivePacks, livePacks, deferredCounts, skipPackRepos = false } = {}) {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw Error('invalid batchSize');
   // Manifest claims ignore the automatic clock, so a bad `now` only affects the
   // stored timestamp there; scheduled claims reject it below.
@@ -267,15 +293,27 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
       ORDER BY p.body_captured_at,c.note_id`).all(cutoff);
     // Repositories already claimed inside the window wait for the next one.
     const claimedRecently = recentlyClaimedRepos(db, windowStart);
+    // A stopped pass can still claim repositories that need no pack reads.
+    // Do not open a claim window for only part of an unscanned repository.
+    const unscannedRepos = skipPackRepos
+      ? new Set(pending.filter(row => findingPackSlugs(row).length).map(row => row.repo)) : null;
     const groups = new Map();
     const deferred = new Map();
     const markDeferred = db.prepare('UPDATE finding_backlog SET live_pack_deferred=1 WHERE finding_id=? AND live_pack_deferred=0');
-    for (const row of [...pending, ...notes].filter(row => !claimedRecently.has(row.repo)).sort((a, b) => a.priority - b.priority
-      || a.captured_at.localeCompare(b.captured_at)
-      || String(a.finding_id || a.note_id).localeCompare(String(b.finding_id || b.note_id)))) {
+    for (const row of [...pending, ...notes].filter(row => !claimedRecently.has(row.repo) && !unscannedRepos?.has(row.repo))
+      .sort((a, b) => a.priority - b.priority
+        || a.captured_at.localeCompare(b.captured_at)
+        || String(a.finding_id || a.note_id).localeCompare(String(b.finding_id || b.note_id)))) {
       const packs = inactivePacks?.get(row.repo);
-      if (findingPackSlugs(row).some(slug => !packs?.has(slug))) {
+      const slugs = findingPackSlugs(row);
+      if (slugs.some(slug => slug === null || !packs?.has(slug))) {
         markDeferred.run(row.finding_id);
+        if (deferredCounts) {
+          const counts = deferredCounts.get(row.repo) ?? { repo: row.repo, live: 0, unclassified: 0 };
+          const bucket = slugs.some(slug => livePacks?.get(row.repo)?.has(slug)) ? 'live' : 'unclassified';
+          counts[bucket]++;
+          deferredCounts.set(row.repo, counts);
+        }
         if (!deferred.has(row.repo)) deferred.set(row.repo, []);
         const file = row.file.replaceAll('`', '').trim().replace(/^(\.\/)+/, '');
         deferred.get(row.repo).push({ findingId: row.finding_id, file });
@@ -305,7 +343,7 @@ export function claimFindingBatches(db, day, { batchSize = 100, manifest = null,
         .run(batchId, repo, area, day, manifest?.sha256 ?? null, claimedAt,
           deferred.has(repo) ? JSON.stringify(deferred.get(repo)) : null);
       for (const row of rows) {
-        if (row.finding_id) db.prepare('UPDATE finding_backlog SET batch_id=?,manifest_sha256=? WHERE finding_id=? AND batch_id IS NULL')
+        if (row.finding_id) db.prepare('UPDATE finding_backlog SET batch_id=?,manifest_sha256=?,live_pack_deferred=0 WHERE finding_id=? AND batch_id IS NULL')
           .run(batchId, manifest?.sha256 ?? null, row.finding_id);
         else db.prepare('UPDATE finding_batch_notes SET batch_id=? WHERE note_id=? AND batch_id IS NULL')
           .run(batchId, row.note_id);
@@ -1151,7 +1189,8 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   batchSize = findingBatchOptions(env).batchSize, concurrency = 1, now = Date.now(),
   publishReceiptGraceMs = findingBatchOptions(env).publishReceiptGraceMs,
   timeoutMs = findingBatchOptions(env).timeoutMs, manifest = null, readConsensus = readRemediationConsensus,
-  intervalMs = findingBatchOptions(env).intervalMs, readPackLiveness = readDefaultBranchPackLiveness }) {
+  intervalMs = findingBatchOptions(env).intervalMs, readPackLiveness = readDefaultBranchPackLiveness,
+  packScanCursors = new Map() }) {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw Error('invalid concurrency');
   if (!Number.isSafeInteger(publishReceiptGraceMs) || publishReceiptGraceMs < 1) throw Error('invalid publishReceiptGraceMs');
   // Preserve the caller's injected clock origin, but date each submission when
@@ -1159,14 +1198,18 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
   const startedAt = Date.now();
   const publicationNow = () => now + Math.max(0, Date.now() - startedAt);
   if (resolutionOnly && manifest !== null) validateFindingManifest(db, manifest);
+  let stopped = Boolean(fleetStopReason({ env, logger }));
+  const deferredCounts = new Map();
   if (!resolutionOnly) {
     const maxAgeMs = findingBatchOptions(env).maxAgeMs;
-    const inactivePacks = await readFindingPackLiveness(db, { manifest, now, intervalMs, maxAgeMs, readPackLiveness, env, logger });
-    claimFindingBatches(db, day, { batchSize, manifest, readConsensus, now, intervalMs, maxAgeMs, inactivePacks });
+    const { inactivePacks, livePacks } = stopped ? {} : await readFindingPackLiveness(db, {
+      manifest, now, intervalMs, maxAgeMs, readPackLiveness, env, logger, packScanCursors,
+    });
+    claimFindingBatches(db, day, { batchSize, manifest, readConsensus, now, intervalMs, maxAgeMs, inactivePacks,
+      livePacks, deferredCounts, skipPackRepos: stopped });
   }
   const queue = db.prepare('SELECT * FROM finding_batches WHERE completed_at IS NULL AND released_at IS NULL ORDER BY rowid').all()
     .filter(batch => manifest === null || batch.manifest_sha256 === manifest.sha256);
-  let stopped = false;
   const needsOperator = new Map();
   let kbPolicy;
   const reportHold = (batch, reason) => {
@@ -1474,7 +1517,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
     stuck.set(reason, group);
   }
   const open = db.prepare('SELECT count(*) AS n FROM finding_backlog WHERE outcome IS NULL').get().n;
-  logger.info?.(`[findings-batch] summary ${JSON.stringify({ openFindings: open, stuckBatches: [...stuck.values()] })}`);
+  logger.info?.(`[findings-batch] summary ${JSON.stringify({ openFindings: open, deferredByRepo: [...deferredCounts.values()], stuckBatches: [...stuck.values()] })}`);
   return { completed: !stopped };
 }
 
@@ -1482,6 +1525,7 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
 // each repository's claim window independently. Startup failures and fleet
 // stops leave the pass due so the next watcher poll can retry.
 export function createFindingBatchTicker(options) {
+  const packScanCursors = new Map();
   let nextPass = 0;
   let running = false;
   return { async tick(now = Date.now()) {
@@ -1489,7 +1533,7 @@ export function createFindingBatchTicker(options) {
     running = true;
     try {
       const intervalMs = options.intervalMs ?? findingBatchOptions(options.env).intervalMs;
-      const { completed } = await runFindingBatches({ ...options, resolutionOnly: false, now, intervalMs,
+      const { completed } = await runFindingBatches({ ...options, resolutionOnly: false, now, intervalMs, packScanCursors,
         concurrency: liveFindingBatchConcurrency(options.concurrency ?? findingBatchOptions(options.env).concurrency),
         day: new Date(now).toISOString().slice(0, 10) });
       if (completed) nextPass = now + Math.min(3600000, intervalMs);

@@ -204,7 +204,7 @@ test('daemon starts a missing required workflow under the lease and waits for gr
   const pending = { action: 'wait-for-CI', reason: 'checks-pending' };
   const leakScan = { name: 'leak-scan', conclusion: 'SUCCESS' };
   const unit = conclusion => ({ name: 'unit-tests', status: 'COMPLETED', conclusion });
-  const attempt = async ({ head = HEAD, checks = [leakScan], liveHead = head, nextAction = pending } = {}) => {
+  const attempt = async ({ head = HEAD, checks = [leakScan], liveHead = head, nextAction = pending, canStartMissingWorkflowsImpl } = {}) => {
     const liveGate = greenGate({ candidateHead: head, requiredChecks: checks });
     const h = makeHarness({ liveGate: { ...liveGate, candidateHead: liveHead } });
     const lease = { leaseId: 'leased', repo: 'o/r', base: 'main', holderPr: 7, holderHead: head };
@@ -212,13 +212,19 @@ test('daemon starts a missing required workflow under the lease and waits for gr
     const acquire = t.mock.fn(() => { held = true; return { acquired: true, lease }; });
     const result = await attemptDaemonCleanMerge(baseArgs(h, { rootDir, hqRoot: rootDir, liveGate,
       validatedHead: head, reviewState: cleanReview({ headSha: head }), requiredCheckContexts: ['unit-tests'],
-      getNextAction: () => nextAction, execFileImpl: gh.execFileImpl,
+      getNextAction: () => nextAction, execFileImpl: gh.execFileImpl, canStartMissingWorkflowsImpl,
       acquireLeaseImpl: acquire,
       inspectMergeLeaseImpl: () => ({ lease: held ? lease : null, holderLiveness: 'live', pastDeadline: false }),
       releaseLeaseImpl: () => { held = false; },
     }));
     return { result, merges: h.calls.merge, acquisitions: acquire.mock.callCount(), liveReads: h.calls.fetchLiveGate };
   };
+  const held = await attempt({ canStartMissingWorkflowsImpl: async () => false });
+  assert.equal(held.result.reason, 'pending-required-checks');
+  assert.equal(held.result.recoveryWait, true);
+  assert.equal(held.acquisitions, 0);
+  assert.equal(held.liveReads, 0);
+  assert.deepEqual(gh.posts, []);
   assert.equal((await attempt()).result.reason, 'pending-required-checks');
   assert.deepEqual(gh.posts, [HEAD]);
   const reserved = await attempt();

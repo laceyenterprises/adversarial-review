@@ -539,3 +539,58 @@ test('snapshot fetches the merge-base diff from the live base ref only for merge
   assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/main...merge?per_page=1'));
   assert.equal(evaluateAdditiveOnlyScope(snapshot).finding, null);
 });
+
+test('a post-merge action removed in a merge commit does not license a baseline bump', () => {
+  const pma = 'modules/worker-pool/post-merge-actions/sample.yaml';
+  const result = mergeFromMain({
+    filesByCommit: {
+      initial: [{ filename: pma }, { filename: 'scripts/oss-readiness-category-baseline.json' }],
+      merge: [{ filename: pma, status: 'removed' }],
+    },
+    mergeBaseFiles: { files: [{ filename: 'scripts/oss-readiness-category-baseline.json' }], truncated: false },
+  });
+  assert.deepEqual(result.finding?.violating_files, ['scripts/oss-readiness-category-baseline.json']);
+});
+
+test('a post-merge action merged in from the base does not license a baseline bump', () => {
+  const result = mergeFromMain({
+    filesByCommit: {
+      initial: [{ filename: 'scripts/oss-readiness-category-baseline.json' }],
+      merge: [{ filename: 'modules/worker-pool/post-merge-actions/from-main.yaml' }],
+    },
+    mergeBaseFiles: { files: [{ filename: 'scripts/oss-readiness-category-baseline.json' }], truncated: false },
+  });
+  assert.deepEqual(result.finding?.violating_files, ['scripts/oss-readiness-category-baseline.json']);
+});
+
+test('a merge commit rename whose source is in the net diff still counts', () => {
+  const result = mergeFromMain({
+    commits: [commit('initial'), { ...commit('merge'), parents: [{ sha: 'initial' }, { sha: 'main' }] }, commit('later')],
+    filesByCommit: {
+      initial: [{ filename: 'projects/sample-pack/plan.json' }],
+      merge: [{ filename: 'src/moved.mjs', previous_filename: 'projects/sample/README.md', status: 'renamed' }],
+      later: [{ filename: 'projects/sample/MOVED.md', previous_filename: 'src/moved.mjs', status: 'renamed' }],
+    },
+    mergeBaseFiles: { files: [{ filename: 'projects/sample-pack/plan.json' },
+      { filename: 'projects/sample/MOVED.md', previous_filename: 'projects/sample/README.md', status: 'renamed' }],
+    truncated: false },
+  });
+  assert.deepEqual(result.finding?.violating_files, ['src/moved.mjs']);
+});
+
+test('the merge-base compare keeps a mixed-case base branch name verbatim', async () => {
+  const calls = [];
+  await fetchAdditiveOnlyScopeSnapshot({
+    repo: 'laceyenterprises/review-service', prNumber: 58, logger: { warn() {} },
+    execFileImpl: async (_file, args) => {
+      const endpoint = args[1];
+      calls.push(endpoint);
+      let data = [];
+      if (endpoint.endsWith('/pulls/58')) data = { head: { sha: 'merge' }, base: { ref: ' Release/V1 ', sha: 'stale' } };
+      else if (endpoint.includes('/pulls/58/commits?')) data = [{ sha: 'merge', parents: [{}, {}] }];
+      else if (endpoint.includes('/compare/') || endpoint.includes('/commits/merge?')) data = { files: [] };
+      return { stdout: JSON.stringify(data) };
+    },
+  });
+  assert.ok(calls.includes('repos/laceyenterprises/review-service/compare/Release%2FV1...merge?per_page=1'));
+});

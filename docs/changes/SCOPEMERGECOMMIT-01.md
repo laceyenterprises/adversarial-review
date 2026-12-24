@@ -14,6 +14,14 @@ the PR's net diff against its merge base: `compare/<base ref>...<head sha>`.
 That diff uses the live base ref, not `pr.base.sha`. Files merged in unchanged
 from the base drop out. Conflict resolutions, files that differ from both
 parents, and content from a non-base parent are in the net diff and still count.
+A merge commit entry also counts when its `previous_filename` is in the net
+diff, so a rename inside a merge stays visible. The base branch name is passed
+verbatim, keeping its case.
+
+The OSS-readiness baseline exception reads the final PR state from the net
+diff's non-removed files. A post-merge action removed inside a merge commit, or
+one merged in from the base, no longer licenses a baseline change. Without
+usable net evidence, the final state comes from the unscoped commit lists.
 
 ## Interface changes
 
@@ -30,7 +38,7 @@ parents, and content from a non-base parent are in the net diff and still count.
 ## Verification
 
 `node --test --test-reporter=tap --test-concurrency=1 test/additive-only-scope*.test.mjs test/watcher-additive-only-scope.test.mjs`:
-the four new merge-commit tests pass. The seven older `fetchAdditiveOnlyScopeSnapshot`
+the eight new merge-commit tests pass. The seven older `fetchAdditiveOnlyScopeSnapshot`
 tests fail identically on the unmodified base code in a worker environment
 (`github-owner-token-unavailable` for the `example/` fixture owner). Two of the
 new tests and the new snapshot test fail on the base code, as expected.

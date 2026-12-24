@@ -236,24 +236,31 @@ function fileViolatesAdditiveOnly(file, { prForcedByPostMergeAction = false } = 
   return !additiveOnlyPathAllowed(pathname);
 }
 
+function netMergeBaseFiles(mergeBaseFiles) {
+  const usable = mergeBaseFiles?.truncated === false && Array.isArray(mergeBaseFiles.files);
+  return usable ? mergeBaseFiles.files : null;
+}
+
+function changedPathAndSource(file) {
+  return [normalizeChangedPath(file), String(file?.previous_filename || '').trim()].filter(Boolean);
+}
+
 // GitHub lists a merge commit's files against its first parent, so a merge of the
 // base branch reports every file the base brought in. Keep only paths in the PR's
 // net diff against its merge base: content identical to the base drops out, while
 // conflict resolutions and files from non-base parents stay. Unknown or truncated
 // net evidence leaves the merge commit's full list in place (fail closed).
 function scopeMergeCommitFiles(commits = [], filesByCommit = {}, mergeBaseFiles = null) {
-  if (!mergeBaseFiles || mergeBaseFiles.truncated !== false || !Array.isArray(mergeBaseFiles.files)) {
-    return filesByCommit;
-  }
-  const netPaths = new Set(mergeBaseFiles.files.flatMap((file) =>
-    [normalizeChangedPath(file), String(file?.previous_filename || '').trim()]).filter(Boolean));
+  const netFiles = netMergeBaseFiles(mergeBaseFiles);
+  if (!netFiles) return filesByCommit;
+  const netPaths = new Set(netFiles.flatMap(changedPathAndSource));
   const scoped = { ...filesByCommit };
   for (const commit of commits) {
     const sha = normalizeSha(commit?.sha);
     if (!sha || !Array.isArray(commit?.parents) || commit.parents.length < 2) continue;
     const entry = commitFileEntry(filesByCommit, commit);
     scoped[sha] = {
-      files: entry.files.filter((file) => netPaths.has(normalizeChangedPath(file))),
+      files: entry.files.filter((file) => changedPathAndSource(file).some((path) => netPaths.has(path))),
       truncated: entry.truncated,
     };
   }
@@ -422,7 +429,7 @@ async function fetchOpeningDiff({ owner, repoName, prNumber, pr, commits, execFi
 async function fetchMergeBaseFiles({ owner, repoName, pr, commits, execFileImpl, logger }) {
   // The live base ref, not pr.base.sha: a stale base SHA predating the merged base
   // commit would pull the merged-in base content back into the net diff.
-  const base = normalizeSha(pr?.base?.ref) || normalizeSha(pr?.base?.sha);
+  const base = String(pr?.base?.ref || '').trim() || normalizeSha(pr?.base?.sha);
   const head = normalizeSha(pr?.head?.sha);
   if (!base || !head || !commits.some((commit) => commit?.parents?.length > 1)) return null;
   try {
@@ -560,7 +567,13 @@ function evaluateAdditiveOnlyScope({
   }
 
   // Forcing is a property of the final PR state, not of one historical commit.
-  const prForced = forcedByPostMergeAction(collectFinalFilesForCommits(commits, filesByCommit));
+  // The net merge-base diff is that state; without it, replay the unscoped commit
+  // lists, because the merge-scoped lists drop removals made inside merge commits.
+  const netFiles = netMergeBaseFiles(mergeBaseFiles);
+  const finalFiles = netFiles
+    ? netFiles.filter((file) => !['removed', 'deleted'].includes(String(file?.status || '').trim().toLowerCase()))
+    : collectFinalFilesForCommits(commits, rawFilesByCommit);
+  const prForced = forcedByPostMergeAction(finalFiles);
   const commitsToScan = labeledAdditiveOnly ? commits : laterCommits;
   for (const commit of commitsToScan) {
     const sha = normalizeSha(commit?.sha);

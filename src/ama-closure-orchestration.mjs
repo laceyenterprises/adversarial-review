@@ -2460,6 +2460,7 @@ async function dispatchAmaClosureFor({
     }
     const wake = requestEligibleHammerWakeImpl({
       rootDir,
+      hqRoot: resolveHqRoot(env),
       reviewStateDb,
       repo: repoPath,
       prNumber,

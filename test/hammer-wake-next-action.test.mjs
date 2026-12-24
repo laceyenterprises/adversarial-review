@@ -9,6 +9,7 @@ import { closureOwnerShadowEvidence, launchSource } from '../src/pr-next-action-
 import { resolveSharedNextAction, shadowNextAction } from '../src/pr-next-action-shadow.mjs';
 import { hammerWakeAuditPath, requestEligibleHammerWake } from '../src/hammer-wake.mjs';
 import { evaluateMergeEligibility } from '../src/ama/merge-eligibility.mjs';
+import { writeAmaAuditEntry } from '../src/ama/audit.mjs';
 
 const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40);
 const AT = '2026-01-01T00:00:00.000Z';
@@ -179,6 +180,24 @@ test('unexpired wake still dedupes up to its admission deadline', t => {
   assert.equal(f.calls.length, 1);
 });
 
+for (const executed of [false, true]) {
+  test(`overdue daemon wake with no launch observation ${executed ? 'keeps execution dedupe' : 'rearms once'}`, t => {
+    const f = fixture(t), shared = pair({ launches: executed ? { state: 'unknown', value: null } : undefined });
+    assert.equal(shared.decision.action, 'daemon-merge');
+    const first = f.wake(shared);
+    const deadlineMs = Date.parse(JSON.parse(readFileSync(first.auditPath, 'utf8')).wakeDeadline.at);
+    // A result from before this request does not satisfy this wake.
+    writeAmaAuditEntry({ hqRoot: f.rootDir, ...subject,
+      now: new Date(Date.parse(AT) + (executed ? 1 : -1)).toISOString(),
+      attempt: { path: 'daemon-merge', outcome: 'deferred', reason: 'synthetic-defer' } });
+    assert.equal(f.wake(shared, { nowMs: deadlineMs - 1 }).reason, 'wake-already-recorded');
+    const expired = f.wake(shared, { nowMs: deadlineMs });
+    assert.equal(expired.outcome, executed ? 'duplicate' : 'requested');
+    assert.equal(f.wake(shared, { nowMs: deadlineMs + 1 }).auditPath, expired.auditPath);
+    assert.equal(f.calls.length, executed ? 1 : 2);
+  });
+}
+
 test('concurrent expired wake callers elect one replacement reservation', t => {
   const f = fixture(t), shared = pair();
   const first = f.wake(shared), nowMs = Date.parse(first.nextAction.deadline.at);
@@ -215,7 +234,7 @@ for (const [name, launches] of [
 for (const source of ['launches', 'leases']) test(`expired wake retains dedupe with unreadable ${source}`, t => {
   const f = fixture(t), initial = pair();
   const shared = { ...initial, snapshot: { ...initial.snapshot, observations: {
-    ...initial.snapshot.observations, [source]: { state: 'unknown', value: null },
+    ...initial.snapshot.observations, [source]: { state: 'error', value: null },
   } } };
   const first = f.wake(shared);
   assert.equal(f.wake(shared, { nowMs: Date.parse(first.nextAction.deadline.at) }).outcome, 'duplicate');

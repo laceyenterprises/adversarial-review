@@ -233,6 +233,7 @@ The supervisor uses the receipt to record an uncharged retry.
 | `checks[].failure` | Bounded test names and output for a failed check. A check interrupted before returning a verdict can retain failure evidence captured during execution. |
 | `checks[].diagnostics` | Optional ordered diagnostics for a check that did not pass or was interrupted |
 | `checks[].diagnostics[].path` | Private combined stdout/stderr file beside the original validation receipt |
+| `checks[].cpuBudgets` | Per-command launch slot count, inherited `gomaxprocsDefault` when supplied by the runner, and the `priority` wrapper or `null`. Check commands can override the inherited default. |
 | `checks[].diagnostics[].limitBytes` | Maximum retained bytes per command, currently 4 MiB |
 | `checks[].diagnostics[].exitStatus` | Raw command result when observed |
 | `checks[].diagnostics[].truncated` / `unavailable` | Output exceeded the cap or the writer could not retain a complete bounded file |

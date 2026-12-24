@@ -30,6 +30,7 @@ def admission_environment(stack, env):
         {
             "admission": admission,
             "waitSeconds": round(seconds, 3),
+            "slotCount": count,
         }
     )
     if fd is not None:

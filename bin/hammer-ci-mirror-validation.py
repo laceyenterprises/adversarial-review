@@ -8,6 +8,7 @@ import locale
 import os
 import re
 import selectors
+import shutil
 import subprocess
 import sys
 import time
@@ -76,16 +77,46 @@ def compatible_shell_runner(runner):
     )
 
 
-def run_attached(command, *, cwd, env, timeout, capture):
+def launch_check(command, *, cwd, env, pass_fds):
+    env = dict(env)
+    try:
+        count = json.loads(env.get("HAM_VALIDATION_SLOT", "{}")).get("slotCount")
+    except (ValueError, AttributeError):
+        count = None
+    slots = count if type(count) is int and count > 0 else 1
+    default = max(2, (os.cpu_count() or 1) // slots)
+    budget = {"slotCount": slots, "priority": None}
+    if "GOMAXPROCS" not in env:
+        # A manifest's shell assignments can override this inherited default.
+        env["GOMAXPROCS"] = str(default)
+        budget["gomaxprocsDefault"] = default
+    shell = ["/bin/sh", "-c", command]
+    options = {
+        "cwd": cwd,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "pass_fds": pass_fds,
+    }
+    if sys.platform in {"darwin", "linux"} and (tool := shutil.which("nice")):
+        try:
+            proc = subprocess.Popen([tool, "-n", "10", *shell], **options)
+        except (FileNotFoundError, PermissionError):
+            pass
+        else:
+            budget["priority"] = "nice -n 10"
+            return proc, budget
+    return subprocess.Popen(shell, **options), budget
+
+
+def run_attached(command, *, cwd, env, timeout, capture, record_budget=None):
     deadline = None if timeout is None else time.monotonic() + timeout
     pass_fds = ()
-    effective_env = os.environ if env is None else env
-    if effective_env.get("HAM_VALIDATION_SLOT_FD") == "9":
+    env = os.environ if env is None else env
+    if env.get("HAM_VALIDATION_SLOT_FD") == "9":
         try:
             lock = os.fstat(9)
-            if f"{lock.st_dev}:{lock.st_ino}" != effective_env.get(
-                "HAM_VALIDATION_SLOT_ID"
-            ):
+            if f"{lock.st_dev}:{lock.st_ino}" != env.get("HAM_VALIDATION_SLOT_ID"):
                 raise OSError("descriptor does not match the admitted lock")
         except OSError as exc:
             print(
@@ -93,20 +124,14 @@ def run_attached(command, *, cwd, env, timeout, capture):
                 file=sys.stderr,
                 flush=True,
             )
-            env = dict(effective_env)
+            env = dict(env)
             env.pop("HAM_VALIDATION_SLOT_FD", None)
             env.pop("HAM_VALIDATION_SLOT_ID", None)
         else:
             pass_fds = (9,)
-    proc = subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        shell=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        pass_fds=pass_fds,
-    )
+    proc, budget = launch_check(command, cwd=cwd, env=env, pass_fds=pass_fds)
+    if record_budget is not None:
+        record_budget(budget)
 
     def remaining():
         if deadline is None:
@@ -350,9 +375,19 @@ def main():
                 command, cwd=cwd, env=env, timeout=timeout, capture=lambda _: None
             )
         log, diagnostic, capture, refresh_failure_tail = open_diagnostic(active)
+
+        def record_budget(budget):
+            active.setdefault("cpuBudgets", []).append(budget)
+            persist()
+
         try:
             result = run_attached(
-                command, cwd=cwd, env=env, timeout=timeout, capture=capture
+                command,
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+                capture=capture,
+                record_budget=record_budget,
             )
             command_socket_faults.append(
                 0 < result.returncode < 124 and socket_only_output(result.stdout)

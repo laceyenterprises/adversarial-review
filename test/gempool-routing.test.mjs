@@ -32,6 +32,7 @@ function makePool(cooled) {
   return createAgyReviewerIdentityPool({
     env: {}, log: quiet, hqOwner: 'owner-identity',
     loadIdentities: () => ['owner-identity', 'reviewer-b'], resolveRuntime: () => 'antigravity',
+    checkHqOwnerAuthImpl: async () => ({ ok: true }),
     readQuotaCooldownImpl: (user) => cooled.has(user) ? { resetAt: '2099-01-01T00:00:00Z' } : null,
     readActiveRunRecordsImpl: () => [], readBootstrapRecordImpl: () => null,
     listUserProcessesImpl: async () => ({ ok: true, processes: [] }),

@@ -663,9 +663,9 @@ async function readPinnedCopyWarnings({ env = process.env, runImpl = runBoundedP
   return promise;
 }
 
-async function defaultCheckHqOwnerAuth({ env }) {
+async function defaultCheckHqOwnerAuth({ env, keychainOnly = false }) {
   const { env: scrubbed } = scrubOAuthFallbackEnv({ ...env, HOME: env.HOME || homedir() });
-  return checkAgyReviewerAuth({ env: scrubbed, cacheSuccess: false });
+  return checkAgyReviewerAuth({ env: scrubbed, keychainOnly, cacheSuccess: keychainOnly });
 }
 
 // AGYSTALELAUNCH-01: a PGID is not an identity. macOS reuses process group
@@ -1026,7 +1026,7 @@ function createAgyReviewerIdentityPool({
     probes.set(state.user, run);
   }
 
-  async function checkAddedIdentity(state) {
+  async function checkAddedIdentity(state, requireKeychainItem) {
     const reasons = [];
     const [status, settings] = await Promise.all([
       runHelper({ user: state.user, command: AGY_REVIEWER_KEYCHAIN_HELPER, args: ['status'] }),
@@ -1045,7 +1045,9 @@ function createAgyReviewerIdentityPool({
           if (fields['token.mode'] !== '600') reasons.push(`agy token mode ${fields['token.mode'] || 'unknown'} (expected 600)`);
         }
         if (fields['home.mode'] !== '700') reasons.push(`agy home mode ${fields['home.mode'] || 'unknown'} (expected 700)`);
-        if (fields['keychain.item'] !== 'readable') {
+        if (requireKeychainItem && fields['keychain.item'] === 'missing') {
+          reasons.push('agy keychain item missing');
+        } else if (fields['keychain.item'] !== 'readable') {
           log.debug?.(`[agy-identities] identity=${state.user} keychain.item=${fields['keychain.item'] || 'unknown'} (diagnostic only)`);
         }
       } else if (fields['keychain.item'] !== 'readable') {
@@ -1247,6 +1249,7 @@ function createAgyReviewerIdentityPool({
         log.error?.(`[agy-identities] identity=${refused.user} ${refused.reason}`);
       }
     }
+    const requireKeychainItem = plan.identities.length > 1;
     const runningLeases = await leasesFromRunRecords();
     const warnings = await pinnedCopyWarnings(plan);
     await Promise.all(plan.identities.map(async (identity) => {
@@ -1280,7 +1283,7 @@ function createAgyReviewerIdentityPool({
           applyBootstrapRecord(state);
           let reasons;
           try {
-            reasons = await checkAddedIdentity(state);
+            reasons = await checkAddedIdentity(state, requireKeychainItem);
           } catch (err) {
             reasons = [`readiness check threw: ${err?.message || err}`];
           }
@@ -1307,6 +1310,17 @@ function createAgyReviewerIdentityPool({
           transition(state, false, [state.probeFailureReason || 'authenticated holder probe required']);
           startProbe(state);
           return;
+        }
+        if (identity.hqOwner && requireKeychainItem && !state.lease) {
+          const keychain = await checkHqOwnerAuthImpl({ env, keychainOnly: true });
+          if (!keychain.ok) {
+            if (keychain.reason === 'keychain-missing') {
+              transition(state, false, ['agy owner keychain check failed (keychain-missing)']);
+            } else {
+              log.warn?.(`[agy-identities] identity=${state.user} owner keychain readiness inconclusive (${keychain.reason || 'unknown'})`);
+            }
+            return;
+          }
         }
         transition(state, true, []);
       } catch (error) {

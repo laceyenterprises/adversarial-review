@@ -1007,7 +1007,7 @@ test('CCX-08: a failed review isolates only its identity, and a passing readines
         if (options.user === REVIEWER_A && options.args[0] === 'probe') await addedProbe.promise;
         return fake.runPinned(options);
       },
-      checkHqOwnerAuthImpl: () => ownerProbe.promise,
+      checkHqOwnerAuthImpl: ({ keychainOnly }) => keychainOnly ? { ok: true } : ownerProbe.promise,
     });
     assert.equal(await pool.refreshReadiness(), 3);
     const failing = { ok: false, failureClass: 'reviewer-exit', error: 'agy exited 1' };

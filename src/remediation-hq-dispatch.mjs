@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { resolveHqRoot } from './remediation-reply-paths.mjs';
 
@@ -102,7 +102,12 @@ function parseHqWorkerWorkspaceFromPayload(payload) {
   ];
   for (const candidate of direct) {
     const resolvedPath = normalizeHqWorkspaceDir(candidate);
-    if (resolvedPath) return resolvedPath;
+    if (!resolvedPath) continue;
+    // Some owner statuses report a slot and the selected checkout separately.
+    if (typeof payload?.repo === 'string' && isAbsolute(payload.repo) && dirname(resolve(payload.repo)) === resolvedPath) {
+      return resolve(payload.repo);
+    }
+    return resolvedPath;
   }
   const nested = payload?.worker;
   if (nested && typeof nested === 'object') {

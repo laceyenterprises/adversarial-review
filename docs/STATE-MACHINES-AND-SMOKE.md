@@ -105,9 +105,11 @@ An Antigravity model refusal can transfer the reviewing claim to one eligible
 same-route substitute. The substitute uses a fresh session and ledger attempt
 within the same logical round. Its success completes the pass. A second model
 refusal can enter cross-model fallback or settle terminally. A consumed explicit
-review intent follows the claim in the same transaction and can return to pending
-if the substitute fails before starting. Offline reviewer substitution, settlement
-and explicit-intent fixtures cover these transitions.
+review intent follows the claim in the same transaction. When a replacement
+cannot start after a model refusal, settlement refuses the intent and fails the
+review row at that head. An unstarted admission fallback without a model refusal
+can still return the intent to pending. Offline reviewer substitution, settlement
+and watcher claim fixtures exercise the relevant paths.
 
 ### Closure recovery and repair successors
 
@@ -1084,8 +1086,15 @@ explicit manifest. Health summaries use the same configured window as alerts.
 Expired never-claimed findings, including ungraded work, can be previewed with
 `node bin/review-findings.mjs retire-expired --db <db> --repo <owner/repo> --limit 100 --reason '<rationale>'`.
 An operator-authorized repeat with `--apply` records an `out-of-window:`
-disposition and terminal timestamp, retaining the source evidence. It excludes
-owned, retried, selected and live-pack-deferred work. No live execution is authorized by this change.
+disposition and terminal timestamp, retaining the source evidence. Owned,
+retried and selected work is excluded. Add `--include-live-pack-deferred` to
+include never-claimed deferred work whose capture and source merge are both
+outside the configured window, or whose capture is outside it and merge time
+is unknown. Health reports the separate deferred count and oldest age. The
+collector logs deferred findings per repository by live or unclassified status,
+and logs unclassified packs by reason even when it cannot form a batch.
+After deployment, the next ordinary pass with a fully deferred repository
+can be checked through these logs.
 Unassigned excluded advice stays out of area counts and is reported separately
 as `notesHistorical` and `notesOutOfWindow`; assigned advice stays monitored.
 Within 24 hours, SRE retains a receipt showing the open backlog trends down,

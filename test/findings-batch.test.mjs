@@ -147,6 +147,43 @@ test('root-level project findings are claimed without a pack lookup, including p
   }
 });
 
+test('a fully deferred pass reports its pack verdicts and resumes a timed-out scan on the next tick', async t => {
+  const { createFindingBatchTicker } = await import('../src/findings-batch.mjs');
+  const { rootDir, db, pass } = fixture(t);
+  const citations = ['projects/live', '**projects/late/SPEC.md**', '<projects/live/SPEC.md>',
+    'src/a.mjs:projects/live/SPEC.md', 'projects/{live,late}/SPEC.md'];
+  const card = body.slice(body.indexOf('- **Explain'), body.indexOf('## Verdict'));
+  pass(1, body.replace(card, citations.map((file, i) => card.replace('Explain the result', `Explain result ${i + 1}`)
+    .replace('src/result.mjs', file)).join('')));
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged', merged_at='2026-01-02T00:00:00Z'").run();
+  const logs = [];
+  const probes = [];
+  const haltDir = join(rootDir, 'control', 'halt');
+  mkdirSync(haltDir, { recursive: true });
+  const halt = join(haltDir, 'active.json');
+  writeFileSync(halt, '{}');
+  const ticker = createFindingBatchTicker({ db, rootDir, env: { HQ_ROOT: rootDir },
+    logger: { info: text => logs.push(text), warn: text => logs.push(text) },
+    readPackLiveness: async ({ plannedSpecPaths, startAfterSlug }) => {
+      assert.deepEqual(plannedSpecPaths.toSorted(), ['projects/late/SPEC.md', 'projects/live/SPEC.md']);
+      probes.push(startAfterSlug);
+      return [{ slug: 'live', live: true }, { slug: 'late', live: null, reason: 'plan-scan-deadline' }];
+    }, execFileImpl: async () => { throw Error('deferred findings should never dispatch'); } });
+  await ticker.tick(fixtureNow);
+  await ticker.tick(fixtureNow + 10);
+  assert.deepEqual(probes, []);
+  rmSync(halt);
+  await ticker.tick(fixtureNow + 20);
+  assert.equal(db.prepare('SELECT count(*) FROM finding_batches').pluck().get(), 0);
+  assert.equal(db.prepare('SELECT sum(live_pack_deferred) FROM finding_backlog').pluck().get(), 5);
+  assert.ok(logs.some(line => line.includes('"plan-scan-deadline":1')));
+  assert.ok(logs.some(line => line.includes(`"deferredByRepo":[{"repo":"${repo}","live":3,"unclassified":2}]`)));
+  await ticker.tick(fixtureNow + 3600010);
+  assert.deepEqual(probes, [undefined]);
+  await ticker.tick(fixtureNow + 3600020);
+  assert.deepEqual(probes, [undefined, 'live']);
+});
+
 test('batch jobs own advisory-only and mixed feedback, and durably record applied or declined advice', async t => {
   const { claimFindingBatches, settleFindingBatch, runFindingBatches } = await import('../src/findings-batch.mjs');
   for (const mixed of [false, true]) for (const applied of [false, true]) {

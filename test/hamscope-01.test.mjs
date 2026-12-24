@@ -124,6 +124,24 @@ test('the default Hammer review read preserves literal escapes when recording a 
   assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 1);
 });
 
+test('a managed Hammer review read retries a 401 with the launch refresh credential', async () => {
+  const authorization = [];
+  const result = await fetchHammerReview(repo, 7, 1, {
+    env: {
+      HAMMER_LACEY_GH_TOKEN: 'rejected-fixture',
+      HAMMER_LACEY_GH_TOKEN_EXPIRES_AT: '2099-01-01T00:00:00Z',
+      HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND: "printf 'refreshed-fixture\\n'",
+    },
+    fetchImpl: async (_url, request) => {
+      authorization.push(new Headers(request.headers).get('authorization'));
+      return authorization.length === 1
+        ? Response.json({ message: 'Bad credentials' }, { status: 401 }) : Response.json(review);
+    },
+  });
+  assert.deepEqual(authorization, ['token rejected-fixture', 'token refreshed-fixture']);
+  assert.deepEqual(result, review);
+});
+
 test('an unmanaged Hammer review read prefers GH_TOKEN and falls back to GITHUB_TOKEN', async () => {
   for (const ghToken of ['explicit-fixture', undefined]) {
     const env = { GITHUB_TOKEN: 'fallback-fixture', ...(ghToken && { GH_TOKEN: ghToken }) };

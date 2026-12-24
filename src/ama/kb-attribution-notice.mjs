@@ -51,8 +51,8 @@ export async function reportKbAttributionRefusal({ rootDir, repo, prNumber, head
           `PR_BASE=${shellQuote(live.baseRefName)}`,
           `PR_HEAD_REF=${shellQuote(`refs/heads/${live.headRefName}`)}`,
           `test "$(git rev-parse HEAD)" = ${shellQuote(headSha)} &&`,
-          'git fetch origin "$PR_BASE" &&',
-          `git rebase --rebase-merges --exec 'git log -1 --format=%B | git interpret-trailers --if-exists replace --trailer "KB-Source-Agent: $KB_AGENT" | git commit --amend -F -' "origin/$PR_BASE" &&`,
+          `git fetch ${shellQuote(`https://github.com/${repo}.git`)} "$PR_BASE" &&`,
+          `git rebase --rebase-merges --exec 'git log -1 --format=%B | git interpret-trailers --if-exists replace --trailer "KB-Source-Agent: $KB_AGENT" | git commit --amend -F -' FETCH_HEAD &&`,
           `git push --force-with-lease="$PR_HEAD_REF:${headSha}" origin "HEAD:$PR_HEAD_REF"`,
           '```', '', 'A rewritten head needs a fresh review.',
         ].join('\n');

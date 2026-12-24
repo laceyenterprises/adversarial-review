@@ -250,7 +250,8 @@ test('a missing KB trailer reports the reviewed head once without using a round'
   assert.match(comments[0], /will not be auto-remediated/);
   assert.match(comments[0], /KB_AGENT='sample-writer'/u);
   assert.ok(comments[0].includes('0'.repeat(40)) && comments[0].includes(HEAD));
-  assert.match(comments[0], /rebase --rebase-merges --exec .*git interpret-trailers/);
+  assert.ok(comments[0].includes(`git fetch 'https://github.com/${KB_REPO}.git' "$PR_BASE"`));
+  assert.match(comments[0], /rebase --rebase-merges --exec .*git interpret-trailers.* FETCH_HEAD &&/);
   assert.match(alerts.get(HEAD), /Affected commits/);
   assert.equal(summarizePRRemediationLedger(rootDir, { repo: KB_REPO, prNumber: 404 }).completedRoundsForPR, 0);
 });

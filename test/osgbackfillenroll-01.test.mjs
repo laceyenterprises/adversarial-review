@@ -304,3 +304,18 @@ test('unmigrated note provenance retains live summary counts without writing the
     assert.deepEqual(db.prepare('SELECT * FROM finding_batch_notes').all(), before);
   }
 });
+
+test('live-pack deferrals stay outside the backlog alert and require explicit aged retirement', t => {
+  const { db, pass } = fixture(t, '2026-06-10T00:00:00Z');
+  persistReviewFindings(db, pass.pass_id);
+  db.prepare("UPDATE finding_backlog SET live_pack_deferred=1,captured_at='2026-06-10T00:00:00Z'").run();
+  const health = summarizeFindingBacklog(db, now, { maxAgeMs });
+  assert.equal(health.batchableCount, 0);
+  assert.equal(health.livePackDeferredCount, 1);
+  assert.equal(health.oldestLivePackDeferredAt, '2026-06-10T00:00:00Z');
+  assert.equal(findingBacklogAlert(health, 0), null);
+  const options = { repo, reason: 'Unclassified after operator inspection', now: now + maxAgeMs, maxAgeMs };
+  assert.deepEqual(retireExpiredFindings(db, options).findings, []);
+  assert.equal(retireExpiredFindings(db, { ...options, includeLivePackDeferred: true }).findings.length, 1);
+  assert.equal(retireExpiredFindings(db, { ...options, includeLivePackDeferred: true, apply: true }).retired, 1);
+});

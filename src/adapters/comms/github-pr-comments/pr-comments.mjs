@@ -31,8 +31,10 @@ import { PUBLIC_REPLY_MAX_CHARS, detectPublicReplyNoiseSignal } from '../../../k
 import { preflightGeminiReviewerToken } from '../../../gemini-reviewer-preflight.mjs';
 import {
   adapterUnsupportedError,
+  readAdapterIssueComments,
   writeAdapterIssueComment,
 } from '../../../github-adapter-client.mjs';
+import { githubOwnerTokens } from '../../../github-owner-token.mjs';
 import { awaitThrottleIfNeeded, githubCredential } from '../../../rate-limit-throttle.mjs';
 import { redactGithubAuthRecoveryDetail } from '../../../remediation-publication-diagnostics.mjs';
 import { redactBulletList, redactPathlikeText, redactPublicSafeText, redactSensitiveText } from './redaction.mjs';
@@ -117,7 +119,7 @@ function commentFailureDiagnostic(err, token, body) {
   const safeTail = (value) => {
     let text = String(value ?? '');
     if (body) text = text.replaceAll(body, '[REDACTED_COMMENT_BODY]');
-    text = text.replaceAll(token, '[REDACTED_CREDENTIAL]');
+    if (token) text = text.replaceAll(token, '[REDACTED_CREDENTIAL]');
     return redactGithubAuthRecoveryDetail(redactSensitiveText(text)).trim().slice(-2000);
   };
   let adapterMessage;
@@ -1129,13 +1131,28 @@ async function findExistingRemediationComment({
   repo,
   prNumber,
   marker,
+  reviewerLogin,
   execFileImpl,
   env,
+  adapterEnv,
+  rootDir,
   log,
   timeoutMs = loadAwareTimeoutMs(GH_LOOKUP_TIMEOUT_MS),
 }) {
   if (!marker) return { found: false };
+  const findMarker = entries => {
+    const entry = entries.find(item => typeof item?.body === 'string' && item.body.includes(marker));
+    return entry ? { found: true, marker, commentId: entry.id ?? null } : { found: false };
+  };
   try {
+    if (githubOwnerTokens.routedOwner(repo)) {
+      try {
+        const comments = await readAdapterIssueComments(repo, prNumber, { reviewerLogin, execFileImpl, env: adapterEnv, rootDir });
+        if (comments !== null) return findMarker(comments);
+      } catch (error) {
+        if (!adapterUnsupportedError(error)) throw error;
+      }
+    }
     // Budget admission follows the token this lookup sends.
     await awaitThrottleIfNeeded('core', githubCredential({ env }));
     const { stdout } = await meteredExecFile(execFileImpl,
@@ -1155,20 +1172,12 @@ async function findExistingRemediationComment({
       }
     );
     // jq's compact output emits one JSON object per line.
-    const lines = String(stdout).split('\n').filter(Boolean);
-    for (const line of lines) {
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const body = entry?.body || '';
-      if (body.includes(marker)) {
-        return { found: true, marker, commentId: entry?.id ?? null };
-      }
-    }
-    return { found: false };
+    const comments = String(stdout).split('\n').flatMap(line => {
+      if (!line) return [];
+      try { return [JSON.parse(line)]; }
+      catch { return []; }
+    });
+    return findMarker(comments);
   } catch (err) {
     if (err && err.killed === true) {
       log.error?.(
@@ -1176,10 +1185,11 @@ async function findExistingRemediationComment({
       );
       return { found: false, lookupFailed: true, reason: 'lookup-timeout' };
     }
+    const diagnostic = commentFailureDiagnostic(err, env.GH_TOKEN, null);
     log.error?.(
-      `[pr-comments] dedup lookup failed on ${repo}#${prNumber}: ${err.message} — falling through to post`
+      `[pr-comments] dedup lookup failed on ${repo}#${prNumber}: ${diagnostic.error} — falling through to post`
     );
-    return { found: false, lookupFailed: true, reason: 'lookup-failure', error: err.message };
+    return { found: false, lookupFailed: true, reason: 'lookup-failure', error: diagnostic.error };
   }
 }
 
@@ -1285,8 +1295,11 @@ async function postRemediationOutcomeComment({
       repo,
       prNumber,
       marker,
+      reviewerLogin,
       execFileImpl,
       env: allowlistedEnv,
+      adapterEnv,
+      rootDir,
       log,
     });
     if (existing.found) {
@@ -1362,7 +1375,7 @@ async function postRemediationOutcomeComment({
       return { posted: false, reason: 'gh-cli-timeout', timeoutMs, repo, prNumber, ...diagnostic };
     }
     log.error?.(
-      `[pr-comments] failed to post comment on ${repo}#${prNumber} (worker class "${workerClass}"): ${diagnostic.error}`
+      `[pr-comments] failed to post comment on ${repo}#${prNumber} (worker class "${workerClass}"): ${diagnostic.error}${diagnostic.stderr ? ` | stderr: ${diagnostic.stderr.replace(/[\r\n]+/g, ' ')}` : ''}`
     );
     return { posted: false, reason: 'gh-cli-failure', repo, prNumber, ...diagnostic };
   }

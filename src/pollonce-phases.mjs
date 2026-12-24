@@ -3938,6 +3938,8 @@ async function runReviewSubjectPhases(entry, ctx) {
           let credentialProbeReservation = null;
           let credentialProbeKey = null;
           let reviewerProcessStarted = false;
+          let reviewerRefusedModel = false;
+          const mayRequeueReviewIntent = () => !reviewerProcessStarted && !reviewerRefusedModel;
           let forcedReviewIntent = null;
           let dispatchReviewIntent = null;
           const releaseReviewerReservation = () => {
@@ -4745,7 +4747,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                   rootDir: ROOT, repoPath, prNumber, currentRow: existing,
                   headSha: reviewerHeadSha, afhGrounding, emitCacheEvent,
                 }),
-                onGeminiQuotaFallback: ({ reviewerModel, codexBrokerProvider, reviewerSessionUuid: nextSessionUuid, quotaBlocked }) => {
+                onGeminiQuotaFallback: ({ reviewerModel, codexBrokerProvider, reviewerSessionUuid: nextSessionUuid, quotaBlocked, modelRefused }) => {
                   if (quotaBlocked) throw new Error('Gemini fallback route is quota blocked');
                   if (tenureReviewRequired && !tenureReviewerAllowed(prTenure, reviewerModel)) {
                     throw new Error('tenure-author-family');
@@ -4755,6 +4757,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                     reviewerSessionUuid: nextSessionUuid, reviewerModel, codexBrokerProvider, explicitIntent: dispatchReviewIntent,
                   });
                   reviewerSessionUuid = nextSessionUuid;
+                  reviewerRefusedModel ||= Boolean(modelRefused);
                   reviewerProcessStarted = false;
                   if (credentialProbeReservation?.probe) {
                     releaseReviewerCredentialProbe(ROOT, credentialProbeKey, credentialProbeReservation);
@@ -4820,6 +4823,14 @@ async function runReviewSubjectPhases(entry, ctx) {
                   });
                 },
               };
+              // An admission hold on the replacement must not turn the
+              // primary's model refusal into a retryable same-head failure.
+              const settleReplacementResult = result => {
+                if (result.ok || reviewerProcessStarted || !reviewerRefusedModel
+                  || result.failureClass === 'reviewer-model-unavailable') return result;
+                return { ok: false, failureClass: 'reviewer-model-unavailable',
+                  error: 'Reviewer model was refused and its replacement could not start.' };
+              };
               let reviewRowSettled = false;
               let reviewRowPosted = false;
               let handoffPromise = null;
@@ -4852,12 +4863,15 @@ async function runReviewSubjectPhases(entry, ctx) {
                   explicitIntent: dispatchReviewIntent,
                 });
                 reviewerSessionUuid = fallback.reviewerSessionUuid;
+                reviewerProcessStarted = false;
               };
               if (admissionSettlementSplitEnabled && !pipelineEnabled) spawnReviewerArgs.onPostOperationSettled = (postedResult) => {
                 if (reviewRowSettled) return;
+                reviewerRefusedModel ||= postedResult.failureClass === 'reviewer-model-unavailable';
+                postedResult = settleReplacementResult(postedResult);
                 // Account/seat holds can settle through this callback without
                 // ever starting a process. Keep the claim for intent requeue.
-                if (dispatchReviewIntent && !postedResult.ok && !reviewerProcessStarted) return;
+                if (dispatchReviewIntent && !postedResult.ok && mayRequeueReviewIntent()) return;
                 // Size failures include an awaited PR-update handoff. Leave
                 // those to the caller settlement path below, which retains
                 // the head reservation until the receipt and alert are saved.
@@ -4929,23 +4943,28 @@ async function runReviewSubjectPhases(entry, ctx) {
                   })
                   : await spawnReviewer(spawnReviewerArgs);
               } catch (error) {
-                if (dispatchReviewIntent) {
-                  if (!reviewerProcessStarted) {
-                    requeueUnstartedExplicitReviewDispatch(db, dispatchReviewIntent, reviewerSessionUuid);
-                    stmtReleaseReviewerClaim.run(reviewerSessionUuid, repoPath, prNumber);
-                  } else refuseFailedExplicitReviewDispatch(db, dispatchReviewIntent, reviewerSessionUuid);
-                  await reconcileExplicitRequests();
-                }
-                if (!reviewerProcessStarted) dispatchCandidate.retainWakeForCapacity?.();
-                if (credentialProbeReservation?.probe && !reviewerProcessStarted) {
-                  try {
-                    releaseReviewerCredentialProbe(ROOT, credentialProbeKey, credentialProbeReservation);
-                  } catch (releaseError) {
-                    console.warn(`[watcher] Credential probe release failed: ${releaseError?.message || releaseError}`);
+                if (!reviewerRefusedModel || reviewerProcessStarted) {
+                  if (dispatchReviewIntent) {
+                    if (mayRequeueReviewIntent()) {
+                      requeueUnstartedExplicitReviewDispatch(db, dispatchReviewIntent, reviewerSessionUuid);
+                      stmtReleaseReviewerClaim.run(reviewerSessionUuid, repoPath, prNumber);
+                    } else refuseFailedExplicitReviewDispatch(db, dispatchReviewIntent, reviewerSessionUuid);
+                    await reconcileExplicitRequests();
                   }
+                  if (mayRequeueReviewIntent()) dispatchCandidate.retainWakeForCapacity?.();
+                  if (credentialProbeReservation?.probe && !reviewerProcessStarted) {
+                    try {
+                      releaseReviewerCredentialProbe(ROOT, credentialProbeKey, credentialProbeReservation);
+                    } catch (releaseError) {
+                      console.warn(`[watcher] Credential probe release failed: ${releaseError?.message || releaseError}`);
+                    }
+                  }
+                  throw error;
                 }
-                throw error;
+                result = settleReplacementResult({ ok: false });
               }
+              reviewerRefusedModel ||= result.failureClass === 'reviewer-model-unavailable';
+              result = settleReplacementResult(result);
               // The non-split path has no early post callback to forward this
               // timestamp to admission's post-to-spawn handoff metric.
               if (Number.isFinite(result.durablePostedAt)) dispatchCandidate.durablePostedAt = result.durablePostedAt;
@@ -4958,10 +4977,14 @@ async function runReviewSubjectPhases(entry, ctx) {
               // Some runtime adapters settle without a process-start callback.
               // A failed launch keeps even a fresh, already-consumed wake alive.
               if (result.ok) retainedWatcherWakes?.drop(wakeIdentity);
-              else if (!reviewerProcessStarted) dispatchCandidate.retainWakeForCapacity?.();
-              if (!result.ok && !reviewerProcessStarted && dispatchReviewIntent) {
+              else if (mayRequeueReviewIntent()) dispatchCandidate.retainWakeForCapacity?.();
+              if (!result.ok && mayRequeueReviewIntent() && dispatchReviewIntent) {
                 requeueUnstartedExplicitReviewDispatch(db, dispatchReviewIntent, reviewerSessionUuid);
                 stmtReleaseReviewerClaim.run(reviewerSessionUuid, repoPath, prNumber);
+                await reconcileExplicitRequests();
+              }
+              if (!result.ok && reviewerRefusedModel && dispatchReviewIntent) {
+                refuseFailedExplicitReviewDispatch(db, dispatchReviewIntent, reviewerSessionUuid);
                 await reconcileExplicitRequests();
               }
               if (!result.ok && credentialProbeReservation?.probe && !reviewerProcessStarted) {
@@ -4973,7 +4996,7 @@ async function runReviewSubjectPhases(entry, ctx) {
               }
 
               if (!reviewRowSettled) {
-                if (!result.ok && !reviewerProcessStarted && dispatchReviewIntent) {
+                if (!result.ok && mayRequeueReviewIntent() && dispatchReviewIntent) {
                   return { dispatched: false, reason: 'explicit-review-launch-deferred' };
                 }
                 const settlement = await settleReviewerAttempt({

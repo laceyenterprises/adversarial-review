@@ -671,25 +671,49 @@ test('postRemediationOutcomeComment forwards broker settings for a single Rundix
       OAUTH_BROKER_SHARED_SECRET_FILE: '/fixture/broker-secret',
       GITHUB_TOKEN: 'unrelated-token',
     },
-    findExistingImpl: async () => calls.length ? { found: true, marker, commentId: 123 } : { found: false },
     execFileImpl: async (cmd, args, options) => {
       calls.push({ cmd, args, options });
+      if (args[0] === 'issue-comments') {
+        return { stdout: JSON.stringify({ comments: calls.length > 1 ? [{ id: 123, body: input.body }] : [] }) };
+      }
       return { stdout: JSON.stringify({ ok: true, commentUrl: 'https://github.com/rundix/rundix/pull/742#issuecomment-123' }) };
     },
   };
   assert.equal((await postRemediationOutcomeComment(input)).posted, true);
-  assert.equal((await postRemediationOutcomeComment(input)).deduped, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].cmd, '/fixture/github-adapter');
-  assert.deepEqual(calls[0].args, [
+  const deduped = await postRemediationOutcomeComment(input);
+  assert.equal(deduped.deduped, true);
+  assert.equal(deduped.commentId, 123);
+  assert.equal(calls.length, 3);
+  const [read, write, retry] = calls;
+  assert.deepEqual(read.args, ['issue-comments', '--json', '--repo', 'rundix/rundix', '--number', '742', '--role', 'codex-reviewer']);
+  assert.deepEqual(retry.args, read.args);
+  assert.equal(write.cmd, '/fixture/github-adapter');
+  assert.deepEqual(write.args, [
     'write', '--kind', 'issue-comment', '--json', '--repo', 'rundix/rundix',
     '--pr-number', '742', '--body', input.body, '--reviewer-login', 'codex-reviewer-lacey',
     '--role', 'codex-reviewer',
   ]);
-  assert.equal(calls[0].options.env.OAUTH_BROKER_URL, input.env.OAUTH_BROKER_URL);
-  assert.equal(calls[0].options.env.OAUTH_BROKER_SHARED_SECRET_FILE, input.env.OAUTH_BROKER_SHARED_SECRET_FILE);
-  assert.equal(calls[0].options.env.GH_TOKEN, undefined);
-  assert.equal(calls[0].options.env.GITHUB_TOKEN, undefined);
+  for (const call of calls) {
+    assert.equal(call.options.env.OAUTH_BROKER_URL, input.env.OAUTH_BROKER_URL);
+    assert.equal(call.options.env.OAUTH_BROKER_SHARED_SECRET_FILE, input.env.OAUTH_BROKER_SHARED_SECRET_FILE);
+    assert.equal(call.options.env.GH_TOKEN, undefined);
+    assert.equal(call.options.env.GITHUB_TOKEN, undefined);
+  }
+});
+
+test('postRemediationOutcomeComment logs redacted stderr from non-JSON write failures', async () => {
+  const errors = [];
+  const token = 'fixture-reviewer-token';
+  const result = await postRemediationOutcomeComment({ repo: 'laceyenterprises/demo', prNumber: 7,
+    workerClass: 'codex', body: 'Summary', env: { GHA_ADAPTER_BIN: '/fixture/github-adapter', GH_CODEX_REVIEWER_TOKEN: token },
+    log: { error: value => errors.push(value) },
+    execFileImpl: async () => { throw Object.assign(new Error('Command failed'), {
+      cmd: '/fixture/github-adapter', stderr: `credential rejected: ${token}`, code: 1,
+    }); },
+  });
+  assert.equal(result.posted, false);
+  assert.match(errors[0], /exit code 1.*stderr: credential rejected/u);
+  assert.ok(!errors[0].includes(token));
 });
 
 test('postRemediationOutcomeComment forwards rootDir for adapter auto-discovery', async () => {

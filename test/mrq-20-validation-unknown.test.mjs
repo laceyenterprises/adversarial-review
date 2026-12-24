@@ -5,6 +5,7 @@
 // blocks. Synthetic repositories and checks only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -358,7 +359,7 @@ test('hammer-validate: the mirror budget stop and an external kill are UNKNOWN, 
 // ---- the hammer's exact-head merge gate (bin/hammer-merge.sh), I/O stubbed ----
 
 function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = false, liveHead = HEAD, previousHead = '',
-  mergeable = 'MERGEABLE', baseRefOid = 'c'.repeat(40), receipt = {
+  mergeable = 'MERGEABLE', reserved = false, reviewProof = false, baseRefOid = 'c'.repeat(40), receipt = {
   schemaVersion: 1, head: HEAD, validation: 'unknown', reason: 'absolute-timeout', ciAuthoritative: true,
   cleanup: 'finished', coverageComplete: true, localFailureObserved: false,
 } }) {
@@ -367,6 +368,13 @@ function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = 
   const gateCode = script.match(/<<'NODE' > "\$HAM_GATE_JSON"\n([\s\S]*?)\nNODE/)[1];
   const runDir = mkdtempSync(join(tmpdir(), 'mrq20-gate-'));
   t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  if (reserved) {
+    const reservationDir = join(runDir, 'data', 'ci-recovery');
+    mkdirSync(reservationDir, { recursive: true });
+    const key = createHash('sha256').update(`required-workflow:${REPO}:42:${HEAD}:repo-guards`).digest('hex');
+    writeFileSync(join(reservationDir, `${key}.json`), JSON.stringify({ state: 'dispatched' }));
+  }
+  if (reviewProof) writeFileSync(join(runDir, 'verdict.json'), '{}');
   if (unknown) writeFileSync(join(runDir, `validation-deferred-${HEAD}.json`),
     typeof receipt === 'string' ? receipt : JSON.stringify(receipt));
   if (validationChecks) writeFileSync(join(runDir, 'checks.json'), JSON.stringify({ head: HEAD, checks: validationChecks }));
@@ -375,23 +383,28 @@ function runGate(t, { checks, contexts, unknown, validationChecks, reviewWait = 
 import { evaluateMergeEligibility } from ${href('src/ama/merge-eligibility.mjs')};
 import { adversarialOwnCheckContexts, classifyCheckRollup, isAdversarialOwnStatusContext, latestCheckRollupItems } from ${href('src/checks-summary.mjs')};
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { hasUnreservedMissingRequiredContexts } from ${href('src/ci-recovery.mjs')};
+const isMergeDisabledForRepository = () => false;
+const ciCostMode = () => 'blocking';
 import { tenureHeadNeedsReview } from ${href('src/pr-tenure.mjs')};
 import { externalContributionBlockReason as readExternalAuthorBlock } from ${href('src/watcher-title-guardrails.mjs')};
 const externalContributionBlockReason = (repo, prNumber) => readExternalAuthorBlock(repo, prNumber, { config: {} });
 import { resolveRequiredCheckContextsFromCfg } from ${href('src/ama/required-check-contexts.mjs')};
 import { finalizedUnknownDefersToCi, readUnknownValidationReceipt, unknownValidationCiGate } from ${href('src/ama/local-validation-unknown.mjs')};
-const fetchHammerPr = async () => ({ headSha: ${JSON.stringify(liveHead)}, state: 'OPEN', mergeable: ${JSON.stringify(mergeable)},
+const fetchHammerPr = async (_repo, _number, { withReviews }) => { const snapshot = { isDraft: false, title: 'Fixture PR', headSha: ${JSON.stringify(liveHead)}, state: 'OPEN', mergeable: ${JSON.stringify(mergeable)},
   baseRefName: 'main', baseRefOid: ${JSON.stringify(baseRefOid)},
-  mergeStateStatus: 'CLEAN', labels: [], checks: ${JSON.stringify(checks)} });
+  mergeStateStatus: 'CLEAN', labels: [], checks: ${JSON.stringify(checks)} };
+  return { ...snapshot, readReviews: withReviews(snapshot) }; };
 const loadEffectiveMergeAuthorityConfig = () => ({ requiredCheckContexts: [],
   requiredCheckContextsByRepository: ${JSON.stringify(contexts.length ? [{ repository: REPO, contexts }] : [])} });
 const createHistoryReader = () => async () => { throw new Error('offline'); };
 const fetchCiCost = async ({ headSha }) => ({ headSha, ok: true });
-const closerReviewProof = async () => ({ ok: true });
+const closerReviewProof = async ({ snapshot }) => ({ ok: true, readReviews: snapshot.readReviews });
 ${gateCode.replace(/^import .*;\n/gm, '').replaceAll('<<REPO>>', REPO).replaceAll('<<PR_NUMBER>>', '42')
-    .replaceAll('<<TENURE_REVIEW_ARG>>', '').replaceAll('<<REVIEWED_SHA>>', HEAD).replaceAll('<<RUN_DIR>>', runDir)}`;
+    .replaceAll('<<ROOT_DIR>>', runDir).replaceAll('<<TENURE_REVIEW_ARG>>', '').replaceAll('<<REVIEWED_SHA>>', HEAD).replaceAll('<<RUN_DIR>>', runDir)}`;
   const result = spawnSync(process.execPath, ['--input-type=module'], { input: code, encoding: 'utf8', timeout: 15_000,
-    env: { ...process.env, POST_REMEDIATION_SHA: HEAD, HAM_REVIEW_PROOF_REQUIRED: '0', HAM_CI_REVIEW_WAIT: reviewWait ? '1' : '0', HAM_CI_PREVIOUS_HEAD: previousHead, HAM_BRANCH_PROTECTION_REQUIRED: 'false' } });
+    env: { ...process.env, POST_REMEDIATION_SHA: HEAD, HAM_REVIEW_PROOF_REQUIRED: reviewProof ? '1' : '0', HAM_REVIEW_VERDICT_FILE: join(runDir, 'verdict.json'), HAM_CI_REVIEW_WAIT: reviewWait ? '1' : '0', HAM_CI_PREVIOUS_HEAD: previousHead, HAM_BRANCH_PROTECTION_REQUIRED: 'false' } });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }
@@ -416,6 +429,17 @@ test('hammer gate: UNKNOWN + green declared contexts merges; red, absent or unde
   const undeclared = runGate(t, { checks: green, contexts: [], unknown: true });
   assert.equal(undeclared.ok, false);
   assert.ok(undeclared.reasons.includes('absolute-timeout'));
+});
+
+test('hammer gate waits without dispatch evidence or review proof when required CI is reserved', t => {
+  const input = { checks: [run('lint')], contexts: ['repo-guards'], reviewProof: true };
+  const unreserved = runGate(t, input);
+  assert.ok(unreserved.dispatchRollup);
+  assert.equal(unreserved.terminalReviewProof.readReviews, true);
+  const reserved = runGate(t, { ...input, reserved: true });
+  assert.equal(reserved.checksConclusion, 'PENDING');
+  assert.equal(reserved.dispatchRollup, undefined);
+  assert.equal(reserved.terminalReviewProof, null);
 });
 
 test('hammer gate: partial UNKNOWN requires the final check receipt despite green declared CI', t => {

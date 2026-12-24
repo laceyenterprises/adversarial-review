@@ -224,6 +224,27 @@ test('scope requires an exact finding for ordinary edits to an in-scope GitHub f
   assert.deepEqual((await check([path], [path])).outsideDiff, []);
 });
 
+test('scope requires a blocking citation for job deletion, execution inputs and Docker action changes', async t => {
+  const workflow = '.github/workflows/x.yml';
+  const action = '.github/actions/x/action.yml';
+  const jobs = 'jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: core.info("test")\n';
+  const docker = 'name: Fixture\nruns:\n  using: docker\n  image: docker://alpine:3\n  args: [first]\n';
+  const f = scopeRepository(t, { baseFiles: {}, topicFiles: { [workflow]: jobs, [action]: docker } });
+  for (const [path, text] of [[workflow, 'jobs: {}\n'],
+    [workflow, jobs.replace('core.info("test")', 'core.info("changed")')],
+    [workflow, jobs.replace('ubuntu-latest', 'ubuntu-24.04')],
+    [action, docker.replace('alpine:3', 'alpine:3.21')], [action, docker.replace('first', 'second')]]) {
+    f.git('reset', '--hard', f.previousHead);
+    f.writeFiles({ [path]: text });
+    f.git('commit', '-m', 'Change CI execution');
+    const check = blocking => observeRemediationScope({ git: args => f.git(...args),
+      base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
+      readGitHubFindingPaths: blockingOnly => !blockingOnly || blocking ? [path] : [] });
+    await assert.rejects(check(false), { code: 'remediation-ci-surface-added-without-citing-finding' });
+    assert.deepEqual((await check(true)).outsideDiff, []);
+  }
+});
+
 for (const conflict of [false, true]) {
   test(`scope attributes rebased workflow steps to the base ${conflict ? 'after an unrelated conflict' : 'on a clean rebase'}`, async t => {
     const path = '.github/workflows/x.yml';

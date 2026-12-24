@@ -56,7 +56,9 @@ waiting threshold the watcher posts one informational notice and retries every t
 restart. Consumed/refused receipts cannot authorize another dispatch.
 A positively unstarted launch returns its consumed receipt to pending under the
 same session CAS and releases the claim without charging a review attempt. A failure
-after process start retains the existing consumed/refused behavior.
+after process start retains the existing consumed/refused behavior. A typed
+model refusal remains terminal if a replacement cannot start. The transferred
+intent settles as refused under the replacement session CAS.
 Without an explicit `--head-sha`, the retrigger CLI resolves the live GitHub head
 before using an empty-response cache fallback. Lookup failures refuse the request
 without minting an intent. Explicit head requests retain their existing binding.

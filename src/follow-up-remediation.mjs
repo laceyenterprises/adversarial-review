@@ -778,11 +778,13 @@ function isLegitimateStoredWorkspaceRoot(rootDir, absolutePath, env, hqWorker) {
     return true;
   }
   const hqRoot = String(env.HQ_ROOT || '').trim();
-  if (hqRoot && hqWorker?.dispatchMode === 'hq' && hqWorker.workerClass === KB_WORKER_CLASS
+  if (hqRoot && hqWorker?.dispatchMode === 'hq'
     && isAbsolute(hqWorker.workspaceDir || '') && dirname(resolve(hqWorker.workspaceDir)) === absolutePath) {
     const workersRoot = resolve(hqRoot, 'workers');
-    if (dirname(absolutePath) === workersRoot
-      && resolveRealPath(absolutePath) === join(resolveRealPath(resolve(hqRoot)), 'workers', basename(absolutePath))) {
+    const canonicalWorkersRoot = join(resolveRealPath(resolve(hqRoot)), 'workers');
+    if ([workersRoot, canonicalWorkersRoot].includes(dirname(absolutePath))
+      && resolveRealPath(absolutePath) === join(canonicalWorkersRoot, basename(absolutePath))
+      && resolveRealPath(hqWorker.workspaceDir) === join(canonicalWorkersRoot, basename(absolutePath), basename(hqWorker.workspaceDir))) {
       return true;
     }
   }

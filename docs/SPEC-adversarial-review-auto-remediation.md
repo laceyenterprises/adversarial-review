@@ -2162,10 +2162,13 @@ Before reconciliation trusts a persisted absolute `workspaceRoot`, that stored
 root must itself resolve inside one of the legitimate remediation workspace
 trees for the current process: the configured
 `ADVERSARIAL_REMEDIATION_WORKSPACE_ROOT`, `HQ_ROOT/adversarial-review/follow-up-workspaces`,
-or the legacy in-source `data/follow-up-jobs/workspaces/` fallback. Stored roots
-outside that union are ignored and reconciliation falls back to the current
-resolved workspace root instead of treating an arbitrary absolute path as the
-containment anchor for worker artifacts.
+or the legacy in-source `data/follow-up-jobs/workspaces/` fallback. An HQ-dispatched
+worker may also use its persisted checkout's exact parent when that parent is a
+direct slot under `$HQ_ROOT/workers`. Reconciliation accepts both the registered
+HQ spelling and its canonical spelling and rejects symlinked slots or checkouts
+in this layout. When dispatch status returns a slot and an absolute selected
+checkout directly inside it, spawn persists the checkout and its parent.
+Other stored roots fall back to the current resolved remediation workspace root.
 
 When a durable worker record is missing `workspaceDir`, reconciliation falls
 back to `<persisted workspaceRoot>/<jobId>` before reading legacy workspace

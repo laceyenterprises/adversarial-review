@@ -826,6 +826,11 @@ async function attemptDaemonCleanMergeInner({
 
   const preLeaseWriterHold = await checkWriterHold();
   if (preLeaseWriterHold) return preLeaseWriterHold;
+  if (preLeaseMissing && canStartMissingWorkflowsImpl && !(await canStartMissingWorkflowsImpl())) {
+    return notTaken('pending-required-checks', { liveGate: preLease, reasons: preEligibility.reasons,
+      disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, recoveryWait: true, skipMergeAgent: true,
+      mergeNotInvoked: true });
+  }
 
   // Observability sees the live, head-bound eligibility decision before lease
   // contention can defer it. Observer failures never change merge authority.

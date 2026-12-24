@@ -18,7 +18,7 @@ export function main(argv = process.argv.slice(2), writeProgress = text => proce
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
     const key = args[i];
-    if (key === '--apply' && command === 'retire-expired' && !options[key]) {
+    if (['--apply', '--include-live-pack-deferred'].includes(key) && command === 'retire-expired' && !options[key]) {
       options[key] = true;
       i--;
       continue;
@@ -43,7 +43,7 @@ export function main(argv = process.argv.slice(2), writeProgress = text => proce
   try {
     if (command === 'retire-expired') return retireExpiredFindings(db, {
       repo: options['--repo'], reason: options['--reason'], limit: integer('--limit', 100),
-      apply: Boolean(options['--apply']),
+      apply: Boolean(options['--apply']), includeLivePackDeferred: Boolean(options['--include-live-pack-deferred']),
     });
     const filter = { repo: options['--repo'] ?? null, prNumber: integer('--pr', null),
       afterPassId: integer('--after-pass-id', 0), afterOrdinal: integer('--after-ordinal', 0), limit: integer('--limit', 500) };

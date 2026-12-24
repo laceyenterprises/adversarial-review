@@ -663,7 +663,8 @@ async function spawnReviewerWithinRepositoryCycle(args) {
     try {
       const reviewerSessionUuid = randomUUID();
       // Transfer the durable claim before any fallback process can post.
-      await args.onGeminiQuotaFallback?.({ ...fallback, reviewerSessionUuid });
+      await args.onGeminiQuotaFallback?.({ ...fallback, reviewerSessionUuid,
+        modelRefused: quotaResult?.failureClass === 'reviewer-model-unavailable' });
       return await spawnReviewerOnce({
         ...args,
         reviewerSessionUuid,
@@ -729,7 +730,7 @@ async function spawnReviewerWithinRepositoryCycle(args) {
       const reviewerSessionUuid = randomUUID();
       let claimed = false;
       try {
-        await args.onGeminiQuotaFallback?.({ reviewerModel: args.reviewerModel, botTokenEnv: args.botTokenEnv, reviewerSessionUuid });
+        await args.onGeminiQuotaFallback?.({ reviewerModel: args.reviewerModel, botTokenEnv: args.botTokenEnv, reviewerSessionUuid, modelRefused: true });
         claimed = true;
       } catch (error) {
         console.warn(`[watcher] reviewer model substitution skipped: ${error.message}`);

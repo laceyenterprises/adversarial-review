@@ -288,6 +288,13 @@ test('a scan deadline stops further reads and leaves unverified packs inconclusi
   assert.equal(listingReads, 0);
 });
 
+test('a scan cursor rotates sorted packs and wraps to the beginning', async () => {
+  const { options } = packFixture();
+  const verdicts = await resolveSpecEditPackLiveness({ ...options, startAfterSlug: 'demo',
+    changedPaths: ['projects/second/SPEC.md', 'projects/first/SPEC.md', 'projects/demo/SPEC.md'] });
+  assert.deepEqual(verdicts.map(verdict => verdict.slug), ['first', 'second', 'demo']);
+});
+
 test('an unreadable ledger is inconclusive, never not live', async () => {
   const { options } = packFixture({ ledger: async () => ({ ok: false, reason: 'ledger-read-failed' }) });
   const [verdict] = await resolveSpecEditPackLiveness(options);

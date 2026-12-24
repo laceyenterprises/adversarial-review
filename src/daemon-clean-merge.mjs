@@ -390,6 +390,7 @@ async function runDaemonCleanMergeAttemptInner({
   rootDir = ROOT,
   cfg,
   docsFastPath = null,
+  publishDocsWaiver,
   readDocsFastPathImpl = readDocsFastPath,
   emitDocsFastPathAttestationImpl = emitDocsFastPathAttestation,
   pollIntervalMs,
@@ -457,6 +458,7 @@ async function runDaemonCleanMergeAttemptInner({
   } catch {
     return NOT_TAKEN('tenure-evidence-unavailable');
   }
+  if (docsFastPath) await publishDocsWaiver?.();
   const stopHold = () => {
     const reason = fleetStopReason({ env });
     return reason ? { disposition: DAEMON_MERGE_DISPOSITION.DEFERRED, reason,

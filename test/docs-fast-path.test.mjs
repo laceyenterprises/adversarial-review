@@ -252,7 +252,10 @@ test('DOCSFASTPATH-01 prior waiver is withdrawn before admission hands an explic
   const args = { subject: { headSha: head, labels: [] }, repoPath: 'example/withdraw', prNumber: 4,
     cfg: { enabled: true }, logger: quiet, readDocsFastPathImpl: async () => evidence,
     publishStatusImpl: async (_root, status) => { statuses.push(status); },
-    fetchProtectionImpl: async () => ({}), runDaemonImpl: async () => { daemonCalls++; } };
+    fetchProtectionImpl: async () => ({}), runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
+      daemonCalls++;
+    } };
   assert.equal(await maybeRunDocsFastPath(args), 'docs-merge-deferred');
   assert.equal(statuses.at(-1).decision.state, 'success');
   for (const override of [
@@ -289,7 +292,8 @@ test('REVIEWROWLESS-01 settled refusal hands the head to review while routing wa
       states.push(decision.state);
       receipts.set(headSha, decision);
     },
-    fetchProtectionImpl: async () => ({}), runDaemonImpl: async () => {
+    fetchProtectionImpl: async () => ({}), runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
       daemonCalls++;
       return { docsReviewRequired: currentEvidence.headSha === head };
     } };
@@ -325,7 +329,11 @@ test('queued-review projection keeps a withdrawn docs waiver pending across drai
     subject: { headSha: head, labels: [] }, cfg: { enabled: true }, logger: quiet,
     readDocsFastPathImpl: async () => evidence, fetchProtectionImpl: async () => ({}),
     publishStatusImpl: (root, status) => publishAdversarialGateStatus(root, { ...status, env }),
-    runDaemonImpl: async () => { daemonCalls++; return { docsReviewRequired: true }; } };
+    runDaemonImpl: async ({ publishDocsWaiver }) => {
+      await publishDocsWaiver();
+      daemonCalls++;
+      return { docsReviewRequired: true };
+    } };
   assert.equal(await maybeRunDocsFastPath(args), null);
   const reviewRow = { reviewer: '', revision_ref: head, review_status: 'pending',
     failure_message: '[watcher-drain] owner=watcher-operator' };
@@ -380,7 +388,8 @@ test('DOCSFASTPATH-01 reader delegates live labels and retains row requests afte
     },
     publishStatusImpl: async (_root, { decision }) => { statuses.push(decision.state); },
     fetchProtectionImpl: async () => ({}),
-    runDaemonImpl: async ({ readDocsFastPathImpl }) => {
+    runDaemonImpl: async ({ readDocsFastPathImpl, publishDocsWaiver }) => {
+      await publishDocsWaiver();
       assert.equal((await readDocsFastPathImpl({ live: true })).reviewRequested, true);
       row = { rereview_reason: 'retrigger-review: operator requested review' };
       assert.equal((await readDocsFastPathImpl({ live: false })).reviewRequested, true);

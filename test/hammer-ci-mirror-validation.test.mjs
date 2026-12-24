@@ -10,6 +10,36 @@ const fixture = readFileSync(new URL('./fixtures/ci-mirror-budget.py', import.me
 const diagnostics = JSON.parse(readFileSync(new URL('./fixtures/hammer-socket-diagnostics.json', import.meta.url)));
 const contractFixture = readFileSync(new URL('./fixtures/ci-mirror-contract.py', import.meta.url), 'utf8');
 
+test('check launcher applies the slot budget and optional priority wrapper', () => {
+  const result = spawnSync('python3', ['-B', '-c', `
+import runpy, sys
+from unittest.mock import patch
+
+launch = runpy.run_path(sys.argv[1])['launch_check']
+shell = ['/bin/sh', '-c', 'go test ./...']
+for platform, tool, override, expected in [
+    ('darwin', '/usr/bin/nice', {}, '6'),
+    ('linux', '/usr/bin/nice', {'GOMAXPROCS': '3'}, '3'),
+    ('linux', None, {}, '6'),
+]:
+    env = {'HAM_VALIDATION_SLOT': '{"slotCount": 3}', **override}
+    with patch('sys.platform', platform), patch('os.cpu_count', return_value=18), \\
+         patch('shutil.which', return_value=tool), patch('subprocess.Popen') as popen:
+        proc, budget = launch(shell[-1], cwd='.', env=env, pass_fds=(9,))
+        prefix = [tool, '-n', '10'] if tool else []
+        assert proc is popen.return_value
+        assert popen.call_args.args == (prefix + shell,)
+        assert popen.call_args.kwargs['env']['GOMAXPROCS'] == expected
+        assert popen.call_args.kwargs['pass_fds'] == (9,)
+        assert budget['slotCount'] == 3
+        assert budget.get('gomaxprocsDefault') == (None if override else 6)
+        assert budget['priority'] == ('nice -n 10' if tool else None)
+        assert env.get('GOMAXPROCS') == override.get('GOMAXPROCS')
+`, wrapper], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
   test(`mirror classifies streamed failure names by outcome (${status})`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-failure-'));
@@ -17,17 +47,23 @@ for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
     const script = join(dir, 'mirror.py');
     const receipt = join(dir, 'receipt.json');
     writeFileSync(join(dir, 'check.py'),
-      'print("not ok 1 - quoted test name")\nprint("ordinary output " * 10000)\nprint("diagnostic end")\n');
+      'import os\nassert os.environ["GOMAXPROCS"] == "7"\n'
+      + 'print("not ok 1 - quoted test name")\nprint("ordinary output " * 10000)\nprint("diagnostic end")\n');
     writeFileSync(join(dir, 'plan.json'), '{"manifests":{},"reason":"fixture"}');
-    writeFileSync(script, fixture.replace('CheckResult("fail" if result.returncode else "pass",',
-      `CheckResult("${status}",`));
+    writeFileSync(script, fixture.replaceAll('exec python3', 'GOMAXPROCS=7 exec python3')
+      .replace('CheckResult("fail" if result.returncode else "pass",', `CheckResult("${status}",`));
+    const env = { ...process.env, HAM_VALIDATION_SLOT: '{"slotCount":3}' };
+    delete env.GOMAXPROCS;
     const result = spawnSync('python3', [wrapper, join(dir, 'plan.json'), receipt, script],
-      { cwd: dir, encoding: 'utf8', timeout: 5000 });
+      { cwd: dir, encoding: 'utf8', timeout: 5000, env });
     assert.ifError(result.error);
     assert.equal(result.status, status === 'fail' ? 42 : 0, result.stderr);
     const { checks } = JSON.parse(readFileSync(receipt, 'utf8'));
     for (const check of checks) {
       assert.equal(check.result, status);
+      assert.equal(check.cpuBudgets[0].slotCount, 3);
+      assert.ok(check.cpuBudgets[0].gomaxprocsDefault >= 2);
+      if (status !== 'pass') assert.equal(check.diagnostics[0].exitStatus, 0);
       if (status === 'fail') {
         assert.deepEqual(check.failure.tests, ['quoted test name']);
         assert.match(check.failure.outputTail, /diagnostic end/);
@@ -124,7 +160,7 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 receipt = Path(sys.argv[2])
 
-def run_attached(command, *, cwd, env, timeout, capture):
+def run_attached(command, *, cwd, env, timeout, capture, record_budget):
     first = b"not ok 1 - fixture failure\\n"
     capture(first)
     assert json.loads(receipt.read_text())["checks"][-1]["failure"]["tests"] == ["fixture failure"]

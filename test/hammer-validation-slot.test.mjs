@@ -99,7 +99,8 @@ test('second closer waits for the slot and then gets its full deadline for seria
   first.kill('SIGKILL');
   assert.deepEqual(await firstClosed, [null, 'SIGKILL']);
   const fallback = f.run(printSlot, { env: { FIXTURE_WAIT_CEILING: '1' } });
-  assert.deepEqual(JSON.parse(fallback.stdout.split('\n')[1]), { admission: 'wait_ceiling', waitSeconds: 300 });
+  assert.deepEqual(JSON.parse(fallback.stdout.split('\n')[1]),
+    { admission: 'wait_ceiling', waitSeconds: 300, slotCount: 1 });
   const secondClosed = once(second, 'close');
   killSuite();
   assert.deepEqual(await secondClosed, [0, null]);
@@ -116,7 +117,7 @@ test('success, failure and a drained timeout release the slot', t => {
     `);
     assert.equal(result.status, status, result.stderr);
     const next = f.run(printSlot);
-    assert.deepEqual(JSON.parse(next.stdout), { admission: 'acquired', waitSeconds: 0 });
+    assert.deepEqual(JSON.parse(next.stdout), { admission: 'acquired', waitSeconds: 0, slotCount: 1 });
   }
 });
 

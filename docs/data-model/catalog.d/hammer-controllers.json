@@ -26,6 +26,7 @@
         "selectedCheckCount, coverage: selected check count before execution and authenticated repo/PR/head/base mapping identity",
         "checks[].commandSha256, manifest, manifestSha256: command and mapping identities for retained checks",
         "checks[].diagnostics: private per-command output path, byte cap, exit status and truncation or unavailability evidence",
+        "checks[].cpuBudgets: per-command slot count, optional gomaxprocsDefault and priority wrapper",
         "outcome: harness-fault:socket-path routes matching-head status 75 to the counted socket stop; node-pin-unavailable and node-pin-undeclared identify runtime UNKNOWN. Hard validator statuses 80/81 preserve pin classification without a receipt and normalize to close status 78",
         "preexistingFailures, baseSha: selected test files whose failure or confirmed full-window hang also occurred on the merge base, and that merge-base SHA; run-local cache schema 2 stores outcomes by file with idleMs for a confirmed hang",
         "socketPathDiagnostic: setup temp root and byte budget, or runtime validation scratch path",

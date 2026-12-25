@@ -98,6 +98,14 @@ export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSh
 export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version, count, deferredFinding }) {
   const db = openReviewStateDb(rootDir);
   try {
+    if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
+      // Recheck under the write lock in case another process migrated after our read.
+      db.transaction(() => {
+        if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
+          ensureReviewStateSchema(db);
+        }
+      }).immediate();
+    }
     return db.transaction(() => {
       // The settling review must still be the PR's newest captured pass.
       const pass = readLatestCapturedPass(db, { repo, prNumber });

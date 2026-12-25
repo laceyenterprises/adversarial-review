@@ -793,6 +793,28 @@ test('merge capture keeps the newest pass per reviewer family on the settling he
   assert.deepEqual(titles(), ['Explain the result', 'Gemini finding']);
 });
 
+test('merge capture upgrades an existing schema-v11 database before reading family passes', async t => {
+  const { db, rootDir, pass } = fixture(t);
+  const { captureReadyFindings } = await import('../src/findings-backlog.mjs');
+  const sibling = pass(1, body.replace('Explain the result', 'Earlier family finding'));
+  db.prepare("UPDATE reviewer_passes SET reviewer_class='gemini' WHERE pass_id=?").run(sibling.pass_id);
+  pass(2);
+
+  // Restore the v11 candidate view and its migration marker state.
+  const oldMigration = readFileSync(new URL('../migrations/20261112_historical_projection.sql', import.meta.url), 'utf8');
+  db.exec(oldMigration.slice(oldMigration.indexOf('DROP VIEW finding_backlog_candidates;'),
+    oldMigration.indexOf('DROP VIEW finding_batch_note_candidates;')));
+  db.exec(`DROP VIEW finding_backlog_passes;
+    DELETE FROM schema_migrations WHERE id='20261224_findings_capture_families.sql';
+    PRAGMA user_version=11;`);
+
+  assert.equal(captureReadyFindings({ rootDir, repo, prNumber: 7, headSha: head,
+    version: createHash('sha256').update(body).digest('hex'), count: 1 }), 2);
+  assert.equal(db.pragma('user_version', { simple: true }), 12);
+  assert.deepEqual(db.prepare('SELECT reviewer_family FROM finding_backlog ORDER BY reviewer_family').pluck().all(),
+    ['codex', 'gemini']);
+});
+
 test('FINDINGSBATCH-01 capture enrolls only the final review, deduplicates and survives reopen', async t => {
   const { db, rootDir, pass } = fixture(t);
   const { captureReadyFindings } = await import('../src/findings-backlog.mjs');

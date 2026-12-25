@@ -73,8 +73,10 @@ export function isDurableIdentityAbsence(execution) {
 const provenanceGrantNotices = new Set();
 
 export function noticeDaemonProvenanceGrant(execution, repo, logger) {
-  if (execution?.reason !== 'worker-identity-unresolved' || !logger?.warn
-    || !Array.isArray(execution.reasons) || !execution.reasons.includes('worker-observation-scope-denied')) return;
+  const scopeDenied = execution?.reason === `${TENURE_EVIDENCE_WAIT}:tenure-build-identity-scope-denied`
+    || (execution?.reason === 'worker-identity-unresolved'
+      && Array.isArray(execution.reasons) && execution.reasons.includes('worker-observation-scope-denied'));
+  if (!scopeDenied || !logger?.warn) return;
   const key = repo.toLowerCase();
   if (provenanceGrantNotices.has(key)) return;
   provenanceGrantNotices.add(key);

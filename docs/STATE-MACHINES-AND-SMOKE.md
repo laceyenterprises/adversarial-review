@@ -1118,7 +1118,7 @@ Explicit review requests keep full review, withdrawing the waiver with a pending
 gate status at admission, classification or live merge checks. Failed withdrawal
 retains the fast-path wait for retry. Pending checks and unknown mergeability
 keep the docs waiver while the watcher rechecks the same head. A settled check
-failure, definite mergeability refusal, or daemon tenure refusal withdraws it
+failure, definite mergeability refusal, or tenure requiring independent review withdraws it
 and admits ordinary review in the same poll.
 `tenure-evidence-unavailable` keeps the head on the fast path for another poll
 without attempting a merge or publishing a gate status. An existing same-head
@@ -1652,8 +1652,12 @@ First live hammer observations for each earlier caller remain pending separate
 operator/SRE rollout evidence. This source change performs no live operation.
 
 A same-head daemon tenure read refusal selects a bounded `tenure-evidence-unavailable`
-wait. Its page includes the specific read error. The waiter uses the standard
-per-head page receipt. Later daemon attempts read tenure again.
+wait in the approved-head daemon lane or the ordinary daemon recovery lane.
+Without current approval, exact-head review and findings routing take precedence
+over the retained refusal. The wait page includes the specific read error and
+uses the standard per-head receipt. A provenance scope denial also emits the
+existing grant notice once per repository. Cancellation exits the tenure check
+without recording a tenure refusal. Later daemon attempts read tenure again.
 
 Finalization lane contention (`owner-operation-in-flight`, including a lane
 wait that expires) retains daemon ownership and spends no `nonGateRetries` or

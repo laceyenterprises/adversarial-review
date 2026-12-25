@@ -724,8 +724,8 @@ function selectRow(facts, options = {}) {
   // Preserve the daemon's existing attributable, exact-head approval lane.
   // Earlier ownership, stops, caps, structural and CI rows still take priority;
   // the executor revalidates the live approval under the same actor policy.
-  if (isTenureEvidenceDecline(execution?.reason)) return refresh(execution.reason);
   if (approvedHead && !execution?.handoffVerdict) {
+    if (isTenureEvidenceDecline(execution?.reason)) return refresh(execution.reason);
     return { row: 'R13-approved-head', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
       deadlineKind: 'admission', queue: 'daemon' };
   }
@@ -769,6 +769,7 @@ function selectRow(facts, options = {}) {
   }
   // R15 re-proves every merge predicate, including uncomputed mergeability.
   if (execution && !['non-gate', 'retry'].includes(decline)) {
+    if (isTenureEvidenceDecline(execution.reason)) return refresh(execution.reason);
     if (execution.reason === 'merge-retry-budget-exhausted') {
       return { row: 'R08-retry', action: 'hammer', actor: 'hammer', reason: 'retry-no-merge',
         deadlineKind: 'admission', queue: 'dispatch' };

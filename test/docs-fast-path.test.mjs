@@ -275,6 +275,29 @@ test('TENUREDOCSFAST-01 unreadable tenure defers without changing the docs gate 
   ]) assert.equal(await runWithUnavailableTenure(code), `tenure-evidence-unavailable:${code}`);
   assert.deepEqual(statuses, []);
 
+  for (const readError of [null, new Error('transport canceled')]) {
+    const controller = new AbortController();
+    const abortReason = new Error('daemon attempt canceled');
+    let attempt;
+    const result = await maybeRunDocsFastPath({ ...args,
+      runDaemonImpl: options => {
+        attempt = runDaemonCleanMergeAttempt({ ...options, signal: controller.signal,
+          time: async (step, run) => {
+            if (step !== 'tenure') return run();
+            controller.abort(abortReason);
+            if (readError) throw readError;
+            return null;
+          },
+          acquireMergeLeaseImpl: async () => assert.fail('canceled tenure read must stop before lease acquisition'),
+        });
+        return attempt;
+      },
+    });
+    assert.equal(result, 'docs-merge-unavailable');
+    await assert.rejects(attempt, error => error === abortReason);
+  }
+  assert.deepEqual(statuses, []);
+
   await maybeRunDocsFastPath({ ...args, runDaemonImpl: async ({ publishDocsWaiver }) => {
     await publishDocsWaiver();
   } });

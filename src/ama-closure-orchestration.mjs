@@ -2989,6 +2989,7 @@ async function dispatchAmaClosureFor({
     catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
   }
   let daemonFailedClosedHandoff = Boolean(daemonHandoff && shared.decision.reason === 'daemon-failed-closed');
+  if (!hammerOnlyRecovery) noticeDaemonProvenanceGrant(daemonCleanMerge, repoPath, logger);
   if (!hammerOnlyRecovery && daemonCleanMerge?.disposition && daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
     logger?.log?.(
@@ -2996,8 +2997,6 @@ async function dispatchAmaClosureFor({
         `@${daemonHeadShort}: ${daemonCleanMerge.reason}${formatAmaResultReasons(daemonCleanMerge)}` +
         (daemonCleanMerge.attempts ? ` (attempts=${daemonCleanMerge.attempts})` : ''),
     );
-
-    noticeDaemonProvenanceGrant(daemonCleanMerge, repoPath, logger);
 
     // The common decision owns handoff after live execution observations.
     // Safety refusals and unreadable evidence cannot be repair shortcuts.

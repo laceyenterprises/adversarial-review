@@ -450,12 +450,14 @@ async function runDaemonCleanMergeAttemptInner({
     return NOT_TAKEN('stale-review-head', { reasons: ['stale-review-head'], exactHeadReview: true });
   }
   try {
-    if (await time('tenure', () => readPrTenure({ repo: repoPath, prNumber, rootDir, env, dispatchSession, signal }))
-      && (candidate?.headSha !== reviewState?.headSha
-        || !reviewAllowed)) {
+    const tenure = await time('tenure', () => readPrTenure({ repo: repoPath, prNumber, rootDir, env, dispatchSession, signal }));
+    signal?.throwIfAborted();
+    if (tenure && (candidate?.headSha !== reviewState?.headSha || !reviewAllowed)) {
       return NOT_TAKEN('tenure-independent-review-required', { exactHeadReview: true });
     }
   } catch (error) {
+    signal?.throwIfAborted();
+    if (error?.name === 'AbortError') throw error;
     return NOT_TAKEN(tenureReadRefusal(error));
   }
   if (docsFastPath) await publishDocsWaiver?.();

@@ -757,6 +757,37 @@ test('transient daemon gate-read failure without manual-close requirement does n
   }
 });
 
+for (const scenario of ['settled', 'pending', 'moved']) {
+  test(`closure samples pending checks once before deferral (${scenario})`, async t => {
+    const rootDir = tempRoot();
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const args = findingsArgs(rootDir);
+    const pending = [{ name: 'unit', status: 'IN_PROGRESS', startedAt: '2026-12-24T22:15:00Z' }];
+    const settled = [{ ...pending[0], status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-24T22:21:56Z' }];
+    args.candidate.statusCheckRollup = pending;
+    let reads = 0;
+    const result = await maybeDispatchAmaClosureFor({
+      ...args,
+      now: () => Date.parse('2026-12-24T22:22:00Z'),
+      fetchCurrentPrStateImpl: async () => {
+        reads++;
+        return { state: 'OPEN', headSha: scenario === 'moved' ? 'other-head' : args.currentRevisionRef,
+          statusCheckRollup: scenario === 'pending' ? pending : settled };
+      },
+      observeClosureWaitImpl: async () => ({ exhausted: false }),
+      maybeDispatchAmaCloserImpl: async () => ({ dispatched: true }),
+      runDaemonCleanMergeAttemptImpl: () => assert.fail('standing findings require the closer'),
+    });
+    assert.equal(reads, 1);
+    if (scenario === 'settled') {
+      assert.equal(result.nextAction.action, 'hammer');
+    } else {
+      assert.equal(result.reason, 'pending-required-checks');
+      assert.equal(result.nextAction.reason, 'checks-pending');
+    }
+  });
+}
+
 for (const [detail, mergeable, expectedLeases] of [
   ['pr-mergeability-unknown', 'UNKNOWN', 3],
   ['ci-cost-unauthorized', 'MERGEABLE', 0],
@@ -803,6 +834,7 @@ for (const [detail, mergeable, expectedLeases] of [
     await queue.drain();
     const result = await pass();
     assert.equal(result.nextAction.reason, 'snapshot-refresh');
+    assert.notEqual(result.reason, 'pending-required-checks');
     assert.equal(result.nextAction.deadline.class, 'refresh');
     assert.deepEqual(attemptResult.reasons, [detail]);
     assert.equal(pages.length, cycle >= 3 ? 1 : 0);

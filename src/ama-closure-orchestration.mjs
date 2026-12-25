@@ -281,6 +281,7 @@ async function fetchCurrentPrStateForBackgroundDispatch({
   execFileImpl = execFileAsync,
   execGhWithRetryImpl = execGhWithRetry,
   logger = console,
+  signal,
 } = {}) {
   const { stdout } = await execGhWithRetryImpl({
     execFileImpl,
@@ -289,6 +290,7 @@ async function fetchCurrentPrStateForBackgroundDispatch({
       '--json', 'state,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels',
     ],
     timeoutMs: loadAwareTimeoutMs(30_000),
+    signal,
     log: logger,
   });
   const parsed = JSON.parse(String(stdout || '{}'));
@@ -1011,6 +1013,12 @@ async function maybeDispatchAmaClosureForInner({
     ? { ...result, closerAuthoredStale: closerAuthoredStaleSink.value }
     : result;
   return bindClosureNextAction(final, closureOwnerSink.shared);
+}
+
+function closureWaitReason(decision) {
+  if (decision.reason === 'checks-pending') return 'pending-required-checks';
+  if (decision.reason === 'mergeability-unknown') return 'pending-mergeability';
+  return decision.reason;
 }
 
 function closureWaitProgress(result, startedAt) {
@@ -2223,6 +2231,30 @@ async function dispatchAmaClosureFor({
   const handoffIdentity = { rootDir, repo: repoPath, prNumber };
   const canUseDaemonForCiWait = !daemonHandoff && wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
     && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
+  // The daemon reads CI live on admission. When closure would defer without
+  // reaching it, sample the current head once before trusting pending evidence.
+  if (shared.decision.reason === 'checks-pending' && !canUseDaemonForCiWait
+    && currentPrHeadSha && shared.decision.head === currentPrHeadSha && prMetadata.isOpen) {
+    try {
+      const live = await runCoexistenceOperation('refresh-pending-checks',
+        ({ signal: operationSignal }) => fetchCurrentPrStateImpl({
+          repo: repoPath, prNumber, logger, signal: operationSignal,
+        }), { timeoutMs: operationTimeoutMs ?? loadAwareTimeoutMs(30_000), parentSignal: signal,
+          operationTracker, logger, repoPath, prNumber });
+      if (live?.state === 'OPEN' && live.headSha === currentPrHeadSha
+        && Array.isArray(live.statusCheckRollup)) {
+        const conclusion = summarizeChecksConclusion(live.statusCheckRollup, { env, cfg });
+        candidate = { ...candidate, statusCheckRollup: live.statusCheckRollup };
+        prMetadata.statusCheckRollup = live.statusCheckRollup;
+        shared = reviseClosureNextAction(shared, { checks: {
+          ...shared.snapshot.observations.checks?.value, conclusion, rollup: live.statusCheckRollup,
+        } }, passSnapshot);
+      }
+    } catch (error) {
+      throwIfAborted(signal);
+      logger?.warn?.(`[watcher] pending CI refresh failed for ${repoPath}#${prNumber}: ${error.message}`);
+    }
+  }
   if (daemonEntry?.state === 'queued') {
     throwIfAborted(signal);
     // Policy reads yield while the queue can start the attempt. Once it has
@@ -2524,7 +2556,7 @@ async function dispatchAmaClosureFor({
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
       reason: closerOnlyHeadDelta && closerAuthoredStale.decision === 'retry'
         ? closerAuthoredStale.reasons.includes('ci-pending') ? 'closer-head-ci-not-green' : 'closer-head-mergeability-unknown'
-        : decision.reason === 'mergeability-unknown' ? 'pending-mergeability' : 'pending-required-checks',
+        : closureWaitReason(decision),
       ...(closerOnlyHeadDelta && closerAuthoredStale.decision === 'retry' ? { reasons: disabledEligibility.reasons } : {}),
       nextAction: decision, boundedWait, retryAfterMs: boundedWait?.retryAfterMs || 30_000 }, { amaEnabled: true });
   }
@@ -3118,7 +3150,7 @@ async function dispatchAmaClosureFor({
       reason: remediationJobRecovery?.completed ? 'remediation-publication-completed' : decision.action === 'review' ? 'handed-to-review' : decision.action === 'remediate'
         ? hasLiveRemediationJob(shared.snapshot) || remediationJobRecovery?.recreated
           ? 'active-remediation-job' : 'remediation-job-missing'
-        : 'pending-required-checks', nextAction: decision,
+        : closureWaitReason(decision), nextAction: decision,
       ...(remediationJobRecovery ? { remediationJobRecovery } : {}),
       boundedWait, retryAfterMs: boundedWait?.retryAfterMs || 30_000 }, { amaEnabled: true });
   }

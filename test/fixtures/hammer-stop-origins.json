@@ -31,6 +31,7 @@
   "commit-subject-decode-failed": "closer",
   "commit-title-read-failed": "infrastructure",
   "companion-submodule-pr-missing": "world",
+  "live-pack-operator-edit": "world",
   "conflict-base-unavailable": "infrastructure",
   "conflict-checkout-failed": "world",
   "conflict-markers-pending": "world",

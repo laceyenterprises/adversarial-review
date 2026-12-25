@@ -16,7 +16,7 @@ import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerProgress } from '../src/ama/hammer-progress.mjs';
-import { COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
+import { COMPANION_PR_MISSING, LIVE_PACK_OPERATOR_EDIT, setUnregisteredStopCodeSink, UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
 import { runHammerController } from '../src/ama/hammer-controller.mjs';
 import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
@@ -220,37 +220,73 @@ test('repeated unfinished rebases use the existing owned backoff and keep only t
   assert.deepEqual(readCloserNoDeliveryLedger(root, identity).heads, {});
 });
 
-test('the ended read-deferral path paces unknown stops starting at five minutes and surfaces once', async t => {
+test('live-pack operator custody stops the closer on the audited head', async t => {
+  const root = scratch(t);
+  const { state, deps, endCurrent } = harness(root, null, 'succeeded');
+  const run = at => maybeDispatchAmaCloser({ ...dispatchArgs(root, minutes(at)), ...deps });
+  assert.match(readFileSync(new URL('../templates/hammer-prompt.md', import.meta.url), 'utf8'),
+    /hammer-terminal-audit\.mjs" --final live-pack-operator-edit <head-sha>/);
+  assert.equal((await run(0)).dispatched, true);
+  endCurrent();
+  recordHammerEarlyFailure(LIVE_PACK_OPERATOR_EDIT, { final: true, env: {
+    HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
+  } });
+  const stop = readAmaAuditEntry(join(root, 'hq'), REPO, PR, HEAD).attempts.at(-1);
+  assert.equal(stop.stopOrigin, 'world');
+  assert.equal(stop.continuation, undefined);
+  for (const at of [20, 40, 120]) {
+    const held = await run(at);
+    assert.equal(held.reason, LIVE_PACK_OPERATOR_EDIT, JSON.stringify(held));
+    assert.equal(held.needsOperator, true);
+    assert.equal(held.skipMergeAgent, true);
+  }
+  assert.equal(state.launches, 1);
+});
+
+test('one retry per original unknown code on a head, followed by an operator park', async t => {
   const root = scratch(t);
   const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');
-  const run = at => {
-    const args = dispatchArgs(root, minutes(at));
-    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 2 };
+  const alerts = [];
+  t.after(setUnregisteredStopCodeSink(alert => alerts.push(alert.code)));
+  const run = (at, head = HEAD) => {
+    const args = dispatchArgs(root, minutes(at), { reviewState: { headSha: head }, prMetadata: { headSha: head } });
+    args.dispatchContext.reviewedSha = head;
+    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 1 };
     return maybeDispatchAmaCloser({ ...args, ...deps });
   };
-  const surfaced = () => state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced');
-  let at = 0;
-  assert.equal((await run(at)).dispatched, true);
-  for (const [index, delay] of [5, 10, 20, 40, 60, 60].entries()) {
-    endCurrent();
-    recordHammerEarlyFailure('synthetic-unregistered-deferral', { final: true, env: {
-      HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
-      HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
-    } });
-    at += 15;
-    const result = await run(at);
-    assert.equal(result.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(result));
-    assert.equal(result.retryAfterMs, delay * 60_000);
-    const retry = readCloserInconclusiveRetries(root, identity).heads[HEAD];
-    assert.equal(retry.reason, UNREGISTERED_STOP_CODE);
-    assert.equal(retry.attempt, index + 1);
-    assert.equal(retry.nextAttemptAt, minutes(at + delay));
-    assert.equal(surfaced().length, index === 0 ? 0 : 1);
-    assert.equal((await run(at + delay - 1)).reason, 'closer-inconclusive-retry-backoff');
-    assert.equal(state.launches, index + 1);
-    at += delay;
-    assert.equal((await run(at)).dispatched, true);
+  const stop = reason => recordHammerEarlyFailure(reason, { final: true, env: {
+    HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
+  } });
+  assert.equal((await run(0)).dispatched, true);
+  // The incident had distinct invented codes before the loop could repeat one.
+  endCurrent();
+  stop('live-pack-operator-required');
+  stop('live-pack-operator-required');
+  const first = await run(15);
+  assert.equal(first.reason, 'closer-inconclusive-retry-backoff');
+  assert.equal(first.retryAfterMs, 5 * 60_000);
+  assert.equal(readCloserInconclusiveRetries(root, identity).heads[HEAD].reason, UNREGISTERED_STOP_CODE);
+  assert.equal((await run(19)).reason, 'closer-inconclusive-retry-backoff');
+  assert.equal((await run(20)).dispatched, true);
+  endCurrent();
+  stop('live-pack-edit-forbidden');
+  assert.equal((await run(35)).reason, 'closer-inconclusive-retry-backoff');
+  assert.equal((await run(55)).dispatched, true);
+  endCurrent();
+  stop('live-pack-operator-required:changed-diagnostic');
+  for (const at of [60, 120, 1440]) {
+    const held = await run(at);
+    assert.equal(held.reason, 'unregistered-stop-code-repeated', JSON.stringify(held));
+    assert.equal(held.needsOperator, true);
+    assert.equal(held.skipMergeAgent, true);
   }
+  assert.deepEqual(alerts, ['live-pack-operator-required', 'live-pack-edit-forbidden']);
+  assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced').length, 0);
+  assert.equal(state.launches, 3);
+  const moved = await run(1460, OTHER);
+  assert.equal(moved.dispatched, true, JSON.stringify(moved));
 });
 
 test('an unwritable unregistered-stop retry record holds and pages once for the head', async t => {

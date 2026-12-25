@@ -20,7 +20,7 @@ import { join } from 'node:path';
 
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
-import { registeredHammerStopOrigin, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
+import { LIVE_PACK_OPERATOR_EDIT, registeredHammerStopOrigin, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
 import { isHarnessFault, SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 
 export const CLOSER_INCONCLUSIVE_RETRY_OWNER = 'watcher';
@@ -62,6 +62,26 @@ const MAX_LAUNCHES = 32;
 function code(value) {
   const text = String(value ?? '').trim().toLowerCase().replace(/_/g, '-');
   return text === SOCKET_PATH_HARNESS_FAULT ? text : text.split(':')[0];
+}
+
+// The audit is already keyed by head. Count distinct launches, ignoring
+// diagnostic suffixes and duplicate receipts from one launch.
+export function auditedCloserHeadPark(audit, headSha) {
+  if (audit?.headSha !== headSha || audit.status === 'succeeded') return null;
+  const firstLaunchByCode = new Map();
+  for (const attempt of audit.attempts || []) {
+    if (attempt.outcome === 'failed-without-merge' && attempt.reason === LIVE_PACK_OPERATOR_EDIT) {
+      return LIVE_PACK_OPERATOR_EDIT;
+    }
+    if (attempt.outcome !== 'deferred' || attempt.reason !== UNREGISTERED_STOP_CODE
+      || !attempt.launchRequestId || typeof attempt.originalReason !== 'string') continue;
+    const [originalCode] = attempt.originalReason.split(':');
+    if (!originalCode) continue;
+    const firstLaunch = firstLaunchByCode.get(originalCode);
+    if (firstLaunch && firstLaunch !== attempt.launchRequestId) return 'unregistered-stop-code-repeated';
+    firstLaunchByCode.set(originalCode, attempt.launchRequestId);
+  }
+  return null;
 }
 
 /**

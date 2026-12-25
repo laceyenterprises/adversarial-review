@@ -178,7 +178,7 @@ Non-code domains retain their independent identities.
 | `comment_deliveries` | Typed and legacy keys move together; delivery IDs and posted evidence remain. |
 | Duplicate families/candidates, review-cycle verdicts/counters, TTM flag events/state, owner state/stuck pages, operator hold releases, nonempty PR heads | Repo/subject keys and structured identities move without resetting counters or clocks. |
 | Finalization ledger, shadow, executor leases and queue lane/entry/event/operation/handoff/clean-review/check-page/merge-receipt/delivery/route/legacy-writer/route-return tables | Lookups, nested identities, handoff digests and acknowledgement references move together; signed evidence stays byte-equivalent as values. |
-| Per-subject closure-wait/refresh and orphan databases | Their repo/PR digest filenames move; head-based tables (`waits_by_class`, `refresh_cycle`, `decision_mismatch_cycle`, `heads`, `ownership`, `transition_pages`) retain their rows. |
+| Per-subject closure-wait/refresh and orphan databases | Their repo/PR digest filenames move. Head-based tables (`waits_by_class`, `refresh_cycle`, `snapshot_refresh_retry`, `decision_mismatch_cycle`, `heads`, `ownership`, `transition_pages`) retain their rows. |
 | Schema migrations, DB canary and reviewer rate-limit snapshots | No repository key; unchanged. |
 | Repository identity/history/audit tables | Updated explicitly; historical names and completed audits are retained. |
 

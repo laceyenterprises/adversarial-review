@@ -85,24 +85,35 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
     if (refresh && !execution && deadline?.anchorSource === 'durable'
       && (result.recoveryWait || result.reason === 'snapshot-refresh')) {
       if (!snapshot.anchors?.snapshotRefreshRetryAt && now < Date.parse(deadline.at)) return result;
-      db.exec('CREATE TABLE IF NOT EXISTS snapshot_refresh_retry (head TEXT PRIMARY KEY, started INTEGER NOT NULL)');
       const retry = db.transaction(() => {
-        const prior = db.prepare('SELECT started FROM snapshot_refresh_retry WHERE head=?').get(headSha);
-        if (prior) return prior;
-        db.prepare('INSERT INTO snapshot_refresh_retry(head, started) VALUES (?, ?)').run(headSha, now);
-        return { started: now, fresh: true };
+        db.exec('CREATE TABLE IF NOT EXISTS snapshot_refresh_retry (head TEXT PRIMARY KEY, started INTEGER NOT NULL, wake_requested INTEGER NOT NULL DEFAULT 0)');
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('snapshot_refresh_retry') WHERE name='wake_requested'").get()) {
+          db.exec('ALTER TABLE snapshot_refresh_retry ADD COLUMN wake_requested INTEGER NOT NULL DEFAULT 0');
+        }
+        db.prepare('INSERT OR IGNORE INTO snapshot_refresh_retry(head, started) VALUES (?, ?)').run(headSha, now);
+        return db.prepare('SELECT started FROM snapshot_refresh_retry WHERE head=?').get(headSha);
       }).immediate();
-      const observedAt = new Date(now).toISOString();
       const refreshed = deriveNextActionSnapshot({ base: { ...snapshot, generation: (snapshot.generation || 0) + 1 },
         anchors: { snapshotRefreshRetryAt: new Date(retry.started).toISOString() } });
       const next = nextAction(refreshed);
       const pending = { ...result, nextAction: next, recoveryWait: true, skipMergeAgent: true };
       const pair = { snapshot: refreshed, decision: next };
-      if (retry.fresh) {
-        try { wakeImpl({ rootDir, repo, prNumber, headSha, requestedAt: observedAt, reason: 'snapshot-refresh-retry' }); }
-        catch (error) { logger?.warn?.(`[watcher] snapshot refresh wake failed for ${repo}#${prNumber}: ${error.message}`); }
+      if (now < Date.parse(next.deadline.at)) {
+        db.transaction(() => {
+          const row = db.prepare('SELECT wake_requested FROM snapshot_refresh_retry WHERE head=? AND started=?')
+            .get(headSha, retry.started);
+          if (!row || row.wake_requested) return;
+          try {
+            wakeImpl({ rootDir, repo, prNumber, headSha, requestedAt: new Date(now).toISOString(),
+              reason: 'snapshot-refresh-retry' });
+          } catch (error) {
+            logger?.warn?.(`[watcher] snapshot refresh wake failed for ${repo}#${prNumber}: ${error.message}`);
+            return;
+          }
+          db.prepare('UPDATE snapshot_refresh_retry SET wake_requested=1 WHERE head=?').run(headSha);
+        }).immediate();
+        return bindClosureNextAction(pending, pair);
       }
-      if (now < Date.parse(next.deadline.at)) return bindClosureNextAction(pending, pair);
       const reason = 'snapshot-refresh-deadline-exhausted';
       const boundedWait = await observeWaitImpl({ rootDir, repo, prNumber, headSha, env, now,
         reason, immediate: true, waitClass: reason });
@@ -112,6 +123,9 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
     cycles = db.transaction(() => {
       if (!refresh) {
         db.prepare('DELETE FROM refresh_cycle').run();
+        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='snapshot_refresh_retry'").get()) {
+          db.prepare('DELETE FROM snapshot_refresh_retry WHERE head=?').run(headSha);
+        }
         return 0;
       }
       const previous = db.prepare('SELECT * FROM refresh_cycle WHERE id=1').get();

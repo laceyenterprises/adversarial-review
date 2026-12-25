@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 import { observeClosureDecisionMismatch, observeClosureRefreshLoop } from '../src/ama/closure-refresh-loop.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
@@ -157,8 +159,8 @@ test('a durable snapshot refresh waits, wakes once on expiry, then pages once ac
   const shared = pair({ mergeable: null, anchors: { postedAt: new Date(started).toISOString() } });
   const { budgetMs } = shared.decision.deadline;
   const wakes = [], pages = [];
-  const observe = elapsed => observeClosureRefreshLoop({ rootDir, repo: 'fixture/repo', prNumber: 17,
-    shared, result: { reason: 'snapshot-refresh', nextAction: shared.decision }, now: started + elapsed,
+  const observe = (elapsed, current = shared) => observeClosureRefreshLoop({ rootDir, repo: 'fixture/repo', prNumber: 17,
+    shared: current, result: { reason: current.decision.reason, nextAction: current.decision }, now: started + elapsed,
     wakeImpl: wake => wakes.push(wake),
     observeWaitImpl: wait => observeClosureWait({ ...wait, pageImpl: page => pages.push(page) }),
   });
@@ -177,4 +179,47 @@ test('a durable snapshot refresh waits, wakes once on expiry, then pages once ac
   assert.equal((await observe(2 * budgetMs + 1)).reason, 'snapshot-refresh-deadline-exhausted');
   assert.deepEqual(wakes.map(wake => wake.headSha), [HEAD]);
   assert.equal(pages.length, 1);
+
+  const recovered = deriveNextActionSnapshot({ base: shared.snapshot, observations: {
+    pr: { ...shared.snapshot.observations.pr.value, mergeable: 'MERGEABLE' },
+  } });
+  const recoveredDecision = nextAction(recovered);
+  assert.equal(recoveredDecision.action, 'daemon-merge');
+  await observe(2 * budgetMs + 2, { snapshot: recovered, decision: recoveredDecision });
+
+  const later = await observe(3 * budgetMs);
+  assert.equal(Date.parse(later.nextAction.deadline.anchoredAt), started + 3 * budgetMs);
+  assert.equal(later.needsOperator, undefined);
+  assert.deepEqual(wakes.map(wake => wake.headSha), [HEAD, HEAD]);
+  assert.equal((await observe(4 * budgetMs)).needsOperator, true);
+  assert.equal(pages.length, 1);
+});
+
+test('an unconfirmed legacy retry wake is retried without moving the durable deadline', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'closure-refresh-wake-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const shared = pair({ mergeable: null, anchors: { postedAt: '2026-01-01T00:00:00.000Z' } });
+  const expiredAt = Date.parse(shared.decision.deadline.at);
+  const dir = join(rootDir, 'data', 'ama-closure-waits');
+  mkdirSync(dir, { recursive: true });
+  const key = createHash('sha256').update('fixture/repo#17').digest('hex');
+  const db = new Database(join(dir, `${key}.db`));
+  db.exec('CREATE TABLE snapshot_refresh_retry (head TEXT PRIMARY KEY, started INTEGER NOT NULL)');
+  db.prepare('INSERT INTO snapshot_refresh_retry VALUES (?, ?)').run(HEAD, expiredAt);
+  db.close();
+
+  const warnings = [];
+  let attempts = 0;
+  const observe = offset => observeClosureRefreshLoop({
+    rootDir, repo: 'fixture/repo', prNumber: 17, shared, result: { reason: 'snapshot-refresh' },
+    now: expiredAt + offset,
+    wakeImpl: () => { if (++attempts === 1) throw new Error('wake write failed'); },
+    logger: { warn: warning => warnings.push(warning) },
+  });
+  const first = await observe(1);
+  assert.match(warnings[0], /wake write failed/);
+  assert.equal(Date.parse(first.nextAction.deadline.at), expiredAt + shared.decision.deadline.budgetMs);
+  assert.deepEqual((await observe(2)).nextAction, first.nextAction);
+  assert.deepEqual((await observe(3)).nextAction, first.nextAction);
+  assert.equal(attempts, 2);
 });

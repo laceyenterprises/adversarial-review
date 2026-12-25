@@ -2190,6 +2190,13 @@ Changed facts, head movement or a settled non-refresh outcome reset the count. D
 existing receipt; successful pages dedupe per PR/head. No configuration, check
 or label is added. See the [storage contract](data-model/ama-closure-waits.md#snapshot-refresh-cycles-closerrefreshloop-01).
 
+An expired durable snapshot-refresh wait without same-head daemon execution
+starts a 60-second retry window for an eligible refresh or recovery-wait
+result. Closure retries failed watcher wake writes within that window. A
+settled non-refresh outcome clears the retry window for the current head.
+If the retry expires, closure reports `snapshot-refresh-deadline-exhausted`
+and pages once per head through closure-wait.
+
 After normal deployment, the runtime owner can inspect natural same-head
 recovery and, if one occurs, the no-progress blocker and page receipt. Offline
 fixtures establish scheduling and paging composition, not deployed recovery.

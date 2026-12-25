@@ -1696,9 +1696,11 @@ and a moved head. A daemon snapshot-refresh wait retains its own reason in
 closure results.
 
 For a durable `snapshot-refresh` decision without same-head daemon execution,
-a refresh or recovery-wait result gets one fresh 60-second window per head
-when the original deadline expires and requests another watcher pass. Expiry
-of that retry pages through closure-wait. Same-head daemon declines keep the
+a refresh or recovery-wait result gets one 60-second retry window when the
+original deadline expires. Closure requests a watcher pass and retries failed
+wake writes within that window. A settled non-refresh outcome clears the
+current head's retry window. Expiry pages once per head through closure-wait
+as `snapshot-refresh-deadline-exhausted`. Same-head daemon declines keep the
 settled-cycle counter and closer-revision re-arm even after the durable deadline
 expires. Other settled results use the cycle counter. An exhausted wake cap
 retains its bounded-wait page even if the ordinary wait has already recorded

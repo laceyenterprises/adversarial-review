@@ -892,6 +892,46 @@ async function runReviewSubjectPhases(entry, ctx) {
       ) {
         return;
       }
+      const observeLabelControl = createLabelControlObservationCache(operatorSurface);
+      // Consume attributable label requests through the review-row CAS.
+      const consumeReviewRetrigger = async () => {
+        try {
+          const labelControl = await observeLabelControl(
+            subject.ref,
+            subject.ref.revisionRef,
+            RETRIGGER_REVIEW_LABEL
+          );
+          const labelEvent = legacyLabelEventFromControlResult(
+            labelControl,
+            RETRIGGER_REVIEW_LABEL
+          );
+          const actor = labelEvent?.actor?.toLowerCase();
+          const operatorLabelAppliedAt = actor && !actor.endsWith('[bot]') && !actor.includes('/')
+            && loadConfigCached().getMergeAuthorityConfig().operatorLogins.some(login => login.toLowerCase() === actor)
+            ? labelEvent.createdAt : null;
+          const result = await tryRetriggerReviewFromLabel({
+            rootDir: ROOT,
+            repo: repoPath,
+            prNumber,
+            labelActor: labelEvent?.actor || 'unknown',
+            labelEvent,
+            operatorLabelAppliedAt,
+            inFlightRevisionRef: existing?.review_status === 'reviewing' ? existing.revision_ref : null,
+            labelControlReason: labelControl?.reason,
+            revisionRef: subject.ref.revisionRef,
+            execFileImpl: execFileAsync,
+          });
+          console.log(
+            `[watcher] retrigger-review label on ${repoPath}#${prNumber}: ${result.outcome}` +
+              (result.detail ? ` (${result.detail})` : '')
+          );
+        } catch (err) {
+          console.error(
+            `[watcher] retrigger-review label processing failed for ${repoPath}#${prNumber}:`,
+            err?.message || err
+          );
+        }
+      };
       const readReviewPark = () => readHammerReviewPark({ db, repo: repoPath, prNumber });
       const hammerReviewPark = !subject.terminal && readReviewPark();
       if (hammerReviewPark) {
@@ -899,7 +939,10 @@ async function runReviewSubjectPhases(entry, ctx) {
           headSha: hammerReviewPark.head_sha, waitClass: HAMMER_REVIEW_CYCLE_PARKED,
           immediate: true, reason: hammerReviewPark.reason,
           onAlertFailure: error => console.warn(`[watcher] hammer review cycle page failed: ${error.message}`) });
-        if (!prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) return [HAMMER_REVIEW_CYCLE_PARKED, 'operator'];
+        if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) await consumeReviewRetrigger();
+        if (readReviewPark()) return [HAMMER_REVIEW_CYCLE_PARKED, 'operator'];
+        // The next poll processes the newly queued row with a fresh snapshot.
+        return;
       }
       if (!subject.terminal && isDaemonBounceFailure(existing)) {
         const latest = stmtGetReviewRow.get(repoPath, prNumber);
@@ -1504,7 +1547,6 @@ async function runReviewSubjectPhases(entry, ctx) {
 
       const transferredHeadReview = hammerHandoffReviewBypass({ db, rootDir: ROOT,
         repo: repoPath, prNumber, headSha: subject.headSha, row: existing });
-      const observeLabelControl = createLabelControlObservationCache(operatorSurface);
       if (effectiveDomainId === CODE_PR_DOMAIN_ID) {
         try {
           await observeOperatorLabelReviewWake({ rootDir: ROOT, db, repo: repoPath, prNumber,
@@ -1570,45 +1612,7 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
       }
 
-      // Consume attributable label requests through the review-row CAS.
-      if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) {
-        try {
-          const labelControl = await observeLabelControl(
-            subject.ref,
-            subject.ref.revisionRef,
-            RETRIGGER_REVIEW_LABEL
-          );
-          const labelEvent = legacyLabelEventFromControlResult(
-            labelControl,
-            RETRIGGER_REVIEW_LABEL
-          );
-          const actor = labelEvent?.actor?.toLowerCase();
-          const operatorLabelAppliedAt = actor && !actor.endsWith('[bot]') && !actor.includes('/')
-            && loadConfigCached().getMergeAuthorityConfig().operatorLogins.some(login => login.toLowerCase() === actor)
-            ? labelEvent.createdAt : null;
-          const result = await tryRetriggerReviewFromLabel({
-            rootDir: ROOT,
-            repo: repoPath,
-            prNumber,
-            labelActor: labelEvent?.actor || 'unknown',
-            labelEvent,
-            operatorLabelAppliedAt,
-            inFlightRevisionRef: existing?.review_status === 'reviewing' ? existing.revision_ref : null,
-            labelControlReason: labelControl?.reason,
-            revisionRef: subject.ref.revisionRef,
-            execFileImpl: execFileAsync,
-          });
-          console.log(
-            `[watcher] retrigger-review label on ${repoPath}#${prNumber}: ${result.outcome}` +
-              (result.detail ? ` (${result.detail})` : '')
-          );
-        } catch (err) {
-          console.error(
-            `[watcher] retrigger-review label processing failed for ${repoPath}#${prNumber}:`,
-            err?.message || err
-          );
-        }
-      }
+      if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) await consumeReviewRetrigger();
 
       if (!subject.terminal && readReviewPark()) return [HAMMER_REVIEW_CYCLE_PARKED, 'operator'];
       if (

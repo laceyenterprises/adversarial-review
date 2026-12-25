@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED, readHammerReviewPark, parkOverBudgetHammerReview } from '../src/hammer-review-cycle-cap.mjs';
 import {
   prepareMarkUnknownFailureRetryAttemptStarted,
   prepareMarkReviewPopulationRetryAttemptStarted,
@@ -215,9 +216,49 @@ function claimBindings(f, decision, head = HEAD) {
       reviewerLeaseExpiresAt: '2026-10-20T12:11:00.000Z', repoPath: REPO, prNumber: PR,
       INFRA_AUTO_RECOVER_CAP: 3, REVIEW_UNKNOWN_FAILURE_MAX_RETRIES: 3, cascadeRetryDue: false,
       reviewRowInTerminalFailureState: f.predicate,
+      db: f.db, readReviewPark: () => readHammerReviewPark({ db: f.db, repo: REPO, prNumber: PR }),
     },
   };
 }
+
+test('the pending failure claim leaves a parked PR untouched', () => {
+  const f = fixture();
+  try {
+    const before = f.read();
+    const { bindings, selected } = claimBindings(f, route(f));
+    assert.equal(f.db.transaction(() => parkOverBudgetHammerReview(f.db, {
+      repo: REPO, prNumber: PR, headSha: HEAD, requestedAt: ATTEMPT_AT, cap: 0,
+      context: { headSha: HEAD, unavailable: true },
+    })).immediate(), true);
+    assert.deepEqual(execute(`${claimClosure}\nreturn claimReviewer();`, bindings), { changes: 0, parked: true });
+    assert.deepEqual(selected, []);
+    assert.deepEqual(f.read(), before);
+  } finally {
+    f.db.close();
+  }
+});
+
+test('the watcher pages and handles retrigger before running reviewer recovery for a parked PR', async () => {
+  const parkGate = between('      const readReviewPark = () => readHammerReviewPark(',
+    '      if (!subject.terminal && isDaemonBounceFailure(existing))');
+  const label = 'retrigger-review';
+  for (const [labels, release] of [[[], false], [[label], false], [[label], true]]) {
+    let park = { head_sha: HEAD, reason: 'cap reached' };
+    const calls = [];
+    const outcome = await execute(`return (async () => { ${parkGate}\nreturn 'reviewer-recovery'; })();`, {
+      subject: { terminal: false }, db: null, ROOT: null, repoPath: REPO, prNumber: PR,
+      readHammerReviewPark: () => park,
+      observeClosureWait: async () => { calls.push('page'); },
+      consumeReviewRetrigger: async () => {
+        calls.push('retrigger');
+        if (release) park = undefined;
+      },
+      prLabelNames: labels, RETRIGGER_REVIEW_LABEL: label, HAMMER_REVIEW_CYCLE_PARKED,
+    });
+    assert.deepEqual(calls, labels.length ? ['page', 'retrigger'] : ['page']);
+    assert.deepEqual(outcome, release ? undefined : [HAMMER_REVIEW_CYCLE_PARKED, 'operator']);
+  }
+});
 
 for (const mode of ['hold-release', 'pool']) {
   for (const defaultBaseBranch of [undefined, 'release']) {

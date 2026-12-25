@@ -1275,11 +1275,26 @@ function requestReviewRereview({
     }
     const acceptExplicitRequest = result => {
       if (!explicitReviewRequest) return result;
-      const reviewContext = park && (park.head_sha === normalizedTargetRevisionRef
-        ? JSON.parse(park.context_json) : { headSha: normalizedTargetRevisionRef, unavailable: true });
+      let reviewContext;
+      if (park) {
+        reviewContext = { headSha: normalizedTargetRevisionRef, unavailable: true };
+        if (park.head_sha === normalizedTargetRevisionRef && park.context_json) {
+          try {
+            const saved = JSON.parse(park.context_json);
+            if (saved?.headSha === normalizedTargetRevisionRef
+              && (saved.unavailable === true || Array.isArray(saved.removed) || Array.isArray(saved.regions))) {
+              reviewContext = saved;
+            }
+          } catch {
+            // The operator can release the park even if its comparison context is corrupt.
+          }
+        }
+      }
       const intent = recordExplicitReviewIntent(db, { repo, prNumber, headSha: normalizedTargetRevisionRef,
         ...explicitReviewRequest, requestedAt,
-        ...(park && { context: { reviewedHead: currentRow.reviewer_head_sha, ...reviewContext, hammerParkRelease: true } }) });
+        ...(park && { context: { ...reviewContext,
+          reviewedHead: reviewContext.reviewedHead || currentRow?.reviewer_head_sha,
+          hammerParkRelease: true } }) });
       if (park) releaseHammerReviewPark(db, park, requestedAt);
       return { ...result, explicitReviewIntent: intent };
     };

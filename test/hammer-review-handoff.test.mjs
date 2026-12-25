@@ -7,7 +7,8 @@ import { handoffExactHead, handoffHammerReview } from '../bin/hammer-review-hand
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
-import { ensureReviewStateSchema, getReviewRow, openReviewStateDb } from '../src/review-state.mjs';
+import { ensureReviewStateSchema, getReviewRow, openReviewStateDb, requestReviewRereview } from '../src/review-state.mjs';
+import { pendingPrimaryReversalReviewIntent, primaryReversalReviewContext } from '../src/explicit-review-intent.mjs';
 
 const oldHead = 'a'.repeat(40), headSha = 'b'.repeat(40);
 
@@ -113,8 +114,18 @@ test('new hammer publications spend one PR budget until an operator re-arms it',
   recordVerdict(second, 2);
   const third = 'd'.repeat(40);
   const fourth = 'e'.repeat(40);
+  assert.equal(publish(headSha).triggered, false);
+  assert.equal(readHammerReviewPark(identity), undefined);
   assert.equal(publish(third).reason, HAMMER_REVIEW_CYCLE_PARKED);
   assert.equal(publish(fourth).reason, HAMMER_REVIEW_CYCLE_PARKED);
+  const source = { ...identity, headSha: second };
+  const launchRequestId = 'lrq_parked_fixture';
+  acquireAmaCloserLease(source);
+  updateAmaCloserLease({ ...source, status: 'dispatched', lrqId: launchRequestId });
+  assert.deepEqual(await handoffExactHead({ ...identity, headSha: third, reviewedHead: second,
+    cwd: rootDir, env: { AGENT_OS_HQ_ROOT: join(rootDir, 'hq'), HQ_LAUNCH_REQUEST_ID: launchRequestId },
+    fetchPr: async () => ({ headSha: third, state: 'OPEN', isDraft: false, baseRefName: 'main' }) }),
+  { outcome: HAMMER_REVIEW_CYCLE_PARKED, headSha: third });
   const park = readHammerReviewPark(identity);
   assert.equal(park.head_sha, third);
   assert.match(park.reason, /2 hammer-to-review cycles.*3600000 recorded reviewer tokens/);
@@ -133,3 +144,27 @@ test('new hammer publications spend one PR budget until an operator re-arms it',
   recordVerdict(fourth, 3);
   assert.equal(publish('f'.repeat(40)).triggered, true);
 });
+
+for (const contextJson of [null, '{', JSON.stringify({ headSha, reviewedHead: null, unavailable: true })]) {
+  test(`operator release retains exact-head context with stored value ${contextJson}`, t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hammer-park-context-'));
+    t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+    const identity = { rootDir, repo: 'fixture/repo', prNumber: 218 };
+    const db = openReviewStateDb(rootDir);
+    t.after(() => db.close());
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs(repo, pr_number, reviewer, reviewed_at, pr_state,
+      review_status, reviewer_head_sha, revision_ref) VALUES (?,?,?,'2026-01-01','open','posted',?,?)`)
+      .run(identity.repo, identity.prNumber, 'codex', oldHead, oldHead);
+    db.prepare(`INSERT INTO explicit_review_intents
+      (repo, pr_number, request_id, head_sha, actor, requested_at, expires_at, state, context_json)
+      VALUES (?,?,'fixture-park',?,'hammer-review-cycle-cap','2026-01-01','2026-01-01','parked',?)`)
+      .run(identity.repo, identity.prNumber, headSha, contextJson);
+    assert.equal(requestReviewRereview({ ...identity, db, targetRevisionRef: headSha,
+      explicitReviewRequest: { requestId: 'operator-release', actor: 'fixture-operator',
+        operatorLabelAppliedAt: '2026-01-02T00:00:00Z' } }).triggered, true);
+    const intent = pendingPrimaryReversalReviewIntent(db, { ...identity, headSha });
+    assert.deepEqual(primaryReversalReviewContext(intent, headSha),
+      { headSha, unavailable: true, reviewedHead: oldHead, hammerParkRelease: true });
+  });
+}

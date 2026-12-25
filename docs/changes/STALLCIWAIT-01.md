@@ -2,10 +2,11 @@
 
 ## Summary
 
-The TTM tracker recognizes a same-head bounded closure CI wait until the
-closure observer's bound expires. Expiry starts the ordinary ownerless grace
-period if no other lane owns the PR. Snapshot refresh and opener scope denial
-still reach the existing stall page path.
+The TTM tracker recognizes a same-head bounded closure CI wait while the last
+observation is fresh and the closure observer's bound is open. Another
+same-head wait supersedes CI ownership, and missing observations expire it
+after one watcher interval plus two minutes. The ordinary ownerless grace
+period starts on the next tracker observation if no other lane owns the PR.
 
 ## Interface changes
 
@@ -14,5 +15,7 @@ ownerless clock. The tracker reads the existing closure wait database.
 
 ## Verification
 
-`npm test -- test/ttm-owner.test.mjs` passed, including active and expired CI
-waits, a previous-head CI wait, and a scope-denied snapshot refresh.
+The TTM owner fixtures cover renewal, freshness and budget expiry, previous-head
+waits, legacy rows, and same-head snapshot refresh and tenure evidence failures.
+The watcher claim and reviewer timeout fixtures exercise the closure-wait
+module through their fixture loaders.

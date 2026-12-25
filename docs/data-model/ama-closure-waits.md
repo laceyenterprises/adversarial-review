@@ -40,8 +40,16 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 | `paged` | `INTEGER DEFAULT 0` | Exhaustion page reservation: 0 available, 1 reserved/sent. |
 | `last_paged` | `INTEGER` | Nullable epoch milliseconds of the latest page reservation. Added transactionally to existing stores; used for opt-in periodic reminders. |
 | `closer_revision` | `TEXT` | Nullable closer code revision (`REVIEW_SERVICE_REVISION`) that first inserted the row. Later observations never rewrite it. Added transactionally to existing stores; rows written before it existed are null. CLOSERREARM-01. |
+| `ci_observed_at` | `INTEGER` | Nullable epoch milliseconds of the most recent qualifying observation for a `bounded-wait` CI row. Added transactionally. Legacy rows carry no CI ownership until observed again. |
 
 ## Lifecycle and recovery
+
+An exact-head `wait-for-CI` observation naming actor `ci` renews CI ownership
+only for `bounded-wait` and only on a full observation. A different same-head
+wait or an anchor-only write clears that evidence. Ownership expires after one
+watcher interval plus two minutes without renewal (seven minutes by default),
+at the load-aware closure wait deadline, or on an exhaustion page reservation.
+Updates preserve the existing budget anchor and page latch.
 
 `tenure-evidence-unavailable` records the daemon's specific tenure read failure
 in `reason`. The per-head latch covers changes in the error code and uses the

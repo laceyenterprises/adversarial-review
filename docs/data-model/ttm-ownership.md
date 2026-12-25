@@ -36,9 +36,12 @@ current read cannot establish or renew ownership of an unanchored legacy hold.
 Reasons name the declined lanes and hold gap.
 
 Closure CI ownership uses the current head's `bounded-wait` row in the closure
-wait store. The `wait-for-CI` action must name actor `ci` and be within the
-closure observer's load-aware bound. Expiry returns the PR to ordinary ownership
-resolution and grace. This evidence only applies to the ownerless clock.
+wait store. The `wait-for-CI` action must name actor `ci`, be within the
+closure observer's load-aware bound, and have a qualifying observation from
+within one watcher interval plus two minutes. A different same-head wait
+supersedes the evidence immediately. When no other lane owns the PR, the next
+tracker observation starts the ordinary ownerless grace period. This evidence
+only applies to the ownerless clock and is read only when other lanes decline.
 
 After more than seven minutes without an owner (one ordinary five-minute watcher
 cadence plus two minutes), the existing TTM flag store records STUCK `ownerless`.

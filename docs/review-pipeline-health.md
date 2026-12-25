@@ -742,7 +742,9 @@ The flag records the selected owner, ownership reason and applied threshold.
 Unreadable ownership uses the unowned threshold (10 minutes by default). A live
 owner, including a bounded machine-checkable hold, uses the greater of 60
 minutes and the configured unowned threshold. Closure CI wait ownership applies
-only to the ownerless clock. Operator-held PRs remain excluded from this rule.
+only to the ownerless clock. A different same-head wait supersedes it, and
+missing CI observations expire it after one watcher interval plus two minutes.
+Operator-held PRs remain excluded from this rule.
 
 
 ## Bounded OS observation export (DOG-15)

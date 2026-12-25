@@ -6,9 +6,12 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
+import { WATCHER_POLL_INTERVAL_MS } from '../watcher-poll-interval.mjs';
 
 export const CLOSURE_WAIT_BOUND_MS = 30 * 60 * 1000;
 export const CLOSURE_WAIT_RETRY_MS = 30_000;
+const CI_WAIT_FRESHNESS_MS = WATCHER_POLL_INTERVAL_MS + 120_000;
+const CI_WAIT_REASON = /^action=wait-for-CI actor=ci reason=(\S+) head=(\S+)(?: |$)/;
 
 async function page(text, options) {
   if (process.env.NODE_TEST_CONTEXT) throw new Error('offline tests must inject pageImpl');
@@ -23,6 +26,7 @@ function migrateWaitColumns(db) {
     const columns = db.prepare('PRAGMA table_info(waits_by_class)').all().map(column => column.name);
     if (!columns.includes('last_paged')) db.exec('ALTER TABLE waits_by_class ADD COLUMN last_paged INTEGER');
     if (!columns.includes('closer_revision')) db.exec('ALTER TABLE waits_by_class ADD COLUMN closer_revision TEXT');
+    if (!columns.includes('ci_observed_at')) db.exec('ALTER TABLE waits_by_class ADD COLUMN ci_observed_at INTEGER');
   }).immediate();
 }
 
@@ -52,17 +56,21 @@ export function readActiveClosureCiWait(args, now, env = process.env) {
     const { rootDir, repo, prNumber, headSha } = canonicalRepositoryArguments(args.rootDir, args);
     const file = waitFile(rootDir, repo, prNumber);
     if (!existsSync(file)) return null;
-    const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+    let db;
     try {
-      const row = db.prepare("SELECT started, reason, paged FROM waits_by_class WHERE head=? AND class='bounded-wait'").get(headSha);
-      const match = /^action=wait-for-CI actor=ci reason=(\S+) head=(\S+)(?: |$)/.exec(row?.reason);
+      db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+      const row = db.prepare("SELECT started, reason, paged, ci_observed_at FROM waits_by_class WHERE head=? AND class='bounded-wait'").get(headSha);
+      const match = CI_WAIT_REASON.exec(row?.reason);
       if (!match || match[2] !== headSha || row.paged || !Number.isFinite(row.started)
+        || !Number.isFinite(row.ci_observed_at) || row.ci_observed_at > now
+        || now - row.ci_observed_at >= CI_WAIT_FRESHNESS_MS
         || row.started > now || now - row.started >= closureWaitBoundMs(env)) return null;
       return { reason: `wait-for-CI ${match[1]}` };
     } catch (error) {
-      if (error.code === 'SQLITE_BUSY' || /no such table/i.test(error.message)) return null;
+      if (['SQLITE_BUSY', 'SQLITE_CANTOPEN', 'ENOENT'].includes(error.code)
+        || /no such (table|column)/i.test(error.message)) return null;
       throw error;
-    } finally { db.close(); }
+    } finally { db?.close(); }
   });
 }
 
@@ -205,6 +213,14 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
         SET reason=?
         WHERE head=? AND class=?
       `).run(reason, headSha, reasonClass);
+      // CI ownership is an observation, separate from the durable page budget.
+      // Another wait on this head supersedes it without resetting that budget.
+      if (!hostOverload) {
+        const ciObservedAt = reasonClass === 'bounded-wait' && !anchorOnly
+          && CI_WAIT_REASON.exec(reason)?.[2] === headSha ? now : null;
+        db.prepare("UPDATE waits_by_class SET ci_observed_at=? WHERE head=? AND class='bounded-wait'")
+          .run(ciObservedAt, headSha);
+      }
       // Retained launches carry durable progress timestamps. Apply them to an
       // existing final-round wait too. Ignore future timestamps here so clock
       // skew cannot turn each poll into fresh progress.

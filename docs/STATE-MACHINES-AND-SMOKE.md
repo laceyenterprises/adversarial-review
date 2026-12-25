@@ -14,13 +14,15 @@ A merge-eligible terminal head becomes STUCK past 10 minutes by default when
 unowned or ownership evidence is unreadable. Owned heads use the greater of
 60 minutes and the configured unowned threshold, except that closure CI wait
 ownership applies only to the ownerless clock. An active same-head bounded
-wait for actor `ci` clears that clock. Expiry or a head change restores normal
-owner resolution. A closer audit can start
+wait for actor `ci` clears that clock while observations remain fresh (one
+watcher interval plus two minutes). A different same-head wait, expiry, or a
+head change restores normal owner resolution. A closer audit can start
 the terminal clock only after any completed same-head review.
 Flag details record the ownership evidence and applied threshold. The existing
 live PR check suppresses merged, closed and superseded-head pages. Offline
-fixtures verify the grace periods, CI wait expiry, scope-denied snapshot refresh
-paging, per-head outbox receipts and per-PR Sentinel keys. Runtime verification
+fixtures verify the grace periods, CI freshness and expiry, paging after
+same-head snapshot refresh or tenure evidence failure, per-head outbox
+receipts and per-PR Sentinel keys. Runtime verification
 uses organic flags and receipts.
 
 ### Independent review of hammer changes

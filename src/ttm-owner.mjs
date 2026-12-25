@@ -141,13 +141,17 @@ export function readTtmOwnerEvidence(rootDir, row, state, { hqRoot, env } = {}) 
     }
   }
   if (row.quotaResetAt) holds.push({ reason: 'review quota reset', releaseCondition: 'quota-reset-time', deadline: row.quotaResetAt });
-  return { labels: row.labels, closers, holds,
+  const evidence = { labels: row.labels, closers, holds,
     repairEpoch: rootDir ? pendingRepairEpoch(rootDir, identity) : null,
-    closureCiWait: rootDir ? readActiveClosureCiWait({ rootDir, ...identity }, time(row.observedAt), env) : null,
+    closureCiWait: null,
     review: { status: row.reviewStatus,
       live: row.reviewStatus === 'reviewing' && time(row.reviewerLeaseExpiresAt) > time(row.observedAt),
       suppressed: Boolean(headState?.review_suppressed) || row.reviewerLeaseExpiredMinutes != null,
       reason: headState?.review_reason || (row.reviewerLeaseExpiredMinutes != null ? 'reviewer-lease-expired' : null) } };
+  if (rootDir && !resolveTtmOwner(evidence, row.observedAt).owner) {
+    evidence.closureCiWait = readActiveClosureCiWait({ rootDir, ...identity }, time(row.observedAt), env);
+  }
+  return evidence;
 }
 
 export function attachTtmOwnership(db, rows, { observedAt, rootDir, hqRoot, env, readEvidence = readTtmOwnerEvidence }) {

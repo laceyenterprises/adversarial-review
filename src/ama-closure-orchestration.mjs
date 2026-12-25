@@ -2553,7 +2553,7 @@ async function dispatchAmaClosureFor({
       const anchoredAt = Date.parse(decision.deadline?.anchoredAt || '');
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head, env,
         now: observedNow, startedAt: anchoredAt,
-        waitClass: isTenureEvidenceDecline(decision.reason) ? TENURE_EVIDENCE_WAIT : undefined,
+        ...(isTenureEvidenceDecline(decision.reason) ? { waitClass: TENURE_EVIDENCE_WAIT } : {}),
         reason: `action=${decision.action} actor=${decision.actor} reason=${decision.reason} head=${decision.head} ageMs=${Math.max(0, observedNow - anchoredAt)}` });
     } catch (error) {
       logger?.warn?.(`[watcher] closeout observer delivery failed: ${error?.message || error}`);
@@ -3145,7 +3145,7 @@ async function dispatchAmaClosureFor({
     try {
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head,
         env, now: now(), startedAt: Date.parse(decision.deadline?.anchoredAt),
-        waitClass: isTenureEvidenceDecline(decision.reason) ? TENURE_EVIDENCE_WAIT : undefined,
+        ...(isTenureEvidenceDecline(decision.reason) ? { waitClass: TENURE_EVIDENCE_WAIT } : {}),
         reason: `action=${decision.action} actor=${decision.actor} reason=${decision.reason} head=${decision.head}` });
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)

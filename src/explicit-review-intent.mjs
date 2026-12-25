@@ -42,18 +42,19 @@ export function isPrimaryReversalReviewIntent(intent, headSha) {
 
 export function pendingPrimaryReversalReviewIntent(db, { repo, prNumber, headSha }) {
   const intent = findExplicitReviewRequest(db, { repo, prNumber, ...primaryReversalReviewRequest(headSha) });
-  if (!isPrimaryReversalReviewIntent(intent, headSha)) return null;
-  if (intent.state === 'pending') return intent;
-  if (intent.state !== 'coalesced') return null;
+  if (isPrimaryReversalReviewIntent(intent, headSha) && intent.state === 'pending') return intent;
   const pending = pendingExplicitReviewIntent(db, { repo, prNumber, headSha });
-  return pending && intent.reason === `coalesced:${pending.request_id}` ? intent : null;
+  if (primaryReversalReviewContext(pending, headSha)) return pending;
+  return pending && isPrimaryReversalReviewIntent(intent, headSha)
+    && intent.state === 'coalesced' && intent.reason === `coalesced:${pending.request_id}` ? intent : null;
 }
 
 export function primaryReversalReviewContext(intent, headSha) {
-  if (!isPrimaryReversalReviewIntent(intent, headSha) || !intent.context_json) return null;
+  if (intent?.head_sha !== headSha || !intent?.context_json) return null;
   try {
     const context = JSON.parse(intent.context_json);
-    return context?.headSha === headSha
+    return (isPrimaryReversalReviewIntent(intent, headSha) || context?.hammerParkRelease === true)
+      && context?.headSha === headSha
       && (Array.isArray(context.removed) || context.unavailable === true || Array.isArray(context.regions)) ? context : null;
   } catch { return null; }
 }
@@ -90,7 +91,8 @@ export function recordExplicitReviewIntent(db, {
   const existing = pendingExplicitReviewIntent(db, { repo, prNumber, headSha });
   // A trusted request arriving second must retain its own provenance and win
   // admission. Keep the original wait anchor and existing request aliases.
-  const promote = isRemediationReviewIntent(existing) && priorityReviewIntent({ requestId, actor });
+  const promote = existing && (context?.hammerParkRelease
+    || (isRemediationReviewIntent(existing) && priorityReviewIntent({ requestId, actor })));
   if (promote) {
     db.prepare(`UPDATE explicit_review_intents SET state = 'coalesced', reason = ?
       WHERE repo = ? AND pr_number = ? AND head_sha = ? AND

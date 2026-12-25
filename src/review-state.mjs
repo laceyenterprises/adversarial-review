@@ -5,6 +5,10 @@ import {
   isRemediationReviewIntent, pendingExplicitReviewIntent, primaryReversalReviewRequest, priorityReviewIntent,
 } from './explicit-review-intent.mjs';
 import { hammerHandoffReviewBypass } from './hammer-handoff-review-bypass.mjs';
+import { resolveMaxRemediationRounds } from './hamclose-review-admission.mjs';
+import { resolveRoundBudgetForJob, summarizePRRemediationLedger } from './follow-up-jobs.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED, parkOverBudgetHammerReview, readHammerReviewPark,
+  releaseHammerReviewPark } from './hammer-review-cycle-cap.mjs';
 import { isOperatorHeld } from './operator-hold-labels.mjs';
 import { observeHoldRelease } from './operator-hold-release.mjs';
 import { parseReviewFindings } from './kernel/review-findings.mjs';
@@ -1234,6 +1238,10 @@ function requestReviewRereview({
     // resetting it here would let that pass overwrite the terminal verdict.
     // Read the captured pass body, not the mutable row's reviewer label.
     const currentRow = getReviewRow(db, { repo, prNumber });
+    const park = readHammerReviewPark({ db, repo, prNumber });
+    if (park && !(Date.parse(explicitReviewRequest?.operatorLabelAppliedAt) > Date.parse(park.requested_at))) {
+      return buildBlockedRereviewResult(HAMMER_REVIEW_CYCLE_PARKED, currentRow);
+    }
     const rebaseOwner = conflictingRereviewOwner(currentRow, normalizedTargetRevisionRef || currentRow?.revision_ref);
     if (rebaseOwner && !conflictResolved) {
       return buildBlockedRereviewResult('head-conflicting', currentRow, { rebaseOwner });
@@ -1267,8 +1275,27 @@ function requestReviewRereview({
     }
     const acceptExplicitRequest = result => {
       if (!explicitReviewRequest) return result;
+      let reviewContext;
+      if (park) {
+        reviewContext = { headSha: normalizedTargetRevisionRef, unavailable: true };
+        if (park.head_sha === normalizedTargetRevisionRef && park.context_json) {
+          try {
+            const saved = JSON.parse(park.context_json);
+            if (saved?.headSha === normalizedTargetRevisionRef
+              && (saved.unavailable === true || Array.isArray(saved.removed) || Array.isArray(saved.regions))) {
+              reviewContext = saved;
+            }
+          } catch {
+            // The operator can release the park even if its comparison context is corrupt.
+          }
+        }
+      }
       const intent = recordExplicitReviewIntent(db, { repo, prNumber, headSha: normalizedTargetRevisionRef,
-        ...explicitReviewRequest, requestedAt });
+        ...explicitReviewRequest, requestedAt,
+        ...(park && { context: { ...reviewContext,
+          reviewedHead: reviewContext.reviewedHead || currentRow?.reviewer_head_sha,
+          hammerParkRelease: true } }) });
+      if (park) releaseHammerReviewPark(db, park, requestedAt);
       return { ...result, explicitReviewIntent: intent };
     };
     // A claim exists before its child has a PGID/start timestamp. Only the
@@ -1288,6 +1315,17 @@ function requestReviewRereview({
       }
       if (currentRow.review_status === 'posted' && currentRow.reviewer_head_sha === normalizedTargetRevisionRef) {
         return buildBlockedRereviewResult('exact-head-review-already-posted', currentRow);
+      }
+      if (explicitReviewRequest.actor === 'hammer-review-handoff') {
+        const ledger = summarizePRRemediationLedger(rootDir, { repo, prNumber });
+        const { roundBudget } = resolveRoundBudgetForJob({
+          linearTicketId: currentRow.linear_ticket, riskClass: ledger.latestRiskClass,
+        }, { rootDir });
+        const cap = resolveMaxRemediationRounds({ roundBudget, latestMaxRounds: ledger.latestMaxRounds });
+        if (parkOverBudgetHammerReview(db, { repo, prNumber, headSha: normalizedTargetRevisionRef, requestedAt, cap,
+          context: explicitReviewRequest.context })) {
+          return buildBlockedRereviewResult(HAMMER_REVIEW_CYCLE_PARKED, currentRow);
+        }
       }
       if (['pending', 'pending-upstream', 'ci-blocked'].includes(currentRow.review_status) && currentRow.revision_ref === normalizedTargetRevisionRef) {
         return acceptExplicitRequest({ triggered: false, status: 'already-pending', reason: 'review-already-pending', reviewRow: currentRow });

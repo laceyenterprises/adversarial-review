@@ -42,6 +42,13 @@ and the merge lease. A blocking exact-head review returns to normal findings
 remediation. Archived preservation refusals use the existing bounded closer
 retry. The old audit rows remain readable.
 
+Hammer exact-head review uses a PR-wide handoff budget. The first publication
+that would exceed the existing remediation-round budget parks review and closer
+admission across subsequent heads. The watcher pages once for that park with
+recorded reviewer usage. A fresh `retrigger-review` label event by a configured
+operator releases it. Offline fixtures replay successive published heads,
+a duplicate handoff and operator release without GitHub writes.
+
 An ambiguous hammer Git push reads the destination ref while holding publication
 ownership. The candidate SHA confirms publication when the destination matches
 the PR source and follows the ordinary scope disclosure and review handoff.

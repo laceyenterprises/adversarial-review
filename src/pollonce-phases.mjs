@@ -28,6 +28,7 @@ import { closeEmptyPullRequest } from './empty-pr-close.mjs';
 import { BUDGET_EXHAUSTED_CLOSURE_REASON, routeCappedReviewToClosure, routeBudgetExhaustedReviewToClosure, logBudgetClosureOnce, hammerHandoffReviewBypass, resolveMaxRemediationRounds } from './hamclose-review-admission.mjs';
 import { recoverOwnerlessReview, recoverOverdueOwnership } from './ownerproof-review-recovery.mjs';
 import { isOperatorHeld } from './operator-hold-labels.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED, readHammerReviewPark } from './hammer-review-cycle-cap.mjs';
 import { dismissSupersededReviewsForQueuedRereview } from './queued-review-dismissal.mjs';
 import { summarizeChecksConclusion } from './checks-summary.mjs';
 // HELDHEAD-01: admit withheld-head recovery without interrupting other subjects.
@@ -891,6 +892,58 @@ async function runReviewSubjectPhases(entry, ctx) {
       ) {
         return;
       }
+      const observeLabelControl = createLabelControlObservationCache(operatorSurface);
+      // Consume attributable label requests through the review-row CAS.
+      const consumeReviewRetrigger = async () => {
+        try {
+          const labelControl = await observeLabelControl(
+            subject.ref,
+            subject.ref.revisionRef,
+            RETRIGGER_REVIEW_LABEL
+          );
+          const labelEvent = legacyLabelEventFromControlResult(
+            labelControl,
+            RETRIGGER_REVIEW_LABEL
+          );
+          const actor = labelEvent?.actor?.toLowerCase();
+          const operatorLabelAppliedAt = actor && !actor.endsWith('[bot]') && !actor.includes('/')
+            && loadConfigCached().getMergeAuthorityConfig().operatorLogins.some(login => login.toLowerCase() === actor)
+            ? labelEvent.createdAt : null;
+          const result = await tryRetriggerReviewFromLabel({
+            rootDir: ROOT,
+            repo: repoPath,
+            prNumber,
+            labelActor: labelEvent?.actor || 'unknown',
+            labelEvent,
+            operatorLabelAppliedAt,
+            inFlightRevisionRef: existing?.review_status === 'reviewing' ? existing.revision_ref : null,
+            labelControlReason: labelControl?.reason,
+            revisionRef: subject.ref.revisionRef,
+            execFileImpl: execFileAsync,
+          });
+          console.log(
+            `[watcher] retrigger-review label on ${repoPath}#${prNumber}: ${result.outcome}` +
+              (result.detail ? ` (${result.detail})` : '')
+          );
+        } catch (err) {
+          console.error(
+            `[watcher] retrigger-review label processing failed for ${repoPath}#${prNumber}:`,
+            err?.message || err
+          );
+        }
+      };
+      const readReviewPark = () => readHammerReviewPark({ db, repo: repoPath, prNumber });
+      const hammerReviewPark = !subject.terminal && readReviewPark();
+      if (hammerReviewPark) {
+        await observeClosureWait({ rootDir: ROOT, repo: repoPath, prNumber,
+          headSha: hammerReviewPark.head_sha, waitClass: HAMMER_REVIEW_CYCLE_PARKED,
+          immediate: true, reason: hammerReviewPark.reason,
+          onAlertFailure: error => console.warn(`[watcher] hammer review cycle page failed: ${error.message}`) });
+        if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) await consumeReviewRetrigger();
+        if (readReviewPark()) return [HAMMER_REVIEW_CYCLE_PARKED, 'operator'];
+        // The next poll processes the newly queued row with a fresh snapshot.
+        return;
+      }
       if (!subject.terminal && isDaemonBounceFailure(existing)) {
         const latest = stmtGetReviewRow.get(repoPath, prNumber);
         if (latest?.review_status === 'reviewing' && isDaemonBounceFailure(latest)) {
@@ -1494,7 +1547,6 @@ async function runReviewSubjectPhases(entry, ctx) {
 
       const transferredHeadReview = hammerHandoffReviewBypass({ db, rootDir: ROOT,
         repo: repoPath, prNumber, headSha: subject.headSha, row: existing });
-      const observeLabelControl = createLabelControlObservationCache(operatorSurface);
       if (effectiveDomainId === CODE_PR_DOMAIN_ID) {
         try {
           await observeOperatorLabelReviewWake({ rootDir: ROOT, db, repo: repoPath, prNumber,
@@ -1560,41 +1612,9 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
       }
 
-      // Consume attributable label requests through the review-row CAS.
-      if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) {
-        try {
-          const labelControl = await observeLabelControl(
-            subject.ref,
-            subject.ref.revisionRef,
-            RETRIGGER_REVIEW_LABEL
-          );
-          const labelEvent = legacyLabelEventFromControlResult(
-            labelControl,
-            RETRIGGER_REVIEW_LABEL
-          );
-          const result = await tryRetriggerReviewFromLabel({
-            rootDir: ROOT,
-            repo: repoPath,
-            prNumber,
-            labelActor: labelEvent?.actor || 'unknown',
-            labelEvent,
-            inFlightRevisionRef: existing?.review_status === 'reviewing' ? existing.revision_ref : null,
-            labelControlReason: labelControl?.reason,
-            revisionRef: subject.ref.revisionRef,
-            execFileImpl: execFileAsync,
-          });
-          console.log(
-            `[watcher] retrigger-review label on ${repoPath}#${prNumber}: ${result.outcome}` +
-              (result.detail ? ` (${result.detail})` : '')
-          );
-        } catch (err) {
-          console.error(
-            `[watcher] retrigger-review label processing failed for ${repoPath}#${prNumber}:`,
-            err?.message || err
-          );
-        }
-      }
+      if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) await consumeReviewRetrigger();
 
+      if (!subject.terminal && readReviewPark()) return [HAMMER_REVIEW_CYCLE_PARKED, 'operator'];
       if (
         isAutomaticReviewCycleCapPause(existing) &&
         !prLabelNames.includes(REVIEWER_CYCLE_CAP_REACHED_LABEL)
@@ -3819,7 +3839,8 @@ async function runReviewSubjectPhases(entry, ctx) {
         },
         // A head this process is already dispatching cannot start a second
         // reviewer, so it must not reserve a spill slot another PR could use.
-        admissionBlockReason: () => (reviewerHandoffPending(repoPath, prNumber) ? 'inline-final-hammer-pending'
+        admissionBlockReason: () => (readReviewPark() ? HAMMER_REVIEW_CYCLE_PARKED
+          : reviewerHandoffPending(repoPath, prNumber) ? 'inline-final-hammer-pending'
           : reviewerHeadDispatchLease.has?.(headDispatchLeaseKey({ repoPath, prNumber, headSha: subject?.headSha }))
             ? 'head-dispatch-lease-held' : null),
         admissionBlocked() { return this.admissionBlockReason() !== null; },
@@ -4072,7 +4093,8 @@ async function runReviewSubjectPhases(entry, ctx) {
               : infraRecoveryClass ? 'infra'
               : reviewPopulationRetryable ? 'review-population'
               : unknownFailureRetryable ? 'unknown-failure' : 'pending';
-            const claimReviewer = () => tokenRefreshRecovery
+            const claimReviewer = db.transaction(() => readReviewPark()
+              ? { changes: 0, parked: true } : tokenRefreshRecovery
               ? stmtMarkTokenRefreshRecoveryAttemptStarted.run(
                 attemptAt,
                 reviewerSessionUuid,
@@ -4157,7 +4179,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 reviewerHeadSha,
                 repoPath,
                 prNumber
-              );
+              )).immediate;
             const claimWithSnapshot = (holdReleaseId || reviewerPoolConfig.enabled) ? db.transaction(() => {
               preClaimRow = stmtGetReviewRow.get(repoPath, prNumber);
               return claimReviewer();
@@ -4193,6 +4215,7 @@ async function runReviewSubjectPhases(entry, ctx) {
               return { dispatched: false, reason: result.reason };
             }
             const { claim } = result;
+            if (claim.parked) return { dispatched: false, reason: HAMMER_REVIEW_CYCLE_PARKED };
             if (claim.changes === 0) {
               const afterClaim = stmtGetReviewRow.get(repoPath, prNumber);
               const unchangedShape = afterClaim && current &&

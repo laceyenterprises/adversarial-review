@@ -271,8 +271,12 @@ test('closure uses an initialized database while rereading the current round cou
     // A borrowed connection exposes only the query seam: schema initialization
     // or closing this connection would fail this test.
     const reviewStateDb = { prepare(sql) {
-      if (sql === "SELECT 1 FROM sqlite_schema WHERE name = 'explicit_review_intents'") {
-        return { get: () => undefined };
+      if (/FROM explicit_review_intents/.test(sql)) {
+        assert.match(sql, /settled_at IS NULL/);
+        return { get(repo, prNumber, actor) {
+          assert.deepEqual([repo, prNumber, actor], ['fixture/project', 1, 'hammer-review-cycle-cap']);
+          return undefined;
+        } };
       }
       assert.match(sql, /SELECT COUNT\(\*\) AS count[\s\S]*FROM reviewer_passes/);
       return { get() { reads++; return { count }; } };

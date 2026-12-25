@@ -708,7 +708,8 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   assert.equal(migrationChecks[closureWaitProbe], closure.runs);
   const startupReads = probesPerMigration * (migrationFiles.length + schemaProbes.length) + closure.runs;
   // Exclude migration startup reads from the per-PR read budget.
-  assert.equal(closure.database.count - startupReads, 39, 'steady-state closure database reads');
+  const parkReads = closure.runs; // One live PR-wide park lookup per closure evaluation.
+  assert.equal(closure.database.count - startupReads, 39 + parkReads, 'steady-state closure database reads');
   assert.equal(profile.steps['handler-overhead'].subprocesses.gh, undefined);
   assert.ok(profile.outcomes.every(result => result.handled && !result.terminal));
 });

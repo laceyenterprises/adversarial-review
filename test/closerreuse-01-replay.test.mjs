@@ -40,6 +40,7 @@ import {
 } from '../src/ama/closer-lease.mjs';
 import { readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { beginReviewerPass, completeReviewerPass } from '../src/reviewer-pass-tokens.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 
 const REPO = 'laceyenterprises/agent-os';
 const PR_NUMBER = 7347;
@@ -373,9 +374,16 @@ test('a closer-pass recording error is logged and does not fail the closer decis
   const rootDir = mkdtempSync(join(tmpdir(), 'closerreuse-record-error-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   seedDeadHammer(rootDir, { retryCount: 1 });
-  // reviews.db cannot be opened: every reviewer_passes read and write throws.
-  mkdirSync(join(rootDir, 'data', 'reviews.db'), { recursive: true });
-  writeFileSync(join(rootDir, 'data', 'reviews.db', 'not-a-database'), '');
+  // Keep the park lookup readable and fail only the closer's accounting write.
+  const db = openReviewStateDb(rootDir);
+  try {
+    ensureReviewStateSchema(db);
+    db.exec(`CREATE TRIGGER fail_closer_pass BEFORE INSERT ON reviewer_passes
+      WHEN NEW.pass_kind = 'closer'
+      BEGIN SELECT RAISE(ABORT, 'fixture closer pass write failure'); END`);
+  } finally {
+    db.close();
+  }
 
   const deps = closerDeps();
   const result = await maybeDispatchAmaCloser({ ...closerArgs(rootDir, { dispatchedAt: '2026-09-29T09:18:23Z' }), ...deps });

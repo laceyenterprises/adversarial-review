@@ -323,7 +323,8 @@ function snapshotFacts(snapshot) {
 function anchorFor(snapshot, facts, extraMs = []) {
   const anchors = plain(snapshot?.anchors) || {};
   const observed = facts.observedMs;
-  const durable = [...Object.values(anchors).map(timeMs), ...extraMs]
+  const durable = [...Object.entries(anchors).filter(([key]) => key !== 'snapshotRefreshRetryAt')
+    .map(([, value]) => timeMs(value)), ...extraMs]
     .filter(ms => ms !== null && (observed === null || ms <= observed));
   if (durable.length) return { ms: Math.max(...durable), source: 'durable' };
   return { ms: observed, source: observed === null ? 'none' : 'observed' };
@@ -331,7 +332,9 @@ function anchorFor(snapshot, facts, extraMs = []) {
 
 function deadline(snapshot, facts, kind, { atMs = null, extraMs = [] } = {}) {
   if (kind === null) return null;
-  const anchor = anchorFor(snapshot, facts, extraMs);
+  const retryMs = kind === 'refresh' ? timeMs(snapshot?.anchors?.snapshotRefreshRetryAt) : null;
+  const anchor = retryMs !== null
+    ? { ms: retryMs, source: 'durable' } : anchorFor(snapshot, facts, extraMs);
   const budgetMs = NEXT_ACTION_DEADLINE_MS[kind] ?? null;
   const at = atMs ?? (anchor.ms !== null && budgetMs !== null ? anchor.ms + budgetMs : null);
   return Object.freeze({ at: iso(at), anchoredAt: iso(anchor.ms), anchorSource: atMs !== null ? 'owner' : anchor.source,

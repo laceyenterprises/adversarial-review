@@ -187,6 +187,29 @@ function baseArgs(rootDir) {
   };
 }
 
+test('an exhausted wake still pages through the bounded closure wait', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const args = baseArgs(rootDir);
+  const pages = [];
+  let now = Date.now();
+  args.reviewStateRow.posted_at = new Date(now).toISOString();
+  const pass = () => maybeDispatchAmaClosureFor({ ...args, now: () => now,
+    requestEligibleHammerWakeImpl: () => ({ reason: 'wake-expiry-cap-reached', retryable: false }),
+    observeClosureWaitImpl: wait => wait.waitClass === 'wake-expiry-cap-reached'
+      ? observeClosureWait({ ...wait, pageImpl: async text => pages.push(text) }) : { exhausted: true },
+    runDaemonCleanMergeAttemptImpl: async () => ({ disposition: DAEMON_MERGE_DISPOSITION.DEFERRED,
+      reason: 'pending-required-checks' }),
+  });
+  await pass();
+  assert.equal(pages.length, 0);
+  now += 86_400_000;
+  await pass();
+  await pass();
+  assert.equal(pages.length, 1);
+  assert.match(pages[0], /Three renewed closer wake windows expired/);
+});
+
 function findingsArgs(rootDir) {
   const args = baseArgs(rootDir);
   const body = CLEAN_COMMENT_ONLY_REVIEW_BODY.replace('## Non-blocking Issues\n\n- None.',

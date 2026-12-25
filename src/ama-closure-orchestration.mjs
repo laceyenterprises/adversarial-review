@@ -32,7 +32,7 @@ import {
   evaluateHammerRetryCap, readHammerRetryCapLedger, rearmCloserRevisionBudgets, rearmOperatorApprovedCloser,
   resetHammerSeriesForNonCloserHead,
 } from './ama/hammer-retry-cap.mjs';
-import { resolveSharedNextAction } from './pr-next-action-shadow.mjs';
+import { registerSharedNextAction, resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import {
   classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, noticeDaemonProvenanceGrant,
   NON_GATE_RETRY_LIMIT,
@@ -955,8 +955,10 @@ async function maybeDispatchAmaClosureForInner({
   try {
     result = await timed('observeClosureRefreshLoop', () => observeClosureRefreshLoop({ rootDir: options.rootDir || ROOT,
       repo: options.repoPath, prNumber: options.prNumber, shared: closureOwnerSink.shared, result,
-      now: options.now ? options.now() : Date.now(), env: options.env || process.env,
+      now: options.now ? options.now() : Date.now(), env: options.env || process.env, logger: options.logger,
       observeWaitImpl: options.observeClosureWaitImpl || observeClosureWait }));
+    const refreshed = readClosureNextAction(result);
+    if (refreshed) closureOwnerSink.shared = registerSharedNextAction(options.passSnapshot, refreshed);
   } catch (error) { options.logger?.warn?.(`[watcher] snapshot-refresh loop observation failed: ${error.message}`); }
   const finalRoundObservable = finalRoundSink.value
     && !['hammer-stop-awaiting-companion', WAITING_ON_COMPANION].includes(result?.reason)
@@ -2502,8 +2504,8 @@ async function dispatchAmaClosureFor({
       log: logger,
     });
     if (wake?.reason === 'wake-expiry-cap-reached') {
-      await observeWait({ rootDir, repo: repoPath, prNumber, headSha: wake.headSha, env,
-        immediate: true, waitClass: wake.reason,
+      await observeWait({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha, env,
+        now: now(), startedAt: Date.parse(shared.decision.deadline?.anchoredAt), waitClass: wake.reason,
         reason: 'Three renewed closer wake windows expired without a confirmed owner.' });
     }
     const capRehead = await runCoexistenceOperation('cap-rehead',

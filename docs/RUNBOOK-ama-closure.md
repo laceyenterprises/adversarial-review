@@ -596,8 +596,8 @@ attempt and admission window. Its audit links the expired predecessor through
 `supersedes`; repeated calls dedupe the replacement until its deadline. Live,
 parked and unreadable launch/retry evidence retains custody. At most three
 successors are allowed for the same head and wake attempt. When the last
-window expires, `wake-expiry-cap-reached` pages through the existing
-deduplicated closure-wait path. Wakes only request
+window expires, `wake-expiry-cap-reached` keeps observing the original
+bounded wait through its own deduplicated closure-wait receipt. Wakes only request
 watcher attention; the closer's normal caps, leases and merge gates still apply.
 
 `hammer_wake.outcome=requested` acknowledges watcher delivery, not an HQ

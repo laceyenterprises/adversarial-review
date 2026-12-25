@@ -5,8 +5,10 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasPendingSnapshotRefreshRearm, observeClosureWait, rearmClosureWaitOnCloserRevision } from './closure-wait.mjs';
-import { reviseClosureNextAction } from './closure-next-action.mjs';
+import { bindClosureNextAction, reviseClosureNextAction } from './closure-next-action.mjs';
 import { closureGateFactsKey } from './closure-gate-facts.mjs';
+import { deriveNextActionSnapshot, nextAction } from '../pr-next-action.mjs';
+import { requestWatcherWake } from '../watcher-wake.mjs';
 
 export const CLOSURE_REFRESH_CYCLE_LIMIT = 3;
 
@@ -55,7 +57,7 @@ export function snapshotRefreshDaemonDecision({ snapshot, decision }) {
 // in-flight work. This diagnostic evidence grants no merge/dispatch authority.
 async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, prNumber, shared, result,
   now = Date.now(), env = process.env, observeWaitImpl = observeClosureWait,
-  rearmWaitImpl = rearmClosureWaitOnCloserRevision, closerRevision }) {
+  rearmWaitImpl = rearmClosureWaitOnCloserRevision, closerRevision, wakeImpl = requestWatcherWake, logger = console }) {
   if (!shared || !result || result.backgroundDispatch) return result;
   const { snapshot, decision } = shared;
   const headSha = decision.head;
@@ -77,6 +79,36 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
   const db = new Database(join(dir, `${key}.db`));
   let cycles;
   try {
+    const deadline = decision.deadline;
+    // A pass can reconstruct the original decision after a restart. Persist
+    // retry ownership separately from the settled-outcome counter.
+    if (refresh && (result.recoveryWait || result.reason === 'snapshot-refresh')
+      && deadline?.anchorSource === 'durable'
+      && (snapshot.anchors?.snapshotRefreshRetryAt || now >= Date.parse(deadline.at))) {
+      db.exec('CREATE TABLE IF NOT EXISTS snapshot_refresh_retry (head TEXT PRIMARY KEY, started INTEGER NOT NULL)');
+      const retry = db.transaction(() => {
+        const prior = db.prepare('SELECT started FROM snapshot_refresh_retry WHERE head=?').get(headSha);
+        if (prior) return prior;
+        db.prepare('INSERT INTO snapshot_refresh_retry(head, started) VALUES (?, ?)').run(headSha, now);
+        return { started: now, fresh: true };
+      }).immediate();
+      const observedAt = new Date(now).toISOString();
+      const refreshed = deriveNextActionSnapshot({ base: { ...snapshot, generation: (snapshot.generation || 0) + 1 },
+        anchors: { snapshotRefreshRetryAt: new Date(retry.started).toISOString() } });
+      const next = nextAction(refreshed);
+      const pending = { ...result, nextAction: next, recoveryWait: true, skipMergeAgent: true };
+      const pair = { snapshot: refreshed, decision: next };
+      if (retry.fresh) {
+        try { wakeImpl({ rootDir, repo, prNumber, headSha, requestedAt: observedAt, reason: 'snapshot-refresh-retry' }); }
+        catch (error) { logger?.warn?.(`[watcher] snapshot refresh wake failed for ${repo}#${prNumber}: ${error.message}`); }
+      }
+      if (now < Date.parse(next.deadline.at)) return bindClosureNextAction(pending, pair);
+      const reason = 'snapshot-refresh-deadline-exhausted';
+      const boundedWait = await observeWaitImpl({ rootDir, repo, prNumber, headSha, env, now,
+        reason, immediate: true, waitClass: reason });
+      return bindClosureNextAction({ ...pending, reason, closureBlocker: reason, boundedWait, needsOperator: true }, pair);
+    }
+    if (refresh && !execution && deadline?.anchorSource === 'durable') return result;
     db.exec('CREATE TABLE IF NOT EXISTS refresh_cycle (id INTEGER PRIMARY KEY CHECK(id=1), head TEXT NOT NULL, fingerprint TEXT NOT NULL, cycles INTEGER NOT NULL)');
     cycles = db.transaction(() => {
       if (!refresh) {

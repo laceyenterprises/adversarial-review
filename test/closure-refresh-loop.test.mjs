@@ -9,8 +9,8 @@ import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { closureGateFactsKey } from '../src/ama/closure-gate-facts.mjs';
 
 const HEAD = 'a'.repeat(40), OLD = 'b'.repeat(40);
-function pair({ execution, labels = [], checks = { conclusion: 'SUCCESS' }, mergeable = 'MERGEABLE' }) {
-  const snapshot = deriveNextActionSnapshot({ subjectKey: 'fixture/repo#17', head: HEAD, observations: {
+function pair({ execution, labels = [], checks = { conclusion: 'SUCCESS' }, mergeable = 'MERGEABLE', anchors }) {
+  const snapshot = deriveNextActionSnapshot({ subjectKey: 'fixture/repo#17', head: HEAD, anchors, observations: {
     pr: { state: 'OPEN', headSha: HEAD, mergeable, labels }, checks,
     reviews: { headSha: HEAD, verdict: 'approved', blockingFindingState: 'known', blockingFindingCount: 0,
       nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 },
@@ -105,4 +105,33 @@ test('same-head mismatch debt survives reopen and failed delivery; a new head ge
   assert.equal(attempts, 2, 'new head gets one re-resolution');
   assert.equal((await observe(OLD)).reason, 'closure-decision-mismatch-escalated');
   assert.equal(attempts, 3);
+});
+
+test('a durable snapshot refresh waits, wakes once on expiry, then pages once across passes', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'closure-refresh-expiry-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const started = Date.parse('2026-01-01T00:00:00Z');
+  const shared = pair({ mergeable: null, anchors: { postedAt: new Date(started).toISOString() } });
+  const { budgetMs } = shared.decision.deadline;
+  const wakes = [], pages = [];
+  const observe = elapsed => observeClosureRefreshLoop({ rootDir, repo: 'fixture/repo', prNumber: 17,
+    shared, result: { reason: 'snapshot-refresh', nextAction: shared.decision }, now: started + elapsed,
+    wakeImpl: wake => wakes.push(wake),
+    observeWaitImpl: wait => observeClosureWait({ ...wait, pageImpl: page => pages.push(page) }),
+  });
+  for (const elapsed of [1, 2, budgetMs - 1]) {
+    assert.deepEqual((await observe(elapsed)).nextAction, shared.decision);
+  }
+  assert.equal(pages.length, 0);
+  assert.equal(wakes.length, 0);
+  const retry = await observe(budgetMs);
+  assert.equal(Date.parse(retry.nextAction.deadline.anchoredAt), started + budgetMs);
+  assert.equal(Date.parse(retry.nextAction.deadline.at), started + 2 * budgetMs);
+  assert.equal(retry.nextAction.deadline.anchorSource, 'durable');
+  assert.deepEqual((await observe(2 * budgetMs - 1)).nextAction, retry.nextAction);
+  assert.equal(pages.length, 0);
+  assert.equal((await observe(2 * budgetMs)).needsOperator, true);
+  assert.equal((await observe(2 * budgetMs + 1)).reason, 'snapshot-refresh-deadline-exhausted');
+  assert.deepEqual(wakes.map(wake => wake.headSha), [HEAD]);
+  assert.equal(pages.length, 1);
 });

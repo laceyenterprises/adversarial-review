@@ -6311,11 +6311,12 @@ the base up to the max, and one notice goes through the existing closure-wait
 page (`class=closer-inconclusive`, event `ama_closer.inconclusive_retry_surfaced`).
 An audited `unregistered-stop-code` enters this same owner from the ended
 infrastructure read-abort path, with backoff starting on the first attempt.
+It skips the closure-wait notice and uses the existing alert deduplicated by
+code and UTC day.
 Two distinct launches reporting the same original code on one PR head park it
 as `unregistered-stop-code-repeated`. Diagnostic suffixes do not change the
-code. The existing alert is deduplicated by code and UTC day. A new head
-permits a fresh retry. A registered `live-pack-operator-edit` parks the current
-head on the first stop. The operator supplies the live-pack edit.
+code. A new head permits a fresh retry. A registered `live-pack-operator-edit`
+parks the current head on the first stop. The operator supplies the live-pack edit.
 The record keeps the PR owned with its deadline. The former
 `closer-self-error-budget-exhausted` park is gone. When a correction-required
 closer fault ends the run before correction, its diagnostic last-phase receipt

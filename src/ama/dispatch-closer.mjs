@@ -5363,19 +5363,26 @@ async function maybeDispatchAmaCloserAttempt({
   let evidenceStopHold = null;
   let hammerStopRelease = null;
   if (prMetadata?.isOpen === true) {
-    let headPark;
-    const stop = readHammerStopForHead({
-      hqRoot: dispatchContext?.hqRoot || DEFAULT_HQ_ROOT,
-      repo: dispatchContext?.repo, prNumber, headSha: prMetadata?.headSha,
-      reviewedSha: dispatchContext?.reviewedSha, logger,
-      readAuditImpl: (auditRoot, auditRepo, auditPr, auditHead) => {
-        const audit = readAmaAuditEntry(auditRoot, auditRepo, auditPr, auditHead);
-        if (auditHead === prMetadata.headSha) headPark = auditedCloserHeadPark(audit, auditHead);
-        return audit;
-      },
-    });
+    const hqRoot = dispatchContext?.hqRoot || DEFAULT_HQ_ROOT;
+    const repo = dispatchContext?.repo;
+    const headSha = prMetadata.headSha;
+    let headAudit = null;
+    if (repo && headSha) {
+      try {
+        headAudit = readAmaAuditEntry(hqRoot, repo, prNumber, headSha);
+      } catch (err) {
+        logger?.warn?.(`[ama-closer] hammer stop audit unreadable for ${repo}#${prNumber}@${headSha.slice(0, 12)}: ${err?.message || err}`);
+      }
+    }
+    const headPark = auditedCloserHeadPark(headAudit, headSha);
     if (headPark) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
       reason: headPark, needsOperator: true });
+    const stop = readHammerStopForHead({
+      hqRoot, repo, prNumber, headSha,
+      reviewedSha: dispatchContext?.reviewedSha, logger,
+      readAuditImpl: (auditRoot, auditRepo, auditPr, auditHead) => auditHead === headSha
+        ? headAudit : readAmaAuditEntry(auditRoot, auditRepo, auditPr, auditHead),
+    });
     try {
       rearmOperatorApprovedCloser(dispatchContext?.rootDir || SUBMODULE_ROOT,
         { repo: dispatchContext?.repo, prNumber }, { jobKey: reviewState.headSha,

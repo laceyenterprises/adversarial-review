@@ -22,7 +22,8 @@ import { CloserCorrectionRequired, recordHammerEarlyFailure } from '../src/ama/h
 import { updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { readHammerRetryCapLedger, recordHammerRetryDispatch } from '../src/ama/hammer-retry-cap.mjs';
 import { readCloserNoDeliveryLedger } from '../src/ama/closer-no-delivery.mjs';
-import { CLOSER_INCONCLUSIVE_RETRY_DEFAULTS, classifyCloserOutcome, closerInconclusiveRetryDelayMs, closerInconclusiveRetryFilePath,
+import { CLOSER_INCONCLUSIVE_RETRY_DEFAULTS, auditedCloserHeadPark, classifyCloserOutcome,
+  closerInconclusiveRetryDelayMs, closerInconclusiveRetryFilePath,
   closerInconclusiveRetryPolicy, evaluateCloserInconclusiveRetryGate, readCloserInconclusiveRetries,
   recordCloserInconclusiveRetry } from '../src/ama/closer-inconclusive-retry.mjs';
 import { escalateClosureBudget, refundInconclusiveExhaustion } from '../src/ama/closure-budget-escalation.mjs';
@@ -242,6 +243,17 @@ test('live-pack operator custody stops the closer on the audited head', async t 
     assert.equal(held.skipMergeAgent, true);
   }
   assert.equal(state.launches, 1);
+});
+
+test('live-pack audit parking requires an exact head and ignores diagnostic suffixes', () => {
+  const attempts = [{
+    outcome: 'failed-without-merge',
+    reason: `${LIVE_PACK_OPERATOR_EDIT}:projects/example/SPEC.md`,
+  }];
+  assert.equal(auditedCloserHeadPark(null, undefined), null);
+  assert.equal(auditedCloserHeadPark({ attempts }, undefined), null);
+  assert.equal(auditedCloserHeadPark({ headSha: HEAD, attempts }, HEAD), LIVE_PACK_OPERATOR_EDIT);
+  assert.equal(auditedCloserHeadPark({ headSha: HEAD, attempts }, OTHER), null);
 });
 
 test('one retry per original unknown code on a head, followed by an operator park', async t => {

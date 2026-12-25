@@ -67,10 +67,11 @@ function code(value) {
 // The audit is already keyed by head. Count distinct launches, ignoring
 // diagnostic suffixes and duplicate receipts from one launch.
 export function auditedCloserHeadPark(audit, headSha) {
+  if (!headSha) return null;
   if (audit?.headSha !== headSha || audit.status === 'succeeded') return null;
   const firstLaunchByCode = new Map();
   for (const attempt of audit.attempts || []) {
-    if (attempt.outcome === 'failed-without-merge' && attempt.reason === LIVE_PACK_OPERATOR_EDIT) {
+    if (attempt.outcome === 'failed-without-merge' && code(attempt.reason) === LIVE_PACK_OPERATOR_EDIT) {
       return LIVE_PACK_OPERATOR_EDIT;
     }
     if (attempt.outcome !== 'deferred' || attempt.reason !== UNREGISTERED_STOP_CODE

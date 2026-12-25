@@ -1,7 +1,10 @@
 ## Summary
 
-Closure now requests one fresh watcher pass when a durable snapshot-refresh
-window expires. A second expiry pages through the existing closure-wait path.
+Closure requests one fresh watcher pass when a durable snapshot-refresh
+window expires on a refresh or recovery-wait result without same-head daemon
+execution. A second expiry pages through the existing closure-wait path.
+Same-head daemon declines retain three-cycle accounting and closer-revision
+re-arm even when the durable deadline has elapsed.
 An exhausted wake cap retains its own page receipt at the bounded wait.
 
 ## Interface changes

@@ -82,9 +82,9 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
     const deadline = decision.deadline;
     // A pass can reconstruct the original decision after a restart. Persist
     // retry ownership separately from the settled-outcome counter.
-    if (refresh && (result.recoveryWait || result.reason === 'snapshot-refresh')
-      && deadline?.anchorSource === 'durable'
-      && (snapshot.anchors?.snapshotRefreshRetryAt || now >= Date.parse(deadline.at))) {
+    if (refresh && !execution && deadline?.anchorSource === 'durable'
+      && (result.recoveryWait || result.reason === 'snapshot-refresh')) {
+      if (!snapshot.anchors?.snapshotRefreshRetryAt && now < Date.parse(deadline.at)) return result;
       db.exec('CREATE TABLE IF NOT EXISTS snapshot_refresh_retry (head TEXT PRIMARY KEY, started INTEGER NOT NULL)');
       const retry = db.transaction(() => {
         const prior = db.prepare('SELECT started FROM snapshot_refresh_retry WHERE head=?').get(headSha);
@@ -108,7 +108,6 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
         reason, immediate: true, waitClass: reason });
       return bindClosureNextAction({ ...pending, reason, closureBlocker: reason, boundedWait, needsOperator: true }, pair);
     }
-    if (refresh && !execution && deadline?.anchorSource === 'durable') return result;
     db.exec('CREATE TABLE IF NOT EXISTS refresh_cycle (id INTEGER PRIMARY KEY CHECK(id=1), head TEXT NOT NULL, fingerprint TEXT NOT NULL, cycles INTEGER NOT NULL)');
     cycles = db.transaction(() => {
       if (!refresh) {

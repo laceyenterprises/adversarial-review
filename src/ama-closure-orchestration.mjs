@@ -2504,8 +2504,10 @@ async function dispatchAmaClosureFor({
       log: logger,
     });
     if (wake?.reason === 'wake-expiry-cap-reached') {
-      await observeWait({ rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha, env,
-        now: now(), startedAt: Date.parse(shared.decision.deadline?.anchoredAt), waitClass: wake.reason,
+      const anchoredMs = Date.parse(shared.decision.deadline?.anchoredAt);
+      await observeWait({ rootDir, repo: repoPath, prNumber,
+        headSha: currentPrHeadSha || candidate?.headSha || wake.headSha || '', env,
+        now: now(), startedAt: Number.isFinite(anchoredMs) ? anchoredMs : undefined, waitClass: wake.reason,
         reason: 'Three renewed closer wake windows expired without a confirmed owner.' });
     }
     const capRehead = await runCoexistenceOperation('cap-rehead',

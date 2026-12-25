@@ -67,12 +67,55 @@ test('older-head decline details do not reset the current-head cycle when change
   assert.equal(pages.length, 1);
 });
 
+test('an expired durable deadline preserves daemon decline accounting and revision re-arm', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'closure-refresh-rearm-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const shared = pair({
+    anchors: { postedAt: '2026-01-01T00:00:00.000Z' },
+    execution: { headSha: HEAD, reason: 'gate-read-failed', reasons: ['history-read-failed'] },
+  });
+  assert.equal(shared.decision.deadline.anchorSource, 'durable');
+  const now = Date.parse(shared.decision.deadline.at) + 1;
+  const result = { dispatched: false, reason: 'snapshot-refresh', recoveryWait: true };
+  const wakes = [], pages = [];
+  const observe = closerRevision => observeClosureRefreshLoop({
+    rootDir, repo: 'fixture/repo', prNumber: 17, shared, result, now, closerRevision,
+    wakeImpl: wake => wakes.push(wake),
+    observeWaitImpl: wait => observeClosureWait({ ...wait, closerRevision, pageImpl: page => pages.push(page) }),
+  });
+  assert.equal(await observe('old-revision'), result);
+  assert.equal(await observe('old-revision'), result);
+  const exhausted = await observe('old-revision');
+  assert.match(exhausted.closureBlocker, /snapshot-refresh-no-progress: daemon:gate-read-failed cycles=3/);
+  assert.equal(exhausted.needsOperator, true);
+  assert.deepEqual((await observe('new-revision')).snapshotRefreshRearm, { headSha: HEAD, pending: true });
+  assert.equal(wakes.length, 0);
+  assert.equal(pages.length, 1);
+});
+
 test('gate canonicalization preserves ordered arrays and every collection entry field', () => {
   assert.equal(closureGateFactsKey({ labels: [{ name: 'one', id: 1 }, { name: 'two', id: 2 }] }),
     closureGateFactsKey({ labels: [{ id: 2, name: 'two' }, { id: 1, name: 'one' }] }));
   assert.notEqual(closureGateFactsKey({ labels: [{ name: 'one', id: 1 }] }),
     closureGateFactsKey({ labels: [{ name: 'one', id: 2 }] }));
   assert.notEqual(closureGateFactsKey({ chain: ['one', 'two'] }), closureGateFactsKey({ chain: ['two', 'one'] }));
+});
+
+test('durable refreshes outside the deadline retry filter still count settled cycles', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'closure-refresh-result-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const shared = pair({ mergeable: null, anchors: { postedAt: '2026-01-01T00:00:00.000Z' } });
+  const result = { dispatched: false, reason: 'other-settled-result' };
+  const wakes = [];
+  const observe = () => observeClosureRefreshLoop({
+    rootDir, repo: 'fixture/repo', prNumber: 17, shared, result, now: Date.parse(shared.decision.deadline.at),
+    wakeImpl: wake => wakes.push(wake),
+    observeWaitImpl: async () => ({ exhausted: true }),
+  });
+  assert.equal(await observe(), result);
+  assert.equal(await observe(), result);
+  assert.match((await observe()).closureBlocker, /snapshot-refresh-no-progress: daemon:unknown cycles=3/);
+  assert.equal(wakes.length, 0);
 });
 
 test('same-head mismatch debt survives reopen and failed delivery; a new head gets one re-resolution', async t => {

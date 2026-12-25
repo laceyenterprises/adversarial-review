@@ -1695,11 +1695,15 @@ head. The offline closure fixture covers settled checks, an in-progress check,
 and a moved head. A daemon snapshot-refresh wait retains its own reason in
 closure results.
 
-An expired durable `snapshot-refresh` deadline gets one fresh 60-second
-window per head and requests another watcher pass. Expiry of that retry pages
-through closure-wait. An exhausted wake cap retains its bounded-wait page
-even if the ordinary wait has already recorded a page. Offline fixtures cover
-the retry deadline and wake-cap delivery.
+For a durable `snapshot-refresh` decision without same-head daemon execution,
+a refresh or recovery-wait result gets one fresh 60-second window per head
+when the original deadline expires and requests another watcher pass. Expiry
+of that retry pages through closure-wait. Same-head daemon declines keep the
+settled-cycle counter and closer-revision re-arm even after the durable deadline
+expires. Other settled results use the cycle counter. An exhausted wake cap
+retains its bounded-wait page even if the ordinary wait has already recorded
+a page. Offline fixtures cover the retry deadline, revision re-arm and wake-cap
+delivery.
 
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and

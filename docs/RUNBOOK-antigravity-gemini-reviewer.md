@@ -303,8 +303,10 @@ directly. The check retries timeouts within the existing auth probe attempt
 and backoff limits. Success is cached for the auth probe success TTL
 (`AGY_AUTH_PROBE_SUCCESS_TTL_MS`, 60s by default). Failures are checked again on
 the next eligible pass. A timeout after retries or an indeterminate result
-preserves the owner's readiness and logs a diagnostic. Acquisition also checks
-durable claims and surviving run records before admission.
+logs a diagnostic and preserves confirmed keychain isolation. Once a prior
+lease or release hold clears, an inconclusive keychain check permits the owner
+to return to service if no other readiness condition blocks admission.
+Acquisition also checks durable claims and surviving run records.
 
 An identity is isolated when:
 

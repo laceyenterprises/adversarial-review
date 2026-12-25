@@ -256,7 +256,7 @@ function scopeMergeCommitFiles(commits, filesByCommit, baseDiffsByMerge) {
   const scoped = { ...filesByCommit };
   for (const commit of commits) {
     const sha = normalizeSha(commit?.sha);
-    const diff = baseDiffsByMerge[sha];
+    const diff = baseDiffsByMerge?.[sha];
     const files = netMergeBaseFiles(diff);
     const baseParent = normalizeSha(commit?.parents?.[1]?.sha);
     if (!files || !baseParent || commit.parents.length !== 2 || diff.mergeBaseSha !== baseParent) continue;
@@ -306,7 +306,7 @@ function buildScopeViolationFinding({
   let detail = fileListTruncated && normalizedViolatingFiles.length === 0
     ? `PR is labeled ${ADDITIVE_ONLY_LABEL}, but commit ${commitSha} touched more files than the additive-only guard could verify. Treating truncated scope input as inconclusive; to override, add label '${SCOPE_EXPAND_LABEL}' on the current head from a non-author actor.`
     : `PR is labeled ${ADDITIVE_ONLY_LABEL} but commit ${commitSha} added files outside the additive-only allowlist. To override, add label '${SCOPE_EXPAND_LABEL}' on the current head from a non-author actor.`;
-  if (snapshotIncomplete && normalizedViolatingFiles.length === 0) {
+  if (snapshotIncomplete && !fileListTruncated && normalizedViolatingFiles.length === 0) {
     detail = `The additive-only guard could not verify the commit list for head ${commitSha}. Treating scope coverage as inconclusive.`;
   }
   return {

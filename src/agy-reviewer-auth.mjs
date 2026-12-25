@@ -276,7 +276,7 @@ function agyAuthSuccessCacheKey({ agyCli, env, keychainOnly, securityCli, timeou
     agyCli,
     keychainOnly,
     securityCli,
-    timeoutMs,
+    ...(!keychainOnly ? { timeoutMs } : {}),
     home: env?.HOME || '',
     // Keep the resolved keychain path in the key so an AGY_KEYCHAIN_PATH override
     // cannot be masked by a success cached against a different keychain.

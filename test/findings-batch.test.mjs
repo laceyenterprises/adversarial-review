@@ -786,6 +786,8 @@ test('merge capture keeps the newest pass per reviewer family on the settling he
     version: createHash('sha256').update(body).digest('hex'), count: 1 };
   assert.throws(() => captureReadyFindings({ ...input, count: 3 }), /findings-capture-count-mismatch/);
   assert.equal(captureReadyFindings(input), 2);
+  assert.equal(db.prepare(`SELECT f.pass_id FROM finding_backlog b JOIN review_findings f USING(finding_id)
+    WHERE f.title='Explain the result'`).get().pass_id, settling.pass_id);
   const titles = () => db.prepare(`SELECT f.title FROM finding_backlog b JOIN review_findings f USING(finding_id)
     WHERE b.outcome IS NULL ORDER BY f.title`).pluck().all();
   assert.deepEqual(titles(), ['Explain the result', 'Gemini finding']);
@@ -808,8 +810,21 @@ test('merge capture upgrades an existing schema-v11 database before reading fami
     DELETE FROM schema_migrations WHERE id='20261224_findings_capture_families.sql';
     PRAGMA user_version=11;`);
 
+  // Simulate another writer occupying the schema upgrade's first IMMEDIATE lock window.
+  const prototype = Object.getPrototypeOf(db);
+  const transaction = prototype.transaction;
+  let upgradeRetries = 0;
+  t.mock.method(prototype, 'transaction', function (callback) {
+    const txn = transaction.call(this, callback);
+    if (this.pragma('user_version', { simple: true }) !== 11 || upgradeRetries) return txn;
+    return { immediate() {
+      upgradeRetries++;
+      throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    } };
+  });
   assert.equal(captureReadyFindings({ rootDir, repo, prNumber: 7, headSha: head,
     version: createHash('sha256').update(body).digest('hex'), count: 1 }), 2);
+  assert.equal(upgradeRetries, 1);
   assert.equal(db.pragma('user_version', { simple: true }), 12);
   assert.deepEqual(db.prepare('SELECT reviewer_family FROM finding_backlog ORDER BY reviewer_family').pluck().all(),
     ['codex', 'gemini']);

@@ -11,19 +11,22 @@ const diagnostics = JSON.parse(readFileSync(new URL('./fixtures/hammer-socket-di
 const contractFixture = readFileSync(new URL('./fixtures/ci-mirror-contract.py', import.meta.url), 'utf8');
 
 test('check launcher applies the slot budget and optional priority wrapper', () => {
-  const result = spawnSync('python3', ['-B', '-c', `
+  const result = spawnSync('python3', ['-B', '-c', String.raw`
 import runpy, sys
 from unittest.mock import patch
 
 launch = runpy.run_path(sys.argv[1])['launch_check']
 shell = ['/bin/sh', '-c', 'go test ./...']
-for platform, tool, override, expected in [
-    ('darwin', '/usr/bin/nice', {}, '6'),
-    ('linux', '/usr/bin/nice', {'GOMAXPROCS': '3'}, '3'),
-    ('linux', None, {}, '6'),
+for platform, tool, affinity, override, expected in [
+    ('darwin', '/usr/bin/nice', None, {}, '6'),
+    ('linux', '/usr/bin/nice', {1, 2, 3, 4}, {'GOMAXPROCS': '3'}, '3'),
+    ('linux', None, {1, 2, 3, 4}, {}, '2'),
+    ('linux', None, {1}, {}, '1'),
 ]:
     env = {'HAM_VALIDATION_SLOT': '{"slotCount": 3}', **override}
-    with patch('sys.platform', platform), patch('os.cpu_count', return_value=18), \\
+    with patch('sys.platform', platform), patch('os.cpu_count', return_value=18), \
+         patch('os.sched_getaffinity', create=True, return_value=affinity,
+               side_effect=None if affinity else OSError()), \
          patch('shutil.which', return_value=tool), patch('subprocess.Popen') as popen:
         proc, budget = launch(shell[-1], cwd='.', env=env, pass_fds=(9,))
         prefix = [tool, '-n', '10'] if tool else []
@@ -32,9 +35,20 @@ for platform, tool, override, expected in [
         assert popen.call_args.kwargs['env']['GOMAXPROCS'] == expected
         assert popen.call_args.kwargs['pass_fds'] == (9,)
         assert budget['slotCount'] == 3
-        assert budget.get('gomaxprocsDefault') == (None if override else 6)
+        assert budget.get('gomaxprocsDefault') == (None if override else int(expected))
         assert budget['priority'] == ('nice -n 10' if tool else None)
         assert env.get('GOMAXPROCS') == override.get('GOMAXPROCS')
+
+for metadata in [{}, {'HAM_VALIDATION_SLOT': '{'}, {'HAM_VALIDATION_SLOT': '{"slotCount":0}'},
+                 {'HAM_VALIDATION_SLOT': '{}'}]:
+    child = object()
+    with patch('sys.platform', 'linux'), patch('shutil.which', return_value='/fixture/nice'), \
+         patch('subprocess.Popen', side_effect=[PermissionError(), child]) as popen:
+        proc, budget = launch(shell[-1], cwd='.', env=metadata, pass_fds=())
+        assert proc is child
+        assert [call.args[0] for call in popen.call_args_list] == [['/fixture/nice', '-n', '10', *shell], shell]
+        assert budget['slotCount'] == 1
+        assert budget['priority'] is None
 `, wrapper], { encoding: 'utf8', timeout: 5000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
@@ -42,15 +56,16 @@ for platform, tool, override, expected in [
 
 for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
   test(`mirror classifies streamed failure names by outcome (${status})`, t => {
+    const override = status !== 'pass';
     const dir = mkdtempSync(join(tmpdir(), 'ham-mirror-failure-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const script = join(dir, 'mirror.py');
     const receipt = join(dir, 'receipt.json');
     writeFileSync(join(dir, 'check.py'),
-      'import os\nassert os.environ["GOMAXPROCS"] == "7"\n'
+      'import os\nfrom pathlib import Path\nPath("inherited-budget").write_text(os.environ["GOMAXPROCS"])\n'
       + 'print("not ok 1 - quoted test name")\nprint("ordinary output " * 10000)\nprint("diagnostic end")\n');
     writeFileSync(join(dir, 'plan.json'), '{"manifests":{},"reason":"fixture"}');
-    writeFileSync(script, fixture.replaceAll('exec python3', 'GOMAXPROCS=7 exec python3')
+    writeFileSync(script, (override ? fixture.replaceAll('exec python3', 'GOMAXPROCS=7 exec python3') : fixture)
       .replace('CheckResult("fail" if result.returncode else "pass",', `CheckResult("${status}",`));
     const env = { ...process.env, HAM_VALIDATION_SLOT: '{"slotCount":3}' };
     delete env.GOMAXPROCS;
@@ -62,7 +77,9 @@ for (const status of ['pass', 'skipped', 'inconclusive', 'fail']) {
     for (const check of checks) {
       assert.equal(check.result, status);
       assert.equal(check.cpuBudgets[0].slotCount, 3);
-      assert.ok(check.cpuBudgets[0].gomaxprocsDefault >= 2);
+      assert.ok(check.cpuBudgets[0].gomaxprocsDefault >= 1);
+      assert.equal(Number(readFileSync(join(dir, 'inherited-budget'), 'utf8')),
+        override ? 7 : check.cpuBudgets[0].gomaxprocsDefault);
       if (status !== 'pass') assert.equal(check.diagnostics[0].exitStatus, 0);
       if (status === 'fail') {
         assert.deepEqual(check.failure.tests, ['quoted test name']);

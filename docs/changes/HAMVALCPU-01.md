@@ -2,8 +2,10 @@
 
 ## Summary
 
-Closer mirror checks inherit `GOMAXPROCS=max(2, host CPUs / slots)` using
-integer division and the slot count already resolved by admission. Existing
+Closer mirror checks divide the available CPU count by the slot count resolved
+by admission, using integer division with a minimum of two when at least two
+CPUs are available. The count uses the process affinity mask when available
+and falls back to the host CPU count. Existing
 environment values and shell command overrides take precedence. The launcher
 uses `nice -n 10` on macOS and Linux when available.
 

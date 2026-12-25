@@ -57,8 +57,9 @@ Both hammer remediation transports protect `.github/` paths outside the
 original PR diff. For in-diff edits, they check exact file citations from
 applicable review findings. Execution changes require a blocking citation.
 This includes deleting jobs, changing step inputs or conditions, and changing
-Docker action images or arguments. Display-name-only edits use the ordinary
-file citation. The publisher returns `remediation-ci-surface-added-without-citing-finding`
+Docker action images or arguments. Workflow job names also require a blocking
+citation because required checks can depend on those names. Workflow and step
+display-name-only edits use the ordinary file citation. The publisher returns `remediation-ci-surface-added-without-citing-finding`
 when execution changes lack a blocking citation.
 When the base moves, the hammer uses a Git replay of the previous PR onto the
 candidate's base to identify inherited changes. Conflicted workflow paths
@@ -6048,7 +6049,11 @@ apply during admission. The legacy merge-agent can hold an admitted slot
 before validation through the PR lookup, up to 300 seconds of merge-lease
 waiting, and the base fetch and rebase. The outer controller deadline bounds
 that pre-validation hold. When a local validation receipt is written, it records
-`validationSlot.admission` and `validationSlot.waitSeconds`. At the pool wait
+`validationSlot.admission`, `validationSlot.waitSeconds`, and `validationSlot.slotCount`
+when the runtime reports the configured slot count. A zero count indicates
+unmanaged admission. Runtime-unavailable and older receipts can omit the count.
+Per-command `checks[].cpuBudgets[].slotCount` defaults to 1 when the admission
+count is missing or nonpositive. At the pool wait
 ceiling, or when the runtime is unavailable or admission raises an error, the
 closer continues without a slot. Ordinary non-canonical commands only record
 admission in an existing caller-supplied receipt. CI-mirror validation keeps

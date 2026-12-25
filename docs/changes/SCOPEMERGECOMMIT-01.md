@@ -34,11 +34,13 @@ usable net evidence, the final state comes from the unscoped commit lists.
 
 ## Verification
 
-`node --test --test-reporter=tap --test-concurrency=1 test/additive-only-scope*.test.mjs test/watcher-additive-only-scope.test.mjs`:
-the eight new merge-commit tests pass. The seven older `fetchAdditiveOnlyScopeSnapshot`
-tests fail identically on the unmodified base code in a worker environment
-(`github-owner-token-unavailable` for the `example/` fixture owner). Two of the
-new tests and the new snapshot test fail on the base code, as expected.
+The snapshot tests use the configured `laceyenterprises` owner so their
+injected GitHub executor handles the request without a broker token. PR #2405
+added 14 regression tests covering inherited merge content, merge-only edits,
+ambiguous and truncated comparisons, stale commit lists, and case-sensitive
+base refs.
+Run `npm test -- test/additive-only-scope.test.mjs test/watcher-additive-only-scope.test.mjs`
+for the scope evaluator and watcher integration.
 
 Hammer regression cases cover a merge-only edit restored by a later merge,
 a stale list that would otherwise backfill the label, and a timed-out retry

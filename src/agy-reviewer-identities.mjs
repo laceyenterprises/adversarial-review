@@ -873,6 +873,7 @@ function createAgyReviewerIdentityPool({
         warnings: [],
         initialFailureReasonSets: new Set(),
         needsProbe: false,
+        keychainMissing: false,
         probeFailureReason: null,
         draining: !identity.hqOwner,
         drainingSince: identity.hqOwner ? null : now(),
@@ -1304,6 +1305,15 @@ function createAgyReviewerIdentityPool({
             return;
           }
         }
+        if (identity.hqOwner && requireKeychainItem && !state.lease && !state.needsProbe) {
+          const keychain = await checkHqOwnerAuthImpl({ env, keychainOnly: true });
+          if (state.needsProbe || state.lease || state.releasing || state.pendingRelease) return;
+          if (keychain.ok || keychain.reason === 'keychain-missing') {
+            state.keychainMissing = !keychain.ok;
+          } else {
+            log.warn?.(`[agy-identities] identity=${state.user} owner keychain readiness inconclusive (${keychain.reason || 'unknown'})`);
+          }
+        }
         if (state.needsProbe) {
           // A cheap pass cannot supersede authenticated failure evidence while
           // the durable retry deadline prevents a replacement probe.
@@ -1311,16 +1321,9 @@ function createAgyReviewerIdentityPool({
           startProbe(state);
           return;
         }
-        if (identity.hqOwner && requireKeychainItem && !state.lease) {
-          const keychain = await checkHqOwnerAuthImpl({ env, keychainOnly: true });
-          if (!keychain.ok) {
-            if (keychain.reason === 'keychain-missing') {
-              transition(state, false, ['agy owner keychain check failed (keychain-missing)']);
-            } else {
-              log.warn?.(`[agy-identities] identity=${state.user} owner keychain readiness inconclusive (${keychain.reason || 'unknown'})`);
-            }
-            return;
-          }
+        if (identity.hqOwner && requireKeychainItem && state.keychainMissing) {
+          transition(state, false, ['agy owner keychain check failed (keychain-missing)']);
+          return;
         }
         transition(state, true, []);
       } catch (error) {

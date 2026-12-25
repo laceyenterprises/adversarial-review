@@ -84,7 +84,11 @@ def launch_check(command, *, cwd, env, pass_fds):
     except (ValueError, AttributeError):
         count = None
     slots = count if type(count) is int and count > 0 else 1
-    default = max(2, (os.cpu_count() or 1) // slots)
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 1
+    default = min(cpus, max(2, cpus // slots))
     budget = {"slotCount": slots, "priority": None}
     if "GOMAXPROCS" not in env:
         # A manifest's shell assignments can override this inherited default.

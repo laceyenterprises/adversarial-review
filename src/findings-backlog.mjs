@@ -98,14 +98,15 @@ export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSh
 export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version, count, deferredFinding }) {
   const db = openReviewStateDb(rootDir);
   try {
-    if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
+    withSqliteBusyRetrySync(() => {
+      if (db.pragma('main.user_version', { simple: true }) >= REVIEW_STATE_SCHEMA_VERSION) return;
       // Recheck under the write lock in case another process migrated after our read.
       db.transaction(() => {
         if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
           ensureReviewStateSchema(db);
         }
       }).immediate();
-    }
+    }, { label: 'upgrade-findings-capture-schema' });
     return db.transaction(() => {
       // The settling review must still be the PR's newest captured pass.
       const pass = readLatestCapturedPass(db, { repo, prNumber });
@@ -153,9 +154,13 @@ export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version
           throw Error('findings-capture-count-mismatch');
         }
       }
+      // Prefer the verified settling pass for duplicates. Existing queue rows
+      // retain the captured identity referenced by manifests and outcomes.
       return db.prepare(`INSERT OR IGNORE INTO finding_backlog
         (finding_id,repo,pr_number,head_sha,content_sha256,reviewer_family,area)
-        SELECT * FROM finding_backlog_candidates WHERE repo=? AND pr_number=? AND head_sha=?`).run(repo, prNumber, headSha).changes;
+        SELECT c.* FROM finding_backlog_candidates c JOIN review_findings f USING(finding_id)
+        WHERE c.repo=? AND c.pr_number=? AND c.head_sha=?
+        ORDER BY (f.pass_id=?) DESC, f.pass_id DESC, f.ordinal, c.finding_id`).run(repo, prNumber, headSha, pass.pass_id).changes;
     }).immediate();
   } finally { db.close(); }
 }

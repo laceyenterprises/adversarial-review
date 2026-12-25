@@ -4828,6 +4828,8 @@ async function runReviewSubjectPhases(entry, ctx) {
               const settleReplacementResult = result => {
                 if (result.ok || reviewerProcessStarted || !reviewerRefusedModel
                   || result.failureClass === 'reviewer-model-unavailable') return result;
+                const detail = String(result.failureClass || result.error || 'unknown failure').split(/\r?\n/u, 1)[0].slice(0, 300);
+                console.warn(`[watcher] Replacement reviewer could not start for ${repoPath}#${prNumber}: ${detail}`);
                 return { ok: false, failureClass: 'reviewer-model-unavailable',
                   error: 'Reviewer model was refused and its replacement could not start.' };
               };
@@ -4961,7 +4963,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                   }
                   throw error;
                 }
-                result = settleReplacementResult({ ok: false });
+                result = settleReplacementResult({ ok: false, error: error?.message || String(error) });
               }
               reviewerRefusedModel ||= result.failureClass === 'reviewer-model-unavailable';
               result = settleReplacementResult(result);

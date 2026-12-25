@@ -180,9 +180,10 @@ test('unexpired wake still dedupes up to its admission deadline', t => {
   assert.equal(f.calls.length, 1);
 });
 
-for (const executed of [false, true]) {
-  test(`overdue daemon wake with no launch observation ${executed ? 'keeps execution dedupe' : 'rearms once'}`, t => {
-    const f = fixture(t), shared = pair({ launches: executed ? { state: 'unknown', value: null } : undefined });
+for (const [launches, executed] of [[undefined, false], [{ state: 'unknown', value: null }, false],
+  [{ state: 'unknown', value: null }, true]]) {
+  test(`overdue daemon wake with ${launches?.state ?? 'absent'} launch observation ${executed ? 'keeps execution dedupe' : 'rearms once'}`, t => {
+    const f = fixture(t), shared = pair({ launches });
     assert.equal(shared.decision.action, 'daemon-merge');
     const first = f.wake(shared);
     const deadlineMs = Date.parse(JSON.parse(readFileSync(first.auditPath, 'utf8')).wakeDeadline.at);
@@ -194,6 +195,16 @@ for (const executed of [false, true]) {
     const expired = f.wake(shared, { nowMs: deadlineMs });
     assert.equal(expired.outcome, executed ? 'duplicate' : 'requested');
     assert.equal(f.wake(shared, { nowMs: deadlineMs + 1 }).auditPath, expired.auditPath);
+    if (!executed) {
+      writeAmaAuditEntry({ hqRoot: f.rootDir, ...subject, now: new Date(deadlineMs + 1).toISOString(),
+        attempt: { path: 'daemon-merge', outcome: 'deferred', reason: 'synthetic-defer' } });
+      const renewedDeadline = Date.parse(JSON.parse(readFileSync(expired.auditPath, 'utf8')).wakeDeadline.at);
+      for (const nowMs of [deadlineMs + 2, renewedDeadline]) {
+        const duplicate = f.wake(shared, { nowMs });
+        assert.equal(duplicate.outcome, 'duplicate');
+        assert.equal(duplicate.auditPath, expired.auditPath);
+      }
+    }
     assert.equal(f.calls.length, executed ? 1 : 2);
   });
 }
@@ -238,6 +249,20 @@ for (const source of ['launches', 'leases']) test(`expired wake retains dedupe w
   } } };
   const first = f.wake(shared);
   assert.equal(f.wake(shared, { nowMs: Date.parse(first.nextAction.deadline.at) }).outcome, 'duplicate');
+});
+
+test('unknown leases and unknown launches on the hammer route retain the existing wake', t => {
+  for (const [source, initial] of [['leases', pair()], ['launches', pair({ checks: { conclusion: 'FAILURE' } })]]) {
+    const f = fixture(t);
+    const shared = { ...initial, snapshot: { ...initial.snapshot, observations: {
+      ...initial.snapshot.observations, [source]: { state: 'unknown', value: null },
+    } } };
+    const first = f.wake(shared);
+    assert.equal(first.outcome, 'requested');
+    const expired = f.wake(shared, { nowMs: Date.parse(first.nextAction.deadline.at) });
+    assert.equal(expired.outcome, 'duplicate');
+    assert.equal(expired.auditPath, first.auditPath);
+  }
 });
 
 test('completed fleet retry descendants advance identity without depending on row order or timestamps', t => {

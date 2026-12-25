@@ -1477,6 +1477,12 @@ this reader; no automatic root repair or service restart is performed.
 Synthetic regressions are in `test/agy-reviewer-identities.test.mjs` and
 `test/config-token-pool-migration.test.mjs`; existing smoke promises are unchanged.
 
+Multi-holder readiness isolates a seat on a confirmed missing keychain item.
+An inconclusive owner check retains confirmed keychain isolation, allows a
+cleared occupancy hold to recover, and honors any release or authentication
+hold created during the check. Offline coverage is in
+`test/agy-token-holders.test.mjs`.
+
 In a multi-seat pool, a qualifying readiness fault starts a persisted
 per-holder outage clock. At 60 minutes it reserves
 `reviewer.agy_identity_down`, then permits a repeat after 24 hours. An
@@ -1691,9 +1697,10 @@ for open clean daemon decisions with admission deadlines more than an hour old.
 
 When closure would defer on pending CI without reaching the daemon's live gate,
 it samples the PR rollup once and reselects using the same classifier and exact
-head. The offline closure fixture covers settled checks, an in-progress check,
-and a moved head. A daemon snapshot-refresh wait retains its own reason in
-closure results.
+head. Repair reconciliation and snapshot re-arm use the refreshed decision in
+the same pass. The offline closure fixture covers settled and pending checks,
+a moved head, and an empty rollup with or without same-head knowledge-base
+proof. A daemon snapshot-refresh wait retains its own reason in closure results.
 
 For a durable `snapshot-refresh` decision without same-head daemon execution,
 a refresh or recovery-wait result gets one 60-second retry window when the

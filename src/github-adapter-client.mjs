@@ -440,6 +440,7 @@ async function runGitHubAdapter(kind, params = {}, {
   execFileImpl,
   env = process.env,
   rootDir,
+  timeoutMs,
 } = {}) {
   if (typeof execFileImpl !== 'function') {
     throw new TypeError('runGitHubAdapter requires execFileImpl');
@@ -453,7 +454,8 @@ async function runGitHubAdapter(kind, params = {}, {
   let routedExplicitToken;
   try {
     const args = makeAdapterArgs(kind, params, env);
-    const timeout = loadAwareTimeoutMs(ADAPTER_TIMEOUT_MS);
+    const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(timeoutMs, MAX_TIMER_DELAY_MS) : loadAwareTimeoutMs(ADAPTER_TIMEOUT_MS);
     if (headStateRead) {
       if (!args.includes('--role')) {
         const sourceToken = env.GITHUB_TOKEN || env.GH_TOKEN;
@@ -473,7 +475,7 @@ async function runGitHubAdapter(kind, params = {}, {
       }
       const { stdout } = await execFileImpl(adapterBin, args, {
         maxBuffer: ADAPTER_MAX_BUFFER,
-        timeout: headStateRead ? timeout + 1000 : timeout,
+        timeout: headStateRead ? Math.min(timeout + 1000, MAX_TIMER_DELAY_MS) : timeout,
         env: childEnv,
       });
       const payload = parseAdapterJson(stdout, kind);

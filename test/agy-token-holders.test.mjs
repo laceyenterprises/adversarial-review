@@ -152,6 +152,57 @@ for (const [label, primary, secondary, ownerErrors = primary ? [null] : [keychai
   }
 });
 
+test('an inconclusive owner keychain check allows recovery after an adopted review exits', async t => {
+  const root = fixture(t);
+  const record = { pgid: 4242, sessionUuid: 'survivor', state: 'heartbeating',
+    subjectContext: { agyHolderLease: { user: owner, reviewId: 'old-review', generation: 'old-generation' } } };
+  let running = true;
+  const p = pool(root, {
+    loadIdentities: () => [owner, users[0]], loadTokenPools: () => declarations([owner, users[0]]),
+    readActiveRunRecordsImpl: () => running ? [record] : [],
+    isPgidAliveImpl: () => running, readRunRecordImpl: () => null,
+    checkHqOwnerAuthImpl: async () => ({ ok: false, reason: 'keychain-probe-failed' }),
+  });
+  await p.refreshReadiness();
+  assert.equal(p.snapshot().find(row => row.user === owner).ready, false);
+  running = false;
+  await p.refreshReadiness();
+  assert.equal(p.snapshot().find(row => row.user === owner).ready, true);
+});
+
+test('an in-flight owner keychain check cannot erase a newer failed release', async t => {
+  const root = fixture(t);
+  const started = Promise.withResolvers(), keychain = Promise.withResolvers(), auth = Promise.withResolvers();
+  let blocked = false;
+  const p = pool(root, {
+    loadIdentities: () => [owner, users[0]], loadTokenPools: () => declarations([owner, users[0]]),
+    checkHqOwnerAuthImpl: async ({ keychainOnly }) => {
+      if (!keychainOnly) return auth.promise;
+      if (!blocked) return { ok: true };
+      started.resolve();
+      return keychain.promise;
+    },
+  });
+  await p.refreshReadiness();
+  blocked = true;
+  const refresh = p.refreshReadiness();
+  try {
+    await started.promise;
+    const lease = await p.acquire({ reviewId: 'overlapping-review' });
+    assert.equal(lease?.user, owner);
+    await p.release(lease, { failed: true });
+    keychain.resolve({ ok: true });
+    await refresh;
+    const ownerState = p.snapshot().find(row => row.user === owner);
+    assert.equal(ownerState.ready, false);
+    assert.match(ownerState.reasons.join(' '), /overlapping-review failed/);
+  } finally {
+    keychain.resolve({ ok: true });
+    auth.resolve({ ok: true });
+    await p.settleProbes();
+  }
+});
+
 test('owner keychain success expires, failures are re-probed, and full auth still checks models', async t => {
   const root = fixture(t);
   t.after(clearAgyReviewerAuthCache);
@@ -167,9 +218,9 @@ test('owner keychain success expires, failures are re-probed, and full auth stil
       return { stdout: 'models' };
     },
   };
-  const probe = nowMs => checkAgyReviewerAuth({ ...options, keychainOnly: true, nowMs });
+  const probe = (nowMs, timeoutMs = 1000) => checkAgyReviewerAuth({ ...options, keychainOnly: true, nowMs, timeoutMs });
   assert.equal((await probe(0)).ok, true);
-  assert.equal((await probe(59_999)).cached, true);
+  assert.equal((await probe(59_999, 7000)).cached, true);
   assert.deepEqual(commands, ['security']);
   assert.equal((await checkAgyReviewerAuth({ ...options, agyCli: 'agy', nowMs: 59_999 })).ok, true);
   assert.deepEqual(commands, ['security', 'security', 'agy']);

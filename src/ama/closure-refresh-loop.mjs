@@ -78,6 +78,7 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
   const key = createHash('sha256').update(`${repo}#${prNumber}`).digest('hex');
   const db = new Database(join(dir, `${key}.db`));
   let cycles;
+  let exhaustedRetry;
   try {
     const deadline = decision.deadline;
     // A pass can reconstruct the original decision after a restart. Persist
@@ -114,28 +115,33 @@ async function observeClosureRefreshLoopWithinRepositoryState({ rootDir, repo, p
         }).immediate();
         return bindClosureNextAction(pending, pair);
       }
-      const reason = 'snapshot-refresh-deadline-exhausted';
-      const boundedWait = await observeWaitImpl({ rootDir, repo, prNumber, headSha, env, now,
-        reason, immediate: true, waitClass: reason });
-      return bindClosureNextAction({ ...pending, reason, closureBlocker: reason, boundedWait, needsOperator: true }, pair);
-    }
-    db.exec('CREATE TABLE IF NOT EXISTS refresh_cycle (id INTEGER PRIMARY KEY CHECK(id=1), head TEXT NOT NULL, fingerprint TEXT NOT NULL, cycles INTEGER NOT NULL)');
-    cycles = db.transaction(() => {
-      if (!refresh) {
-        db.prepare('DELETE FROM refresh_cycle').run();
-        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='snapshot_refresh_retry'").get()) {
-          db.prepare('DELETE FROM snapshot_refresh_retry WHERE head=?').run(headSha);
+      exhaustedRetry = { pending, pair };
+    } else {
+      db.exec('CREATE TABLE IF NOT EXISTS refresh_cycle (id INTEGER PRIMARY KEY CHECK(id=1), head TEXT NOT NULL, fingerprint TEXT NOT NULL, cycles INTEGER NOT NULL)');
+      cycles = db.transaction(() => {
+        if (!refresh) {
+          db.prepare('DELETE FROM refresh_cycle').run();
+          if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='snapshot_refresh_retry'").get()) {
+            db.prepare('DELETE FROM snapshot_refresh_retry WHERE head=?').run(headSha);
+          }
+          return 0;
         }
-        return 0;
-      }
-      const previous = db.prepare('SELECT * FROM refresh_cycle WHERE id=1').get();
-      const count = previous?.head === headSha && previous.fingerprint === fingerprint
-        ? Math.min(CLOSURE_REFRESH_CYCLE_LIMIT, previous.cycles + 1) : 1;
-      db.prepare('INSERT OR REPLACE INTO refresh_cycle(id,head,fingerprint,cycles) VALUES (1,?,?,?)')
-        .run(headSha, fingerprint, count);
-      return count;
-    }).immediate();
+        const previous = db.prepare('SELECT * FROM refresh_cycle WHERE id=1').get();
+        const count = previous?.head === headSha && previous.fingerprint === fingerprint
+          ? Math.min(CLOSURE_REFRESH_CYCLE_LIMIT, previous.cycles + 1) : 1;
+        db.prepare('INSERT OR REPLACE INTO refresh_cycle(id,head,fingerprint,cycles) VALUES (1,?,?,?)')
+          .run(headSha, fingerprint, count);
+        return count;
+      }).immediate();
+    }
   } finally { db.close(); }
+  if (exhaustedRetry) {
+    const { pending, pair } = exhaustedRetry;
+    const reason = 'snapshot-refresh-deadline-exhausted';
+    const boundedWait = await observeWaitImpl({ rootDir, repo, prNumber, headSha, env, now,
+      reason, immediate: true, waitClass: reason });
+    return bindClosureNextAction({ ...pending, reason, closureBlocker: reason, boundedWait, needsOperator: true }, pair);
+  }
   if (cycles < CLOSURE_REFRESH_CYCLE_LIMIT) return result;
   // CLOSERREARM-01: the wait was spent by other closer code, and without the
   // stored decline this head is a clean, green, mergeable daemon candidate. Give

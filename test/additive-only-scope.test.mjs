@@ -517,10 +517,21 @@ test('unknown or truncated merge-base evidence and truncated merge commits fail 
     assert.deepEqual(mergeFromMain({ baseDiffsByMerge: { merge } }).finding?.violating_files,
       ['docs/architecture/reviews/ARR.json', 'src/from-main.mjs']);
   }
+  assert.deepEqual(mergeFromMain({ baseDiffsByMerge: null }).finding?.violating_files,
+    ['docs/architecture/reviews/ARR.json', 'src/from-main.mjs']);
   const truncated = mergeFromMain({ filesByCommit: {
     initial: [{ filename: 'projects/sample-pack/plan.json' }], merge: { files: [], truncated: true },
   } });
   assert.equal(truncated.finding?.file_list_truncated, true);
+});
+
+test('truncated historical commit is identified when the head snapshot is incomplete', () => {
+  const result = mergeFromMain({ snapshotComplete: false, filesByCommit: {
+    initial: { files: [{ filename: 'projects/sample-pack/plan.json' }], truncated: true },
+    merge: [],
+  } });
+  assert.equal(result.finding?.file_list_truncated, true);
+  assert.match(result.finding?.detail, /commit initial touched more files/);
 });
 
 test('snapshot fetches the merge-base diff from the live base ref only for merge commits', async () => {

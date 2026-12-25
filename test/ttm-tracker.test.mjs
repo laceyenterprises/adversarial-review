@@ -184,6 +184,9 @@ test('terminal stall gives live ownership a bounded grace period and reports the
     const unowned = evaluate(after11, () => ({}));
     assert.equal(unowned.details.ownership.owner, null);
     assert.equal(unowned.details.terminalUnmergedThresholdMinutes, 10);
+    const closureWait = evaluate(after11, () => ({ closureCiWait: { reason: 'wait-for-CI checks-pending' } }));
+    assert.equal(closureWait.details.ownership.owner, 'closure-wait');
+    assert.equal(closureWait.details.terminalUnmergedThresholdMinutes, 10);
     assert.equal(evaluate(after11, liveCloser), undefined);
     assert.equal(evaluate('2026-08-09T18:05:00Z', liveCloser), undefined);
     const owned = evaluate('2026-08-09T18:06:00Z', liveCloser);

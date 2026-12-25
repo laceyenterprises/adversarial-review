@@ -557,7 +557,7 @@ function evaluateTtmTimelines(rows, { observedAt, config, budgetBlind = false })
     }
 
     // ── STUCK: not progressing. None of these read the budget. ────────────
-    const terminalUnmergedThresholdMinutes = row.ownership?.owner
+    const terminalUnmergedThresholdMinutes = row.ownership?.owner && row.ownership.owner !== 'closure-wait'
       ? Math.max(TTM_OWNED_TERMINAL_UNMERGED_MINUTES, config.terminalUnmergedMinutes) : config.terminalUnmergedMinutes;
     if (
       row.terminalClean
@@ -1056,7 +1056,7 @@ function evaluateTtmFromDb(db, {
     nowIso: observedAt,
     mergeAuthorityStrictMode: seededConfig.mergeAuthorityStrictMode,
     hqRoot,
-  }), { observedAt, rootDir, hqRoot, readEvidence: readOwnerEvidence });
+  }), { observedAt, rootDir, hqRoot, env, readEvidence: readOwnerEvidence });
   const { config, budget } = applyMeasuredTtmBudget(db, seededConfig, timelines);
   const flags = evaluateTtmTimelines(timelines, {
     observedAt,

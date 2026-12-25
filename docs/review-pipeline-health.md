@@ -716,7 +716,8 @@ Existing merge gates and offline smoke promises remain unchanged.
 
 
 HOLDOWNER-01 resolves one owner per open tracked PR: operator hold, live closer or
-remediator, bounded machine-checkable hold, then actionable review lane. A settled
+remediator, active repair epoch, bounded machine-checkable hold, actionable
+review lane, then an active same-head bounded closure CI wait. A settled
 review alone is not an owner. All STUCK flags now reach the watcher alert path,
 once per PR head; ownerless reasons name the declined lanes. Health collection
 remains read-only. See [ownership observations](data-model/ttm-ownership.md) for
@@ -740,7 +741,8 @@ completed review on that head. The same current-head eligibility rule drives the
 The flag records the selected owner, ownership reason and applied threshold.
 Unreadable ownership uses the unowned threshold (10 minutes by default). A live
 owner, including a bounded machine-checkable hold, uses the greater of 60
-minutes and the configured unowned threshold. Operator-held PRs remain excluded from this rule.
+minutes and the configured unowned threshold. Closure CI wait ownership applies
+only to the ownerless clock. Operator-held PRs remain excluded from this rule.
 
 
 ## Bounded OS observation export (DOG-15)

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence, pageTtmStuckFlags, createTtmStuckPageReadBudget } from '../src/ttm-owner.mjs';
 import { ensureReviewStateSchema, persistPRStateToMirror } from '../src/review-state.mjs';
 import { runTtmTrackerWatcherTick } from '../src/ttm-tracker.mjs';
@@ -60,6 +64,41 @@ test('the mirror queues merge closeout after a finalized close', () => {
 function tick(db, minutes, options = {}) {
   return runTtmTrackerWatcherTick({ db, now: () => new Date(at(minutes)), env: {}, readLivePr: openPr,
     config: { baseBudgetMinutes: 1000, perRoundBudgetMinutes: 1000 }, logger: { log() {}, error() {} }, ...options });
+}
+
+for (const scenario of ['current-head CI', 'previous-head CI', 'scope-denied snapshot refresh']) {
+  test(`posted review stall paging with ${scenario}`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'ttm-closure-wait-'));
+    const db = fixture();
+    t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+    const repo = 'example/project', prNumber = 1;
+    db.prepare("UPDATE reviewed_prs SET review_status = 'posted'").run();
+    observeTtmReviewLane(db, { repo, prNumber, headSha: 'head-a', suppressed: false, observedAt: START });
+    const headSha = scenario === 'previous-head CI' ? 'head-old' : 'head-a';
+    const wait = { rootDir, repo, prNumber, headSha, now: Date.parse(START), env: {},
+      pageImpl: () => assert.fail('unexpected closure-wait alert') };
+    if (scenario === 'scope-denied snapshot refresh') {
+      await observeClosureWait({ ...wait, waitClass: 'snapshot-refresh',
+        reason: 'snapshot-refresh-no-progress: daemon:tenure-evidence-unavailable cycles=3' });
+      await observeClosureWait({ ...wait, waitClass: 'tenure-evidence-unavailable',
+        reason: `action=wait-for-CI actor=watcher reason=tenure-evidence-unavailable:tenure-build-identity-scope-denied head=${headSha}` });
+    } else {
+      await observeClosureWait({ ...wait, reason: `action=wait-for-CI actor=ci reason=checks-pending head=${headSha}` });
+    }
+    const pages = [];
+    const options = { rootDir, hqRoot: rootDir,
+      deliverAlertFn: async (_, alert) => pages.push(alert.payload.flags.map(flag => flag.flagKind)) };
+    await tick(db, 0, options);
+    await tick(db, 8, options);
+    if (scenario === 'current-head CI') {
+      assert.deepEqual(pages, []);
+      assert.equal(db.prepare('SELECT ownerless_since FROM ttm_owner_state').pluck().get(), null);
+      await tick(db, 1000, options);
+      assert.deepEqual(pages, [], 'expiry starts the ordinary ownerless grace period');
+      await tick(db, 1008, options);
+    }
+    assert.deepEqual(pages, [['ownerless']]);
+  });
 }
 
 test('a live merge suppresses a page computed from a stale open review row', async () => {

@@ -40,6 +40,32 @@ function waitFile(rootDir, repo, prNumber) {
   return join(rootDir, 'data', 'ama-closure-waits', `${createHash('sha256').update(`${repo}#${prNumber}`).digest('hex')}.db`);
 }
 
+function closureWaitBoundMs(env) {
+  const requested = Number(env.AMA_CLOSURE_WAIT_BOUND_MS);
+  const baseMs = Number.isFinite(requested) && requested > 0 ? requested : CLOSURE_WAIT_BOUND_MS;
+  return loadAwareTimeoutMs(baseMs, { maxMs: Infinity });
+}
+
+export function readActiveClosureCiWait(args, now, env = process.env) {
+  if (!args.headSha || !Number.isFinite(now)) return null;
+  return withRepositoryStateRead(args.rootDir, () => {
+    const { rootDir, repo, prNumber, headSha } = canonicalRepositoryArguments(args.rootDir, args);
+    const file = waitFile(rootDir, repo, prNumber);
+    if (!existsSync(file)) return null;
+    const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
+    try {
+      const row = db.prepare("SELECT started, reason, paged FROM waits_by_class WHERE head=? AND class='bounded-wait'").get(headSha);
+      const match = /^action=wait-for-CI actor=ci reason=(\S+) head=(\S+)(?: |$)/.exec(row?.reason);
+      if (!match || match[2] !== headSha || row.paged || !Number.isFinite(row.started)
+        || row.started > now || now - row.started >= closureWaitBoundMs(env)) return null;
+      return { reason: `wait-for-CI ${match[1]}` };
+    } catch (error) {
+      if (error.code === 'SQLITE_BUSY' || /no such table/i.test(error.message)) return null;
+      throw error;
+    } finally { db.close(); }
+  });
+}
+
 export function daemonHandoffReceipt(args, update) {
   return withRepositoryStateRead(args.rootDir, () => {
     const { rootDir, repo, prNumber } = canonicalRepositoryArguments(args.rootDir, args);
@@ -146,9 +172,7 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
   launchWait = null, launchAlive = false, anchorOnly = false, repeatAfterMs = null,
   onAlertFailure = null, closerRevision = REVIEW_SERVICE_REVISION }) {
   const reasonClass = waitClass || 'bounded-wait';
-  const requested = Number(env.AMA_CLOSURE_WAIT_BOUND_MS);
-  const baseMs = Number.isFinite(requested) && requested > 0 ? requested : CLOSURE_WAIT_BOUND_MS;
-  const boundMs = loadAwareTimeoutMs(baseMs, { maxMs: Infinity });
+  const boundMs = closureWaitBoundMs(env);
   const dir = join(rootDir, 'data', 'ama-closure-waits');
   mkdirSync(dir, { recursive: true });
   // Overload is one host incident. Keep every PR's retry debt in its owner

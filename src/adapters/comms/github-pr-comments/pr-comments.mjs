@@ -1147,7 +1147,7 @@ async function findExistingRemediationComment({
   try {
     if (githubOwnerTokens.routedOwner(repo)) {
       try {
-        const comments = await readAdapterIssueComments(repo, prNumber, { reviewerLogin, execFileImpl, env: adapterEnv, rootDir });
+        const comments = await readAdapterIssueComments(repo, prNumber, { reviewerLogin, execFileImpl, env: adapterEnv, rootDir, timeoutMs });
         if (comments !== null) return findMarker(comments);
       } catch (error) {
         if (!adapterUnsupportedError(error)) throw error;

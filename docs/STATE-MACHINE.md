@@ -979,6 +979,12 @@ claims, generation fencing and failure recovery are described in
 [data model](data-model/agy-holder-leases.md). Review-row and run-state status
 values and merge authority remain unchanged.
 
+Multi-holder Antigravity readiness checks the idle HQ owner’s keychain. A
+confirmed missing item isolates the holder. Inconclusive results retain confirmed
+keychain isolation but allow cleared occupancy holds to recover. Acquisition
+continues to honor durable claims and authentication recovery. Added holders
+with a confirmed missing item are also isolated.
+
 ### Transitions
 
 ```text
@@ -2214,7 +2220,9 @@ Unchanged declines select snapshot-refresh, even with green gates. Missing
 identity is a safety refusal unless non-empty details prove only transient
 identity read failures; unknown/permanent declines retain refresh/recovery.
 Before returning an R11 pending-check wait without a daemon live gate, closure
-reads the current PR rollup once and re-evaluates the decision on the same head.
+reads the current PR rollup once and re-evaluates the CI and closer ownership
+evidence on the same head before repair reconciliation and snapshot re-arm.
+An empty live rollup needs the same knowledge-base proof as the initial read.
 R16 snapshot refreshes retain their decision reason in the closure result.
 Existing exact-head review, identity, eligibility and lease checks still
 authorize execution. Three settled

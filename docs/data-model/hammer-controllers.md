@@ -224,6 +224,7 @@ The supervisor uses the receipt to record an uncharged retry.
 | `socketPathDiagnostic` | Present with the socket outcome. Records the over-budget temp root and byte budget for setup refusals, or the allocated scratch path for runtime failures. |
 | `preexistingFailures` | Optional selected test files that failed or hung on the merge base as well. Present only when every failed file qualified, so the validation status is 0. |
 | `baseSha` | Merge-base SHA those files were replayed on, with `preexistingFailures` |
+| `validationSlot` | Optional admission receipt with `admission`, `waitSeconds`, and `slotCount` when the runtime reports its configured admission count. Zero indicates unmanaged admission. Runtime-unavailable and older receipts may omit the count. |
 | `checks` | Ordered records with check name, status and reason, plus local result or exit status when available |
 | `checks[].commandSha256` | SHA-256 of the selected command |
 | `checks[].manifest` / `manifestSha256` | Optional manifest path and digest for the authenticated check mapping |
@@ -231,9 +232,9 @@ The supervisor uses the receipt to record an uncharged retry.
 | `checks[].socketPathFault` | Optional flag set to `true` by the mirror when a single failed command's only nonblank output is a supported socket diagnostic. |
 | `checks[].localReason` | Optional local check reason. `harness-fault:socket-path` accompanies an inconclusive result when all failed mirror checks qualify for the socket stop. |
 | `checks[].failure` | Bounded test names and output for a failed check. A check interrupted before returning a verdict can retain failure evidence captured during execution. |
+| `checks[].cpuBudgets` | Per-command launch slot count (defaults to 1 if the admission count is absent or nonpositive), inherited `gomaxprocsDefault` when supplied by the runner, and the `priority` wrapper or `null`. Check commands can override the inherited default. |
 | `checks[].diagnostics` | Optional ordered diagnostics for a check that did not pass or was interrupted |
 | `checks[].diagnostics[].path` | Private combined stdout/stderr file beside the original validation receipt |
-| `checks[].cpuBudgets` | Per-command launch slot count, inherited `gomaxprocsDefault` when supplied by the runner, and the `priority` wrapper or `null`. Check commands can override the inherited default. |
 | `checks[].diagnostics[].limitBytes` | Maximum retained bytes per command, currently 4 MiB |
 | `checks[].diagnostics[].exitStatus` | Raw command result when observed |
 | `checks[].diagnostics[].truncated` / `unavailable` | Output exceeded the cap or the writer could not retain a complete bounded file |

@@ -6,8 +6,8 @@ Use the existing ordered Antigravity holder pool with a separate macOS user
 and keychain for the second Google account. Multi-holder readiness checks the
 owner's keychain before offering its seat and skips added holders with a
 confirmed missing keychain item. The owner check retries timeouts, isolates
-only on a confirmed missing item, and keeps the previous readiness for
-inconclusive results. Successful owner checks use the auth probe success TTL.
+only on a confirmed missing item, and preserves confirmed keychain isolation on
+inconclusive results while allowing cleared occupancy holds to recover. Successful owner checks use the auth probe success TTL.
 Existing holder attribution identifies the account used for each review pass.
 
 ## Interface changes

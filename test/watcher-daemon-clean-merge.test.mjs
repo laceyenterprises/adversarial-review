@@ -485,19 +485,22 @@ test('eligible daemon merge during recovery bypasses full closer capacity', asyn
   }
 });
 
-test('a trailer-only hammer head still goes to independent review', async t => {
+test('a trailer-only hammer head goes to independent review after its live checks settle', async t => {
   const rootDir = tempRoot();
   try {
     const reviewedHead = 'reviewed-trailer-head';
     const currentHead = 'current-trailer-head';
+    const base = baseArgs(rootDir);
+    const checks = base.candidate.statusCheckRollup;
+    let liveReads = 0;
     let seenOptions = null;
     const result = await maybeDispatchAmaClosureFor({
-      ...baseArgs(rootDir),
+      ...base,
       logger: { warn() {}, debug: message => {
         if (message.includes('hammer-head-ownership')) t.diagnostic(message);
       } },
       reviewStateRow: {
-        ...baseArgs(rootDir).reviewStateRow,
+        ...base.reviewStateRow,
         reviewer_head_sha: reviewedHead,
       },
       dispatchJob: {
@@ -507,10 +510,15 @@ test('a trailer-only hammer head still goes to independent review', async t => {
         nonBlockingFindingState: 'known',
       },
       candidate: {
-        ...baseArgs(rootDir).candidate,
+        ...base.candidate,
         headSha: currentHead,
+        statusCheckRollup: checks.map(check => ({ ...check, status: 'IN_PROGRESS', conclusion: undefined })),
       },
       currentRevisionRef: currentHead,
+      fetchCurrentPrStateImpl: async () => {
+        liveReads++;
+        return { state: 'OPEN', headSha: currentHead, statusCheckRollup: checks };
+      },
       fetchLatestHeadReviewBodiesImpl: async (_repo, _pr, head) => head === currentHead ? [] : [CLEAN_COMMENT_ONLY_REVIEW_BODY],
       runDaemonCleanMergeAttemptImpl: async () => ({
         disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
@@ -547,10 +555,12 @@ test('a trailer-only hammer head still goes to independent review', async t => {
       },
     });
 
+    assert.equal(liveReads, 1);
     assert.equal(result.reason, 'handed-to-review');
     assert.equal(result.nextAction.action, 'review');
     assert.equal(result.nextAction.head, currentHead);
     assert.equal(seenOptions, null);
+    assert.ok(!result.closerAuthoredStale.reasons.includes('ci-pending'));
     assert.equal(result.closerAuthoredStale.carryForward, false, 'ownership does not certify the stale verdict');
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
@@ -781,7 +791,7 @@ test('transient daemon gate-read failure without manual-close requirement does n
   }
 });
 
-for (const scenario of ['settled', 'pending', 'moved']) {
+for (const scenario of ['settled', 'pending', 'moved', 'empty-proven', 'empty-unknown', 'disabled']) {
   test(`closure samples pending checks once before deferral (${scenario})`, async t => {
     const rootDir = tempRoot();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
@@ -789,22 +799,33 @@ for (const scenario of ['settled', 'pending', 'moved']) {
     const pending = [{ name: 'unit', status: 'IN_PROGRESS', startedAt: '2026-12-24T22:15:00Z' }];
     const settled = [{ ...pending[0], status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-24T22:21:56Z' }];
     args.candidate.statusCheckRollup = pending;
-    let reads = 0;
+    const empty = scenario.startsWith('empty-');
+    if (empty) args.candidate.branchProtection.requiredContexts = [];
+    if (scenario === 'disabled') args.loadConfigImpl = loadAmaEnabledAutonomousDisabledConfig;
+    let reads = 0, proofReads = 0;
     const result = await maybeDispatchAmaClosureFor({
       ...args,
       now: () => Date.parse('2026-12-24T22:22:00Z'),
       fetchCurrentPrStateImpl: async () => {
         reads++;
         return { state: 'OPEN', headSha: scenario === 'moved' ? 'other-head' : args.currentRevisionRef,
-          statusCheckRollup: scenario === 'pending' ? pending : settled };
+          statusCheckRollup: empty ? [] : scenario === 'pending' ? pending : settled };
+      },
+      kbNoRequiredChecksImpl: async ({ head, base, fresh }) => {
+        proofReads++;
+        assert.deepEqual({ head, base, fresh }, { head: args.currentRevisionRef, base: 'main', fresh: true });
+        return scenario === 'empty-proven';
       },
       observeClosureWaitImpl: async () => ({ exhausted: false }),
       maybeDispatchAmaCloserImpl: async () => ({ dispatched: true }),
       runDaemonCleanMergeAttemptImpl: () => assert.fail('standing findings require the closer'),
     });
-    assert.equal(reads, 1);
-    if (scenario === 'settled') {
+    assert.equal(reads, scenario === 'disabled' ? 0 : 1);
+    assert.equal(proofReads, empty ? 1 : 0);
+    if (scenario === 'settled' || scenario === 'empty-proven') {
       assert.equal(result.nextAction.action, 'hammer');
+    } else if (scenario === 'disabled') {
+      assert.equal(result.nextAction.reason, 'merge-execution-disabled');
     } else {
       assert.equal(result.reason, 'pending-required-checks');
       assert.equal(result.nextAction.reason, 'checks-pending');

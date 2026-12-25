@@ -995,7 +995,7 @@ async function maybeDispatchAmaClosureForInner({
   }
   // NXA-02 observational shadow of this pass's final legacy owner; no effect.
   if (result?.closureOwner && closureOwnerSink.shadowInput) {
-    const { input, autonomousMergeExecutionEnabled, cfg } = closureOwnerSink.shadowInput;
+    const { input, autonomousMergeExecutionEnabled, cfg, checksRollup } = closureOwnerSink.shadowInput;
     const candidate = options.candidate || {};
     void shadowNextActionLater({ source: 'closure-orchestration', legacy: result.closureOwner,
       finalizationV1Action: result.daemonCleanMerge?.merged === true || result.reason === 'daemon-merged'
@@ -1005,7 +1005,7 @@ async function maybeDispatchAmaClosureForInner({
       evidence: () => closureOwnerShadowEvidence(input, {
         subjectKey: `${options.repoPath}#${options.prNumber}`, autonomousMergeExecutionEnabled, cfg,
         rootDir: options.rootDir || ROOT, observedAt: new Date(options.now ? options.now() : Date.now()).toISOString(),
-        checksRollup: candidate.statusCheckRollup, candidate, labels: options.labelNames }) });
+        checksRollup, candidate, labels: options.labelNames }) });
   }
   if (result && ownerProofFactsSink.value) result = { ...result, ownerProofFacts: ownerProofFactsSink.value };
   recordNotice(result);
@@ -1424,12 +1424,14 @@ async function dispatchAmaClosureFor({
   const requiredCiContexts = new Set(resolveRequiredCheckContextsFromCfg(cfg)
     .map(context => String(context).trim().toLowerCase()).filter(Boolean));
   const finalRoundKnown = commentOnlyFinalRoundRevisionRefs.length > 0;
-  const derivedCiFailedChecks = (reviewCycleExhausted || finalRoundKnown) && candidate?.headSha
+  const canRescueCiBlockedHead = (reviewCycleExhausted || finalRoundKnown) && candidate?.headSha
     && reviewStateRow?.review_status === 'ci-blocked'
-    && CI_BLOCKED_HAMMER_RESCUE_PREFIXES.some(prefix => String(reviewStateRow?.failure_message || '').startsWith(prefix))
-    ? summarizeExternalChecks(candidate.statusCheckRollup, { env, cfg: loadedConfig }).failedChecks
+    && CI_BLOCKED_HAMMER_RESCUE_PREFIXES.some(prefix => String(reviewStateRow?.failure_message || '').startsWith(prefix));
+  const readCiFailedChecks = rollup => canRescueCiBlockedHead
+    ? summarizeExternalChecks(rollup, { env, cfg: loadedConfig }).failedChecks
       .filter(check => requiredCiContexts.size === 0 || requiredCiContexts.has(String(check?.name || '').toLowerCase())) : [];
-  const ciBlockedHammerOwner = dispatchJob?.ciBlockedHammerOwner === true
+  let derivedCiFailedChecks = readCiFailedChecks(candidate?.statusCheckRollup);
+  let ciBlockedHammerOwner = dispatchJob?.ciBlockedHammerOwner === true
     || derivedCiFailedChecks.length > 0;
   // The prior automatic handoff still assigns a closer. A handoff derived
   // from launch-only charges cannot arm exhausted-cycle merge predicates.
@@ -1767,7 +1769,7 @@ async function dispatchAmaClosureFor({
 
   // STALECLOSER-03: the ONE closer-authored-stale rule. A live review on the
   // closer head (which reset `closerOnlyHeadDelta` above) supersedes it.
-  const closerAuthoredStale = closerAuthoredStaleEligible({
+  const evaluateCloserAuthoredStale = rollup => closerAuthoredStaleEligible({
     hammerHead,
     headProof: closerOnlyHeadDelta || closerHeadProof?.proven !== true
       ? closerHeadProof
@@ -1777,11 +1779,12 @@ async function dispatchAmaClosureFor({
       : String(gateSnapshot?.settledReview?.verdict || ''),
     blockingFindingState: gateSnapshot?.settledReview?.blockingFindingState,
     blockingFindingCount: gateSnapshot?.settledReview?.blockingFindingCount,
-    checksConclusion: classifyCheckRollup(candidate?.statusCheckRollup, {
+    checksConclusion: classifyCheckRollup(rollup, {
       requiredContexts: resolveRequiredCheckContextsFromCfg(cfg),
     }),
     mergeability: closureGateMergeability(mergeabilityForGate || {}),
   });
+  let closerAuthoredStale = evaluateCloserAuthoredStale(candidate?.statusCheckRollup);
   if (closerAuthoredStaleSink) closerAuthoredStaleSink.value = closerAuthoredStale;
   if (probeCloserAuthoredStale) {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, probe: true,
@@ -1952,14 +1955,16 @@ async function dispatchAmaClosureFor({
   }
   // KBCLOSE-01: a knowledge-base repository with no required checks and no head
   // checks has nothing to wait for. Only an otherwise-unknown rollup is read green.
-  const candidateRollup = candidate?.statusCheckRollup;
-  const noRequiredChecksProven = Array.isArray(candidateRollup) && candidateRollup.length === 0
-    // The rollup belongs to the candidate snapshot, which must identify its head.
-    && Boolean(currentPrHeadSha) && candidate.headSha === currentPrHeadSha
+  const proveNoRequiredChecks = async ({ statusCheckRollup, headSha, base, signal: proofSignal }) =>
+    Array.isArray(statusCheckRollup) && statusCheckRollup.length === 0
+    && Boolean(currentPrHeadSha) && headSha === currentPrHeadSha
     && !candidate?.branchProtection?.requiredContexts?.length
-    && summarizeChecksConclusion(candidateRollup, { env, cfg }) === null
-    && await kbNoRequiredChecksImpl({ repo: repoPath, base: candidate?.baseBranch || candidate?.baseRefName,
-      head: currentPrHeadSha, env, execFileImpl: execFileAsync, signal, logger, fresh: true });
+    && summarizeChecksConclusion(statusCheckRollup, { env, cfg }) === null
+    && await kbNoRequiredChecksImpl({ repo: repoPath, base, head: headSha,
+      env, execFileImpl: execFileAsync, signal: proofSignal, logger, fresh: true });
+  const candidateRollup = candidate?.statusCheckRollup;
+  let noRequiredChecksProven = await proveNoRequiredChecks({ statusCheckRollup: candidateRollup,
+    headSha: candidate?.headSha, base: candidate?.baseBranch || candidate?.baseRefName, signal });
   const prMetadata = {
     prNumber,
     headSha: currentPrHeadSha,
@@ -2213,6 +2218,58 @@ async function dispatchAmaClosureFor({
     ...(finalPublication ? { remediation: { ...shared.snapshot.observations.remediation?.value,
       finalPush: closureOwnerInput.finalPush } } : {}),
   }, passSnapshot);
+  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
+  const readDaemonHandoff = () => {
+    const execution = shared.snapshot.observations.progress?.value?.daemonExecution;
+    return execution?.handoffVerdict && !daemonHandoffExpired(shared.snapshot, execution) ? execution : null;
+  };
+  const handoffIdentity = { rootDir, repo: repoPath, prNumber };
+  const canUseDaemonForCiWait = () => !readDaemonHandoff() && wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
+    && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
+  // The daemon reads CI live on admission. When closure would defer without
+  // reaching it, sample the current head once before trusting pending evidence.
+  if (shared.decision.reason === 'checks-pending' && !canUseDaemonForCiWait()
+    && currentPrHeadSha && shared.decision.head === currentPrHeadSha && prMetadata.isOpen) {
+    try {
+      const live = await runCoexistenceOperation('refresh-pending-checks',
+        ({ signal: operationSignal }) => fetchCurrentPrStateImpl({
+          repo: repoPath, prNumber, logger, signal: operationSignal,
+        }), { timeoutMs: operationTimeoutMs ?? loadAwareTimeoutMs(30_000), parentSignal: signal,
+          operationTracker, logger, repoPath, prNumber });
+      if (live?.state === 'OPEN' && live.headSha === currentPrHeadSha
+        && Array.isArray(live.statusCheckRollup)) {
+        const rollup = live.statusCheckRollup;
+        noRequiredChecksProven = !live.isDraft && await proveNoRequiredChecks({ statusCheckRollup: rollup,
+          headSha: live.headSha, base: live.baseBranch || candidate?.baseBranch || candidate?.baseRefName, signal });
+        const conclusion = summarizeChecksConclusion(rollup, { env, cfg, noRequiredChecksProven });
+        candidate = { ...candidate, statusCheckRollup: rollup };
+        Object.assign(prMetadata, { statusCheckRollup: rollup, noRequiredChecksProven });
+        closerAuthoredStale = evaluateCloserAuthoredStale(rollup);
+        if (closerAuthoredStaleSink) closerAuthoredStaleSink.value = closerAuthoredStale;
+        derivedCiFailedChecks = readCiFailedChecks(rollup);
+        ciBlockedHammerOwner = dispatchJob?.ciBlockedHammerOwner === true || derivedCiFailedChecks.length > 0;
+        if (ciBlockedHammerOwner) {
+          reviewCycleExhausted = true;
+          reviewCycleKnown = true;
+          reviewState.reviewCycleExhausted = true;
+          closureOwnerInput.roundsLeft = false;
+        }
+        Object.assign(closureOwnerInput, { checks: conclusion, closerAuthoredStale, ciBlockedHammerOwner });
+        const progress = shared.snapshot.observations.progress?.value;
+        shared = reviseClosureNextAction(shared, {
+          checks: { ...shared.snapshot.observations.checks?.value, conclusion, rollup },
+          ...(closerOnlyHeadDelta ? { progress: { ...progress, closerAuthoredStale: {
+            decision: closerAuthoredStale.decision, carryForward: closerAuthoredStale.carryForward,
+            reviewedHead: closerAuthoredStale.reviewedHead, currentHead: closerAuthoredStale.currentHead,
+          } } } : {}),
+          ...(ciBlockedHammerOwner ? { remediation: { ...shared.snapshot.observations.remediation?.value, roundsLeft: false } } : {}),
+        }, passSnapshot);
+      }
+    } catch (error) {
+      throwIfAborted(signal);
+      logger?.warn?.(`[watcher] pending CI refresh failed for ${repoPath}#${prNumber}: ${error.message}`);
+    }
+  }
   shared = await reconcileRepairClosureDecision(shared, { rootDir, repo: repoPath, prNumber,
     now: now(), logger, signal, env, passSnapshot });
   const refreshIdentity = { rootDir, repo: repoPath, prNumber, headSha: currentPrHeadSha };
@@ -2226,37 +2283,7 @@ async function dispatchAmaClosureFor({
   if (pendingRefreshRearm && refreshedDaemon) {
     shared = reviseClosureNextAction(shared, { progress: refreshedDaemon.snapshot.observations.progress.value }, passSnapshot);
   }
-  const wouldUseDaemonPath = isDaemonMergeReviewAllowed(reviewState, cfg);
-  const recordedHandoff = shared.snapshot.observations.progress?.value?.daemonExecution;
-  let daemonHandoff = recordedHandoff?.handoffVerdict && !daemonHandoffExpired(shared.snapshot, recordedHandoff)
-    ? recordedHandoff : null;
-  const handoffIdentity = { rootDir, repo: repoPath, prNumber };
-  const canUseDaemonForCiWait = !daemonHandoff && wouldUseDaemonPath && !orphanRecovery?.fromDiscovery
-    && reviewState.headSha === currentPrHeadSha && String(candidate?.prState || '').toUpperCase() === 'OPEN';
-  // The daemon reads CI live on admission. When closure would defer without
-  // reaching it, sample the current head once before trusting pending evidence.
-  if (shared.decision.reason === 'checks-pending' && !canUseDaemonForCiWait
-    && currentPrHeadSha && shared.decision.head === currentPrHeadSha && prMetadata.isOpen) {
-    try {
-      const live = await runCoexistenceOperation('refresh-pending-checks',
-        ({ signal: operationSignal }) => fetchCurrentPrStateImpl({
-          repo: repoPath, prNumber, logger, signal: operationSignal,
-        }), { timeoutMs: operationTimeoutMs ?? loadAwareTimeoutMs(30_000), parentSignal: signal,
-          operationTracker, logger, repoPath, prNumber });
-      if (live?.state === 'OPEN' && live.headSha === currentPrHeadSha
-        && Array.isArray(live.statusCheckRollup)) {
-        const conclusion = summarizeChecksConclusion(live.statusCheckRollup, { env, cfg });
-        candidate = { ...candidate, statusCheckRollup: live.statusCheckRollup };
-        prMetadata.statusCheckRollup = live.statusCheckRollup;
-        shared = reviseClosureNextAction(shared, { checks: {
-          ...shared.snapshot.observations.checks?.value, conclusion, rollup: live.statusCheckRollup,
-        } }, passSnapshot);
-      }
-    } catch (error) {
-      throwIfAborted(signal);
-      logger?.warn?.(`[watcher] pending CI refresh failed for ${repoPath}#${prNumber}: ${error.message}`);
-    }
-  }
+  let daemonHandoff = readDaemonHandoff();
   if (daemonEntry?.state === 'queued') {
     throwIfAborted(signal);
     // Policy reads yield while the queue can start the attempt. Once it has
@@ -2268,7 +2295,7 @@ async function dispatchAmaClosureFor({
       const { action, actor } = shared.decision;
       const keepQueued = autonomousMergeExecutionEnabled && (
         (action === 'daemon-merge' && actor === 'daemon')
-        || (action === 'wait-for-CI' && canUseDaemonForCiWait && !orphanRecovery?.ownerProof)
+        || (action === 'wait-for-CI' && canUseDaemonForCiWait() && !orphanRecovery?.ownerProof)
       );
       if (keepQueued) return daemonWait('queued');
       daemonQueue.abort(daemonKey);
@@ -2287,7 +2314,8 @@ async function dispatchAmaClosureFor({
   let closureOwner = closureOwnerFromDecision(shared.decision);
   if (closureOwnerSink) closureOwnerSink.shared = shared;
   if (closureOwnerSink) closureOwnerSink.value = closureOwner;
-  if (closureOwnerSink) closureOwnerSink.shadowInput = { input: closureOwnerInput, autonomousMergeExecutionEnabled, cfg };
+  if (closureOwnerSink) closureOwnerSink.shadowInput = { input: closureOwnerInput,
+    autonomousMergeExecutionEnabled, cfg, checksRollup: candidate?.statusCheckRollup };
   if (shared.decision.action === 'done') {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, prTerminal: true,
       reason: shared.decision.reason }, { amaEnabled: true });
@@ -2543,7 +2571,7 @@ async function dispatchAmaClosureFor({
   // into a ceiling-repair dispatch. Reuse the shared decision and ordinary
   // bounded observer; an overdue report never consumes another round or refuses
   // later work. Every settled-head launch still runs the existing gates below.
-  if (shared.decision.action === 'wait-for-CI' && !canUseDaemonForCiWait) {
+  if (shared.decision.action === 'wait-for-CI' && !canUseDaemonForCiWait()) {
     const decision = shared.decision;
     closureOwner = closureOwnerFromDecision(decision);
     if (closureOwnerSink) closureOwnerSink.value = closureOwner;
@@ -2773,7 +2801,7 @@ async function dispatchAmaClosureFor({
   closureOwner = closureOwnerFromDecision(shared.decision);
   if (closureOwnerSink) closureOwnerSink.value = closureOwner;
   if (closureOwnerSink) closureOwnerSink.shadowInput = { input: { ...closureOwnerInput, attested: hamTerminalRemediationValidated },
-    autonomousMergeExecutionEnabled, cfg };
+    autonomousMergeExecutionEnabled, cfg, checksRollup: candidate?.statusCheckRollup };
 
   if (['review', 'remediate'].includes(shared.decision.action)) {
     const decision = shared.decision;

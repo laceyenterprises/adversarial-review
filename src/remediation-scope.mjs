@@ -140,9 +140,9 @@ async function addsCiSurface(git, previous, candidate, path) {
     delete fields.name;
     return fields;
   };
-  const execution = (value) => {
+  const execution = (value, { keepName = false } = {}) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    const fields = withoutName(value);
+    const fields = keepName ? { ...value } : withoutName(value);
     if (Array.isArray(fields.steps)) {
       fields.steps = fields.steps.map(step => step && typeof step === 'object' && !Array.isArray(step)
         ? withoutName(step) : step);
@@ -152,7 +152,7 @@ async function addsCiSurface(git, previous, candidate, path) {
   const workflowExecution = (value) => {
     const fields = execution(value);
     if (fields?.jobs && typeof fields.jobs === 'object' && !Array.isArray(fields.jobs)) {
-      fields.jobs = Object.fromEntries(Object.entries(fields.jobs).map(([id, job]) => [id, execution(job)]));
+      fields.jobs = Object.fromEntries(Object.entries(fields.jobs).map(([id, job]) => [id, execution(job, { keepName: true })]));
     }
     return fields;
   };

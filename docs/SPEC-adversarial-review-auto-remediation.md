@@ -789,8 +789,9 @@ present. In a multi-holder pool, readiness also checks the idle HQ owner's
 keychain item. The check uses the auth probe's bounded timeout retries and
 caches success for the configured auth probe success TTL (60 seconds by
 default). A confirmed missing item isolates the owner. An exhausted timeout
-retry or indeterminate result preserves the owner's readiness and logs a
-diagnostic. The single-holder owner path continues to use the preflight and
+retry or indeterminate result logs a diagnostic and preserves confirmed keychain
+isolation. A cleared occupancy hold no longer blocks the owner when the keychain
+result is inconclusive and the remaining readiness checks pass. The single-holder owner path continues to use the preflight and
 authenticated recovery without a readiness-time keychain check.
 
 The `agy` CLI can spawn a long-lived language-server descendant that inherits

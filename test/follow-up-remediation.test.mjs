@@ -9051,9 +9051,14 @@ test('a direct HQ dispatch persists the checkout selected within an aliased work
   const { replyPath } = prepareCanonicalReply(rootDir, claimed.job, { hqRoot: alias });
   const worker = { dispatchMode: 'hq', dispatchId: 'dispatch_fixture', workerClass: 'remediator-gemini' };
   await withHqRootEnv(alias, async () => {
-    const workspaceDir = await resolveHqWorkerWorkspace({ worker,
-      execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'queued', workspacePath: slot, repo: checkout }) }) });
-    assert.equal(workspaceDir, checkout);
+    const aliasedSlot = path.join(alias, 'workers', 'fixture-worker');
+    const aliasedCheckout = path.join(aliasedSlot, 'service');
+    for (const [workspacePath, repo] of [[aliasedSlot, checkout], [slot, aliasedCheckout]]) {
+      const selected = await resolveHqWorkerWorkspace({ worker,
+        execFileImpl: async () => ({ stdout: JSON.stringify({ status: 'queued', workspacePath, repo }) }) });
+      assert.equal(selected, repo);
+    }
+    const workspaceDir = checkout;
     const { job } = markFollowUpJobSpawned({ jobPath: claimed.jobPath, spawnedAt: '2026-04-21T10:01:00.000Z',
       worker: { ...worker, workspaceDir, workspaceRoot: path.dirname(workspaceDir), replyPath } });
     assert.equal(buildReconciliationPaths(rootDir, job).workspaceDir, checkout);

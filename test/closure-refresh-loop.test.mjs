@@ -159,10 +159,20 @@ test('a durable snapshot refresh waits, wakes once on expiry, then pages once ac
   const shared = pair({ mergeable: null, anchors: { postedAt: new Date(started).toISOString() } });
   const { budgetMs } = shared.decision.deadline;
   const wakes = [], pages = [];
+  const close = Database.prototype.close;
+  let lastClosed;
+  t.mock.method(Database.prototype, 'close', function () {
+    lastClosed = this;
+    return close.call(this);
+  });
   const observe = (elapsed, current = shared) => observeClosureRefreshLoop({ rootDir, repo: 'fixture/repo', prNumber: 17,
     shared: current, result: { reason: current.decision.reason, nextAction: current.decision }, now: started + elapsed,
     wakeImpl: wake => wakes.push(wake),
-    observeWaitImpl: wait => observeClosureWait({ ...wait, pageImpl: page => pages.push(page) }),
+    observeWaitImpl: wait => {
+      assert.match(lastClosed?.name || '', /ama-closure-waits/);
+      assert.equal(lastClosed.open, false);
+      return observeClosureWait({ ...wait, pageImpl: page => pages.push(page) });
+    },
   });
   for (const elapsed of [1, 2, budgetMs - 1]) {
     assert.deepEqual((await observe(elapsed)).nextAction, shared.decision);
@@ -175,6 +185,7 @@ test('a durable snapshot refresh waits, wakes once on expiry, then pages once ac
   assert.equal(retry.nextAction.deadline.anchorSource, 'durable');
   assert.deepEqual((await observe(2 * budgetMs - 1)).nextAction, retry.nextAction);
   assert.equal(pages.length, 0);
+  lastClosed = null;
   assert.equal((await observe(2 * budgetMs)).needsOperator, true);
   assert.equal((await observe(2 * budgetMs + 1)).reason, 'snapshot-refresh-deadline-exhausted');
   assert.deepEqual(wakes.map(wake => wake.headSha), [HEAD]);

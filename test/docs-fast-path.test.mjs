@@ -57,7 +57,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
   let postMergeRestReads = 0;
   const published = [], comparedRanges = [], daemonResults = [];
   let scenario = 'green';
-  let leaseClockOffset = 0;
+  let leaseClockOffset = 0, publishedBeforeAttempt = 0;
   const repoPath = 'example/docs-service';
   let prNumber = 2;
   const cfg = { enabled: true, strictMode: true, autonomousMergeExecutionEnabled: true,
@@ -65,8 +65,13 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
   const subject = { headSha: head, labels: [], state: 'open' };
   const runDaemonImpl = args => runDaemonCleanMergeAttempt({ ...args,
     env: { HQ_ROOT: rootDir }, logger: quiet,
-    acquireMergeLeaseImpl: options => acquireMergeLease({ ...options,
-      now: new Date(Date.parse(options.now) + leaseClockOffset).toISOString() }),
+    time: async (step, run) => step === 'tenure' ? null : run(),
+    acquireMergeLeaseImpl: options => {
+      assert.equal(published.length, publishedBeforeAttempt + 1);
+      assert.equal(published.at(-1), 'success', 'the real daemon publishes the waiver before acquiring the lease');
+      return acquireMergeLease({ ...options,
+        now: new Date(Date.parse(options.now) + leaseClockOffset).toISOString() });
+    },
     fetchRollupImpl: async () => { rollupReads++; return {
       headSha: scenario === 'moved' && rollupReads > 1 ? 'f'.repeat(40) : head,
       title: 'Document the service', body: '', state: merged > mergedBeforeAttempt ? 'MERGED' : 'OPEN', labels: [],
@@ -122,6 +127,7 @@ test('DOCSFASTPATH-01 merge uses the daemon lease, green exact head and recorded
       rollupReads = 0;
       postMergeRestReads = 0;
       mergedBeforeAttempt = merged;
+      publishedBeforeAttempt = published.length;
       const result = await runDaemonImpl(args);
       daemonResults.push(result);
       return result;

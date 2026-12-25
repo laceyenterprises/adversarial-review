@@ -4769,7 +4769,7 @@ function seatIdleSynthetic(source) {
     .replaceAll("name: 'adversarial-review'", "name: 'review-fixture'");
 }
 
-for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held']) {
+for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held', 'spawn-model-fallback-throw']) {
   test(`RETRIGGERDEDUP-01: real poll preserves same-head dedup and explicit intent (${mode})`, () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-explicit-intent-'));
     try {
@@ -4803,7 +4803,7 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
           "export function shouldPauseReviewerModel() { return { paused: Boolean(globalThis.explicitCredentialHold), reason: 'synthetic-credential-hold' }; }");
       loader = loader.replace('export async function load(url, context, nextLoad) {', `
         export async function load(url, context, nextLoad) {
-          if (${JSON.stringify(mode === 'spawn-model-fallback-held')} && url === ${JSON.stringify(fileUrl('src', 'reviewer-spawn-settle.mjs'))}) {
+          if (${JSON.stringify(mode.startsWith('spawn-model-fallback-'))} && url === ${JSON.stringify(fileUrl('src', 'reviewer-spawn-settle.mjs'))}) {
             const result = await nextLoad(url, context);
             result.source = String(result.source).replace('async function spawnReviewer(args = {}) {', \`
               async function spawnReviewer(args = {}) {
@@ -4812,6 +4812,7 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
                   args.onReviewerPgid({ pgid: null });
                   const reviewerSessionUuid = randomUUID();
                   args.onGeminiQuotaFallback({ reviewerModel: args.reviewerModel, reviewerSessionUuid, modelRefused: true });
+                  ${mode === 'spawn-model-fallback-throw' ? "throw new Error('synthetic replacement launch exception');" : ''}
                   const hold = { ok: false, failureClass: 'reviewer-account-held', reviewerSessionUuid };
                   args.onPostOperationSettled?.(hold);
                   return hold;
@@ -4888,7 +4889,7 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
             db.prepare("UPDATE reviewed_prs SET review_status='pending',reviewer_session_uuid=NULL WHERE pr_number=101").run();
             await pollOnce(octokit,pollOptions);
             assert.equal(spawns().length,1,'consumed request must never authorize a second dispatch');
-          } else if (${JSON.stringify(mode)} === 'spawn-model-fallback-held') {
+          } else if (${mode.startsWith('spawn-model-fallback-')}) {
             assert.equal(globalThis.primaryReviewRuns, 1);
             assert.equal(receipt().state, 'refused');
             assert.equal(receipt().reason, 'reviewer-dispatch-failed');
@@ -4938,6 +4939,8 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
           ...env, ...(['spawn-held-split', 'spawn-model-fallback-held'].includes(mode) ? { ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: 'true' } : {}),
         }), timeout: 30_000 });
       assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+      if (mode === 'spawn-model-fallback-held') assert.match(result.stderr, /Replacement reviewer.*reviewer-account-held/);
+      if (mode === 'spawn-model-fallback-throw') assert.match(result.stderr, /Replacement reviewer.*synthetic replacement launch exception/);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });
 }

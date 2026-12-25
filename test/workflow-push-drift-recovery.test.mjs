@@ -203,7 +203,7 @@ test('scope requires an exact finding for ordinary edits to an in-scope GitHub f
   const path = '.github/workflows/x.yml';
   const f = scopeRepository(t, { baseFiles: { 'feature.txt': 'base' },
     topicFiles: { [path]: 'name: Tests\njobs:\n  test:\n    steps:\n      - run: npm test\n' } });
-  f.writeFiles({ [path]: 'name: Unit tests\njobs:\n  test:\n    steps:\n      - run: npm test\n' });
+  f.writeFiles({ [path]: 'name: Unit tests\njobs:\n  test:\n    steps:\n      - name: Run unit tests\n        run: npm test\n' });
   f.git('commit', '-m', 'Rename workflow');
   const check = (citedPaths, blockingPaths = []) => observeRemediationScope({ git: args => f.git(...args),
     base: f.git('rev-parse', 'main'), originalHead: f.previousHead, candidate: f.git('rev-parse', 'HEAD'),
@@ -231,6 +231,7 @@ test('scope requires a blocking citation for job deletion, execution inputs and 
   const docker = 'name: Fixture\nruns:\n  using: docker\n  image: docker://alpine:3\n  args: [first]\n';
   const f = scopeRepository(t, { baseFiles: {}, topicFiles: { [workflow]: jobs, [action]: docker } });
   for (const [path, text] of [[workflow, 'jobs: {}\n'],
+    [workflow, jobs.replace('    runs-on:', '    name: New required context\n    runs-on:')],
     [workflow, jobs.replace('core.info("test")', 'core.info("changed")')],
     [workflow, jobs.replace('ubuntu-latest', 'ubuntu-24.04')],
     [action, docker.replace('alpine:3', 'alpine:3.21')], [action, docker.replace('first', 'second')]]) {

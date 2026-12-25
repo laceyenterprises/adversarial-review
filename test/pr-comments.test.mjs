@@ -1562,6 +1562,22 @@ test('findExistingRemediationComment finds the marker in a previously-posted com
   assert.equal(calls[0].args[0], 'api');
 });
 
+test('routed remediation marker lookup uses the caller timeout', async t => {
+  t.mock.method(githubOwnerTokens, 'routedOwner', () => 'rundix');
+  const env = { GHA_ADAPTER_BIN: '/fixture/github-adapter', GH_CODEX_REVIEWER_TOKEN: 'test-pat-codex' };
+  const result = await findExistingRemediationComment({
+    repo: 'rundix/rundix', prNumber: 7, marker: 'fixture-marker', reviewerLogin: 'codex-reviewer-lacey',
+    env, adapterEnv: env, timeoutMs: 4321, log: console,
+    execFileImpl: async (command, args, options) => {
+      assert.equal(command, env.GHA_ADAPTER_BIN);
+      assert.ok(args.includes('issue-comments'));
+      assert.equal(options.timeout, 4321);
+      return { stdout: JSON.stringify({ comments: [{ id: 2, body: 'fixture-marker' }] }) };
+    },
+  });
+  assert.equal(result.commentId, 2);
+});
+
 test('findExistingRemediationComment returns lookupFailed=lookup-timeout when gh times out', async () => {
   const result = await findExistingRemediationComment({
     repo: 'laceyenterprises/demo',

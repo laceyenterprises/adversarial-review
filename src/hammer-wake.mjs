@@ -276,7 +276,14 @@ function requestEligibleHammerWake({
           const deadline = prior.wakeDeadline || prior.nextAction?.deadline;
           const atMs = Date.parse(deadline?.at || '');
           if (!Number.isFinite(atMs) || nowMs < atMs) break;
-          if (decision.action === 'daemon-merge' && prior.nextAction?.action === 'daemon-merge') {
+          const anchoredMs = Date.parse(deadline?.anchoredAt || prior.observedAt || '');
+          const budgetMs = Number(deadline?.budgetMs) > 0 ? Number(deadline.budgetMs) : atMs - anchoredMs;
+          if (!Number.isFinite(budgetMs) || budgetMs <= 0) break;
+          const successorKey = `${wakeAttemptKey}:expiry:${createHash('sha256')
+            .update(`${identity.wakeAttemptKey}:${deadline.at}`).digest('hex')}`;
+          const successorPath = hammerWakeAuditPath(rootDir, { ...identity, wakeAttemptKey: successorKey });
+          const successor = readHammerWakeAudit(successorPath);
+          if (!successor && decision.action === 'daemon-merge' && prior.nextAction?.action === 'daemon-merge') {
             const audit = readAmaAuditEntry(hqRoot, identity.repo, identity.prNumber, identity.headSha);
             const requestedMs = Date.parse(prior.requestedAt || prior.observedAt || '');
             if (audit?.attempts?.some(attempt => attempt.path === 'daemon-merge'
@@ -287,9 +294,6 @@ function requestEligibleHammerWake({
               return finish();
             }
           }
-          const anchoredMs = Date.parse(deadline?.anchoredAt || prior.observedAt || '');
-          const budgetMs = Number(deadline?.budgetMs) > 0 ? Number(deadline.budgetMs) : atMs - anchoredMs;
-          if (!Number.isFinite(budgetMs) || budgetMs <= 0) break;
           if (renewals === HAMMER_WAKE_EXPIRY_RENEWALS) {
             outcome = 'duplicate';
             reason = 'wake-expiry-cap-reached';
@@ -299,12 +303,11 @@ function requestEligibleHammerWake({
           renewals += 1;
           supersedes = { wakeAttemptKey: identity.wakeAttemptKey, reason: 'expired-without-acting-closer',
             deadlineAt: deadline.at };
-          identity.wakeAttemptKey = `${wakeAttemptKey}:expiry:${createHash('sha256')
-            .update(`${identity.wakeAttemptKey}:${deadline.at}`).digest('hex')}`;
+          identity.wakeAttemptKey = successorKey;
           wakeDeadline = { at: new Date(nowMs + budgetMs).toISOString(),
             anchoredAt: new Date(nowMs).toISOString(), budgetMs, class: deadline.class };
-          auditPath = hammerWakeAuditPath(rootDir, identity);
-          prior = readHammerWakeAudit(auditPath);
+          auditPath = successorPath;
+          prior = successor;
         }
       }
       let retryOfLaunchRequestId = retryLaunch || null;

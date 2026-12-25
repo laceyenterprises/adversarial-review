@@ -28,6 +28,7 @@ import { appendAmaAuditAttempt } from '../src/ama/audit.mjs';
 import { __testables__ as daemonCleanMergeTestables } from '../src/daemon-clean-merge.mjs';
 import { hasOperatorApprovedOverride } from '../src/ama/eligibility.mjs';
 import { followUpJobFilePrefix } from '../src/follow-up-job-names.mjs';
+import { deriveNextActionSnapshot, nextAction } from '../src/pr-next-action.mjs';
 
 // Integration test for the MSM-03 wiring seam in `maybeDispatchAmaClosureFor`:
 // the daemon clean-merge attempt runs BEFORE the AMA closer dispatch, and any
@@ -874,6 +875,79 @@ for (const [detail, mergeable, expectedLeases] of [
     await queue.drain();
     assert.equal((await pass()).daemonCleanMerge?.disposition, DAEMON_MERGE_DISPOSITION.MERGED);
   }
+});
+
+test('same-head tenure decline lets review and findings take precedence over daemon recovery', () => {
+  const head = 'a'.repeat(40);
+  const reason = 'tenure-evidence-unavailable:tenure-build-identity-scope-denied';
+  const clean = { headSha: head, verdict: 'approved', blockingFindingState: 'known', blockingFindingCount: 0,
+    nonBlockingFindingState: 'known', nonBlockingFindingCount: 0 };
+  const observedAt = '2026-12-01T00:00:00Z';
+  const select = (reviews, { labels = [], progress = {} } = {}) => nextAction(deriveNextActionSnapshot({
+    subjectKey: 'acme/tenure#300', head, observedAt, anchors: { firstActionableAt: observedAt },
+    observations: {
+      pr: { state: 'OPEN', headSha: head, mergeable: 'MERGEABLE', labels },
+      checks: { rollup: [{ name: 'unit', status: 'COMPLETED', conclusion: 'SUCCESS' }] },
+      reviews, remediation: { roundsLeft: true },
+      leases: { closer: null }, launches: { closer: null },
+      progress: { daemonExecution: { headSha: head, reason }, ...progress },
+      policy: { autonomousMergeExecutionEnabled: true, strictMode: true,
+        operatorLogins: ['operator'], operatorLabelActorEnforcement: 'enforce' },
+    },
+  }));
+  const approval = { operatorApprovedEvidence: { applied: true, actor: 'operator',
+    observedRevisionRef: head, eventId: 'approval-1', observedAt } };
+  const missingVerdict = { ...clean, ...approval, verdict: null };
+  for (const [reviews, options, row, action] of [
+    [missingVerdict, {}, 'R13-review', 'review'],
+    [missingVerdict, { progress: { closerAuthoredStale: { currentHead: head, reviewedHead: head,
+      decision: 'rereview-exact-head' } } }, 'R13-review', 'review'],
+    [{ ...clean, attestation: 'invalid' }, {}, 'R13-review', 'review'],
+    [{ ...clean, verdict: 'request-changes', blockingFindingCount: 1 }, {}, 'R14-findings', 'remediate'],
+  ]) {
+    const decision = select(reviews, options);
+    assert.equal(decision.row, row);
+    assert.equal(decision.action, action);
+  }
+  assert.equal(select(clean).reason, reason);
+  assert.equal(select({ ...clean, ...approval }, { labels: ['operator-approved'] }).reason, reason);
+});
+
+test('tenure denial uses its own bounded wait and retries the daemon on a later pass', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const reason = 'tenure-evidence-unavailable:tenure-build-identity-scope-denied';
+  const pages = [];
+  const grantNotices = [];
+  const repoPath = 'acme/tenure-denial';
+  let available = false;
+  const pass = () => maybeDispatchAmaClosureFor({
+    ...baseArgs(rootDir),
+    repoPath,
+    logger: { log() {}, warn: message => {
+      if (message.includes('operator-action:grant-provenance-dispatch-read')) grantNotices.push(message);
+    } },
+    env: { AMA_CLOSURE_WAIT_BOUND_MS: '1' },
+    observeClosureWaitImpl: wait => {
+      assert.equal(wait.waitClass, 'tenure-evidence-unavailable');
+      return observeClosureWait({ ...wait, startedAt: wait.now - 60_000, pageImpl: message => pages.push(message) });
+    },
+    runDaemonCleanMergeAttemptImpl: async () => available
+      ? { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true, remoteMergedConfirmed: true }
+      : { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason },
+    maybeDispatchAmaCloserImpl: () => assert.fail('unreadable tenure cannot dispatch a closer'),
+  });
+  for (let passNumber = 0; passNumber < 4; passNumber++) {
+    const result = await pass();
+    assert.equal(result.nextAction.reason, reason);
+    assert.equal(result.snapshotRefreshRearm, undefined);
+  }
+  assert.equal(pages.length, 1);
+  assert.ok(pages[0].includes(reason));
+  assert.equal(grantNotices.length, 1);
+  assert.ok(grantNotices[0].includes(`add ${repoPath} to provenance_repositories`));
+  available = true;
+  assert.equal((await pass()).reason, 'daemon-merged');
 });
 
 test('permanent daemon failure reaches shared recovery without a manual-close page', async () => {

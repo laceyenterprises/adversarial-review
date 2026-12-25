@@ -23,7 +23,7 @@ import { isUnresolvedLaunchReference } from './launch-reference.mjs';
 import { classifyCheckRollup } from './checks-summary.mjs';
 import { hasOperatorApprovedOverride, SETTLED_SUCCESS_VERDICTS } from './ama/eligibility.mjs';
 import { isDaemonMergeReviewAllowed, isFullyCleanSettledReview, sameFullReviewHead } from './ama/daemon-merge.mjs';
-import { classifyDaemonDecline } from './ama/daemon-decline.mjs';
+import { classifyDaemonDecline, isTenureEvidenceDecline } from './ama/daemon-decline.mjs';
 import { launchRequestOwned, withLiveLaunchRetry } from './ama/launch-request-status.mjs';
 import { AMA_CLOSER_DISPATCHED_LEASE_RECLAIM_AGE_MS, AMA_CLOSER_PENDING_LEASE_RECLAIM_AGE_MS } from './ama/closer-lease.mjs';
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
@@ -725,6 +725,7 @@ function selectRow(facts, options = {}) {
   // Earlier ownership, stops, caps, structural and CI rows still take priority;
   // the executor revalidates the live approval under the same actor policy.
   if (approvedHead && !execution?.handoffVerdict) {
+    if (isTenureEvidenceDecline(execution?.reason)) return refresh(execution.reason);
     return { row: 'R13-approved-head', action: 'daemon-merge', actor: 'daemon', reason: 'clean-exact-head',
       deadlineKind: 'admission', queue: 'daemon' };
   }
@@ -768,6 +769,7 @@ function selectRow(facts, options = {}) {
   }
   // R15 re-proves every merge predicate, including uncomputed mergeability.
   if (execution && !['non-gate', 'retry'].includes(decline)) {
+    if (isTenureEvidenceDecline(execution.reason)) return refresh(execution.reason);
     if (execution.reason === 'merge-retry-budget-exhausted') {
       return { row: 'R08-retry', action: 'hammer', actor: 'hammer', reason: 'retry-no-merge',
         deadlineKind: 'admission', queue: 'dispatch' };

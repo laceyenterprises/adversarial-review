@@ -9,6 +9,18 @@ const PREFIX = 'tenure-independent-review:';
 const POST_FIX_PREFIX = 'post-fix-review:';
 const SHA = '[a-f0-9]{40}';
 
+const TENURE_READ_ERRORS = new Set([
+  'tenure-dispatch-context-unavailable', 'tenure-build-identity-unavailable',
+  'tenure-build-identity-scope-denied', 'tenure-build-launch-missing',
+  'tenure-build-launch-unavailable', 'tenure-head-provenance-unavailable',
+  'tenure-head-provenance-mismatch', 'tenure-stage-launch-unavailable',
+]);
+
+export function tenureReadRefusal(error) {
+  const code = TENURE_READ_ERRORS.has(error?.message) ? error.message : 'tenure-read-failed';
+  return `tenure-evidence-unavailable:${code}`;
+}
+
 // Read the stable PR opener, not the most recent remediation completion.
 // Missing fields on older launch producers mean untenured. Transport failures
 // are not evidence of an absent tenure.
@@ -28,6 +40,7 @@ export async function readPrTenure({ repo, prNumber, env = process.env,
   const identity = await readBuildIdentityImpl({ ...options, repo, prNumber, env });
   if (!identity?.ok) {
     if (['unconfirmed-pr-opener-provenance', 'worker-observation-inconclusive'].includes(identity?.reason)) return null;
+    if (identity?.reason === 'worker-observation-scope-denied') throw new Error('tenure-build-identity-scope-denied');
     throw new Error('tenure-build-identity-unavailable');
   }
   const opener = identity.rows?.[0];

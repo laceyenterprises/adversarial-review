@@ -35,7 +35,7 @@ import {
 import { registerSharedNextAction, resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import {
   classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, noticeDaemonProvenanceGrant,
-  NON_GATE_RETRY_LIMIT,
+  isTenureEvidenceDecline, NON_GATE_RETRY_LIMIT, TENURE_EVIDENCE_WAIT,
 } from './ama/daemon-decline.mjs';
 import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, hasSafetyRefusalIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
@@ -2553,6 +2553,7 @@ async function dispatchAmaClosureFor({
       const anchoredAt = Date.parse(decision.deadline?.anchoredAt || '');
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head, env,
         now: observedNow, startedAt: anchoredAt,
+        ...(isTenureEvidenceDecline(decision.reason) ? { waitClass: TENURE_EVIDENCE_WAIT } : {}),
         reason: `action=${decision.action} actor=${decision.actor} reason=${decision.reason} head=${decision.head} ageMs=${Math.max(0, observedNow - anchoredAt)}` });
     } catch (error) {
       logger?.warn?.(`[watcher] closeout observer delivery failed: ${error?.message || error}`);
@@ -2988,6 +2989,7 @@ async function dispatchAmaClosureFor({
     catch (error) { logger?.warn?.(`AMA closure-lag observation failed: ${error.message}`); }
   }
   let daemonFailedClosedHandoff = Boolean(daemonHandoff && shared.decision.reason === 'daemon-failed-closed');
+  if (!hammerOnlyRecovery) noticeDaemonProvenanceGrant(daemonCleanMerge, repoPath, logger);
   if (!hammerOnlyRecovery && daemonCleanMerge?.disposition && daemonCleanMerge.disposition !== DAEMON_MERGE_DISPOSITION.NOT_TAKEN) {
     const daemonHeadShort = String(gateSnapshot?.reviewedHeadSha || '').slice(0, 12);
     logger?.log?.(
@@ -2995,8 +2997,6 @@ async function dispatchAmaClosureFor({
         `@${daemonHeadShort}: ${daemonCleanMerge.reason}${formatAmaResultReasons(daemonCleanMerge)}` +
         (daemonCleanMerge.attempts ? ` (attempts=${daemonCleanMerge.attempts})` : ''),
     );
-
-    noticeDaemonProvenanceGrant(daemonCleanMerge, repoPath, logger);
 
     // The common decision owns handoff after live execution observations.
     // Safety refusals and unreadable evidence cannot be repair shortcuts.
@@ -3145,6 +3145,7 @@ async function dispatchAmaClosureFor({
     try {
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head,
         env, now: now(), startedAt: Date.parse(decision.deadline?.anchoredAt),
+        ...(isTenureEvidenceDecline(decision.reason) ? { waitClass: TENURE_EVIDENCE_WAIT } : {}),
         reason: `action=${decision.action} actor=${decision.actor} reason=${decision.reason} head=${decision.head}` });
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)

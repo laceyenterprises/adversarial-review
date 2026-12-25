@@ -43,6 +43,10 @@ daemon owns these databases. `CREATE TABLE IF NOT EXISTS` initializes
 
 ## Lifecycle and recovery
 
+`tenure-evidence-unavailable` records the daemon's specific tenure read failure
+in `reason`. The per-head latch covers changes in the error code and uses the
+ordinary bounded wait. These observations do not spend snapshot-refresh cycles.
+
 The optional `daemon_handoff` table stores one `execution` JSON receipt per PR
 with `headSha`, `reason`, `reasons`, `handoffVerdict`, and `handoffId`. Closure
 projects it into `progress.daemonExecution` until the head changes, a known

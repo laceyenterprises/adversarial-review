@@ -768,6 +768,31 @@ test('the backlog enrolls only advisories confirmed by the final review after a 
   assert.equal(db.prepare('SELECT count(*) AS count FROM review_findings').get().count, 2);
 });
 
+test('merge capture keeps the newest pass per reviewer family on the settling head', async t => {
+  const { db, rootDir, pass } = fixture(t);
+  const { captureReadyFindings } = await import('../src/findings-backlog.mjs');
+  const family = (p, name) => db.prepare('UPDATE reviewer_passes SET metadata_json=? WHERE pass_id=?')
+    .run(JSON.stringify({ reviewerAttribution: { family: name } }), p.pass_id);
+  const titled = title => body.replace('Explain the result', title);
+  family(pass(1, titled('Superseded Gemini finding')), 'gemini');
+  family(pass(3, titled('Other head finding'), 'b'.repeat(40)), 'claude');
+  const sharedFinding = body.slice(body.indexOf('- **Explain'), body.indexOf('## Verdict'));
+  const geminiBody = titled('Gemini finding').replace('## Verdict', sharedFinding + '## Verdict');
+  const newestGemini = pass(5, geminiBody);
+  family(newestGemini, 'gemini');
+  const settling = pass(6, body);
+  db.prepare('DELETE FROM review_findings WHERE pass_id IN (?,?)').run(newestGemini.pass_id, settling.pass_id);
+  const input = { rootDir, repo, prNumber: 7, headSha: head,
+    version: createHash('sha256').update(body).digest('hex'), count: 1 };
+  assert.throws(() => captureReadyFindings({ ...input, count: 3 }), /findings-capture-count-mismatch/);
+  assert.equal(captureReadyFindings(input), 2);
+  const titles = () => db.prepare(`SELECT f.title FROM finding_backlog b JOIN review_findings f USING(finding_id)
+    WHERE b.outcome IS NULL ORDER BY f.title`).pluck().all();
+  assert.deepEqual(titles(), ['Explain the result', 'Gemini finding']);
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+  assert.deepEqual(titles(), ['Explain the result', 'Gemini finding']);
+});
+
 test('FINDINGSBATCH-01 capture enrolls only the final review, deduplicates and survives reopen', async t => {
   const { db, rootDir, pass } = fixture(t);
   const { captureReadyFindings } = await import('../src/findings-backlog.mjs');

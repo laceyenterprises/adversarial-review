@@ -18,8 +18,7 @@ export function readCapturedPassForHead(db, { repo, prNumber, headSha }) {
     WHERE ${CAPTURED_PASS_FILTER} AND head_sha = ? ${CAPTURED_PASS_ORDER}`).get(repo, prNumber, headSha) || null;
 }
 
-// The newest captured pass on ANY head: the pass the findings backlog's candidates view reads, since
-// the final posted review replaces earlier passes, including earlier heads.
+// The newest captured pass on any head is the settling identity at the merge boundary.
 export function readLatestCapturedPass(db, { repo, prNumber }) {
   return db.prepare(`SELECT ${CAPTURED_PASS_COLUMNS} FROM reviewer_passes
     WHERE ${CAPTURED_PASS_FILTER} ${CAPTURED_PASS_ORDER}`).get(repo, prNumber) || null;

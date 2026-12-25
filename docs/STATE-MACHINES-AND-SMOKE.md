@@ -946,6 +946,9 @@ declared in `post-merge-verify.json`; see the [RCA](https://github.com/laceyente
 
 FINDINGSBATCH-02 retains non-blocking findings in the existing SQLite review
 store and cuts capped batches until all eligible open findings are assigned.
+The newest captured pass per reviewer family on the settling head supplies
+non-blocking findings. Later same-family passes supersede earlier findings,
+and identical content on the same head shares one backlog row.
 There is no per-area active or daily ceiling. Severity and age determine priority
 inside a batch. Each claim groups findings by repository and splits groups that
 exceed the batch size (FINDINGSCATCHUP-01).

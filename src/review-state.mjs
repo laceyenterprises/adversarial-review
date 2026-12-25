@@ -99,7 +99,7 @@ import {
  */
 const DEFAULT_BUSY_TIMEOUT_MS = 100;
 const DEFAULT_LIVE_PR_LOOKUP_TIMEOUT_MS = 15_000;
-const REVIEW_STATE_SCHEMA_VERSION = 11;
+const REVIEW_STATE_SCHEMA_VERSION = 12;
 const REVIEW_STATE_MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
 const execFileAsyncDefault = promisify(execFile);
 const REVIEW_STATE_TABLE_NAMES = new Set([

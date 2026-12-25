@@ -484,19 +484,22 @@ test('eligible daemon merge during recovery bypasses full closer capacity', asyn
   }
 });
 
-test('a trailer-only hammer head still goes to independent review', async t => {
+test('a trailer-only hammer head goes to independent review after its live checks settle', async t => {
   const rootDir = tempRoot();
   try {
     const reviewedHead = 'reviewed-trailer-head';
     const currentHead = 'current-trailer-head';
+    const base = baseArgs(rootDir);
+    const checks = base.candidate.statusCheckRollup;
+    let liveReads = 0;
     let seenOptions = null;
     const result = await maybeDispatchAmaClosureFor({
-      ...baseArgs(rootDir),
+      ...base,
       logger: { warn() {}, debug: message => {
         if (message.includes('hammer-head-ownership')) t.diagnostic(message);
       } },
       reviewStateRow: {
-        ...baseArgs(rootDir).reviewStateRow,
+        ...base.reviewStateRow,
         reviewer_head_sha: reviewedHead,
       },
       dispatchJob: {
@@ -506,10 +509,15 @@ test('a trailer-only hammer head still goes to independent review', async t => {
         nonBlockingFindingState: 'known',
       },
       candidate: {
-        ...baseArgs(rootDir).candidate,
+        ...base.candidate,
         headSha: currentHead,
+        statusCheckRollup: checks.map(check => ({ ...check, status: 'IN_PROGRESS', conclusion: undefined })),
       },
       currentRevisionRef: currentHead,
+      fetchCurrentPrStateImpl: async () => {
+        liveReads++;
+        return { state: 'OPEN', headSha: currentHead, statusCheckRollup: checks };
+      },
       fetchLatestHeadReviewBodiesImpl: async (_repo, _pr, head) => head === currentHead ? [] : [CLEAN_COMMENT_ONLY_REVIEW_BODY],
       runDaemonCleanMergeAttemptImpl: async () => ({
         disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN,
@@ -546,10 +554,12 @@ test('a trailer-only hammer head still goes to independent review', async t => {
       },
     });
 
+    assert.equal(liveReads, 1);
     assert.equal(result.reason, 'handed-to-review');
     assert.equal(result.nextAction.action, 'review');
     assert.equal(result.nextAction.head, currentHead);
     assert.equal(seenOptions, null);
+    assert.ok(!result.closerAuthoredStale.reasons.includes('ci-pending'));
     assert.equal(result.closerAuthoredStale.carryForward, false, 'ownership does not certify the stale verdict');
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });

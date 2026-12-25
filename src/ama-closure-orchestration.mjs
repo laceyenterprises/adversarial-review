@@ -995,7 +995,7 @@ async function maybeDispatchAmaClosureForInner({
   }
   // NXA-02 observational shadow of this pass's final legacy owner; no effect.
   if (result?.closureOwner && closureOwnerSink.shadowInput) {
-    const { input, autonomousMergeExecutionEnabled, cfg } = closureOwnerSink.shadowInput;
+    const { input, autonomousMergeExecutionEnabled, cfg, checksRollup } = closureOwnerSink.shadowInput;
     const candidate = options.candidate || {};
     void shadowNextActionLater({ source: 'closure-orchestration', legacy: result.closureOwner,
       finalizationV1Action: result.daemonCleanMerge?.merged === true || result.reason === 'daemon-merged'
@@ -1005,7 +1005,7 @@ async function maybeDispatchAmaClosureForInner({
       evidence: () => closureOwnerShadowEvidence(input, {
         subjectKey: `${options.repoPath}#${options.prNumber}`, autonomousMergeExecutionEnabled, cfg,
         rootDir: options.rootDir || ROOT, observedAt: new Date(options.now ? options.now() : Date.now()).toISOString(),
-        checksRollup: candidate.statusCheckRollup, candidate, labels: options.labelNames }) });
+        checksRollup, candidate, labels: options.labelNames }) });
   }
   if (result && ownerProofFactsSink.value) result = { ...result, ownerProofFacts: ownerProofFactsSink.value };
   recordNotice(result);
@@ -2314,7 +2314,8 @@ async function dispatchAmaClosureFor({
   let closureOwner = closureOwnerFromDecision(shared.decision);
   if (closureOwnerSink) closureOwnerSink.shared = shared;
   if (closureOwnerSink) closureOwnerSink.value = closureOwner;
-  if (closureOwnerSink) closureOwnerSink.shadowInput = { input: closureOwnerInput, autonomousMergeExecutionEnabled, cfg };
+  if (closureOwnerSink) closureOwnerSink.shadowInput = { input: closureOwnerInput,
+    autonomousMergeExecutionEnabled, cfg, checksRollup: candidate?.statusCheckRollup };
   if (shared.decision.action === 'done') {
     return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true, prTerminal: true,
       reason: shared.decision.reason }, { amaEnabled: true });
@@ -2799,7 +2800,7 @@ async function dispatchAmaClosureFor({
   closureOwner = closureOwnerFromDecision(shared.decision);
   if (closureOwnerSink) closureOwnerSink.value = closureOwner;
   if (closureOwnerSink) closureOwnerSink.shadowInput = { input: { ...closureOwnerInput, attested: hamTerminalRemediationValidated },
-    autonomousMergeExecutionEnabled, cfg };
+    autonomousMergeExecutionEnabled, cfg, checksRollup: candidate?.statusCheckRollup };
 
   if (['review', 'remediate'].includes(shared.decision.action)) {
     const decision = shared.decision;

@@ -1,9 +1,3 @@
-Multi-holder Antigravity readiness checks the idle HQ owner’s keychain. A
-confirmed missing item isolates the holder. Inconclusive results retain confirmed
-keychain isolation but allow cleared occupancy holds to recover. Acquisition
-continues to honor durable claims and authentication recovery. Added holders
-with a confirmed missing item are also isolated.
-
 Remediation closer priority hints terminate without dispatch for unmanaged
 repositories or missing PRs. Malformed JSON moves unchanged to the queue's
 `dead-letter/` directory and remains excluded after restart. Filesystem and
@@ -984,6 +978,12 @@ terminal status nor an expired heartbeat releases an execution slot. Durable
 claims, generation fencing and failure recovery are described in
 [data model](data-model/agy-holder-leases.md). Review-row and run-state status
 values and merge authority remain unchanged.
+
+Multi-holder Antigravity readiness checks the idle HQ owner’s keychain. A
+confirmed missing item isolates the holder. Inconclusive results retain confirmed
+keychain isolation but allow cleared occupancy holds to recover. Acquisition
+continues to honor durable claims and authentication recovery. Added holders
+with a confirmed missing item are also isolated.
 
 ### Transitions
 

@@ -45,6 +45,7 @@ import { observeClosureDecisionMismatch, observeClosureRefreshLoop, snapshotRefr
 import { closureOwnerShadowEvidence, shadowNextActionLater } from './pr-next-action-consumer.mjs';
 import { hostname } from 'node:os';
 import { OPERATOR_HOLD_LABELS } from './operator-hold-labels.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED, readHammerReviewPark } from './hammer-review-cycle-cap.mjs';
 import { isOrphanHeadReviewRequested } from './orphan-head-review-requested.mjs';
 import { recoverOrphan, isOrphanRecoveryWait, hasExactHeadReviewDecision, overdueNextAction } from './ama/orphan-watchdog.mjs';
 import { DISPUTE_REVIEW_REASON } from './remediation-dispute-handoff.mjs';
@@ -846,6 +847,11 @@ async function maybeDispatchAmaClosureForInner({
   const stopReason = fleetStopReason({ env: options.env || process.env });
   if (stopReason) return withAmaDispatchMetadata({ dispatched: false,
     skipMergeAgent: true, recoveryWait: true, reason: stopReason }, { amaEnabled: true });
+  if (readHammerReviewPark({ db: options.reviewStateDb, rootDir: options.rootDir || ROOT,
+    repo: options.repoPath, prNumber: options.prNumber })) {
+    return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+      needsOperator: true, reason: HAMMER_REVIEW_CYCLE_PARKED }, { amaEnabled: true });
+  }
   // STALECLOSER-03: every result for a stale head carries the shared
   // closer-authored-stale decision, so the orphan watchdog and rescue read the
   // closer's own answer.
@@ -1603,6 +1609,11 @@ async function dispatchAmaClosureFor({
                 headSha: settledReviewHeadSha, postFixReason: reason, context: {
                   headSha: settledReviewHeadSha, reviewedHead: originalReviewedHead, unavailable: true,
                 } }) });
+            if (result?.reason === HAMMER_REVIEW_CYCLE_PARKED) {
+              releaseQueuedDaemonOnEarlyExit();
+              return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
+                needsOperator: true, reason: HAMMER_REVIEW_CYCLE_PARKED }, { amaEnabled: true });
+            }
             if (result?.triggered === true || (result?.reviewRow?.pr_state === 'open'
               && result.reviewRow.revision_ref === settledReviewHeadSha
               && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(result.reviewRow.review_status))) {

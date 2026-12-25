@@ -9,6 +9,7 @@
       "schemaSurface": "src/explicit-review-intent.mjs",
       "relatedSchemaSurfaces": [
         "src/review-state.mjs",
+        "src/hammer-review-cycle-cap.mjs",
         "src/operator-label-review-wake.mjs",
         "src/pollonce-phases.mjs",
         "src/reviewed-head-dispatch-gate.mjs",
@@ -17,7 +18,7 @@
         "src/ama/primary-reversal-review.mjs"
       ],
       "owner": "watcher review dispatch",
-      "compatibility": "Nullable context_json stores head-bound removed or rewritten PR lines for independent review. Legacy context values remain readable. Only pending handoffs or aliases of the current pending request influence review routing. Pending intents never expire for capacity; expires_at is a load-scaled one-time waiting-notice threshold. Remediation-watch receipts follow ordinary admission and settle atomically with automatic closure or same-head restoration. Cycle-cap settlement rechecks the routed row snapshot; newer priority requests retain pending intent. Priority requests coalesce worker receipts at the same head while retaining the original threshold. Positively unstarted launches return their session-scoped intent to pending. Superseded bot review dismissal grants no merge authority."
+      "compatibility": "Nullable context_json stores head-bound removed or rewritten PR lines for independent review. Legacy context values remain readable. Only pending handoffs or aliases of the current pending request influence review routing. Pending intents never expire for capacity; expires_at is a load-scaled one-time waiting-notice threshold. Remediation-watch receipts follow ordinary admission and settle atomically with automatic closure or same-head restoration. Cycle-cap settlement rechecks the routed row snapshot; newer priority requests retain pending intent. Priority requests coalesce worker receipts at the same head while retaining the original threshold. Positively unstarted launches return their session-scoped intent to pending. Superseded bot review dismissal grants no merge authority. Hammer cycle parks reuse the table with state parked and remain active until an accepted operator retrigger sets settled_at."
     }
   ]
 }

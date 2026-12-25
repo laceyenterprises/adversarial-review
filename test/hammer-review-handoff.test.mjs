@@ -80,3 +80,56 @@ for (const dispatchHead of [headSha, oldHead]) {
     assert.equal(lease.lrqId, 'hammer-run');
   });
 }
+
+test('new hammer publications spend one PR budget until an operator re-arms it', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'hammer-cycle-cap-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const identity = { rootDir, repo: 'fixture/repo', prNumber: 218 };
+  const { queuePrimaryReversalReview, requestReviewRereview } = await import('../src/review-state.mjs');
+  const { HAMMER_REVIEW_CYCLE_PARKED, readHammerReviewPark } = await import('../src/hammer-review-cycle-cap.mjs');
+  const { maybeDispatchAmaCloser } = await import('../src/ama/dispatch-closer.mjs');
+  const { primaryReversalReviewContext, pendingPrimaryReversalReviewIntent } = await import('../src/explicit-review-intent.mjs');
+  const db = openReviewStateDb(rootDir);
+  t.after(() => db.close());
+  ensureReviewStateSchema(db);
+  db.prepare(`INSERT INTO reviewed_prs(repo, pr_number, reviewer, reviewed_at, pr_state,
+    review_status, reviewer_head_sha, revision_ref) VALUES (?,?,?,'2026-01-01','open','posted',?,?)`)
+    .run(identity.repo, identity.prNumber, 'codex', oldHead, oldHead);
+
+  const publish = sha => queuePrimaryReversalReview({ ...identity, headSha: sha,
+    context: { headSha: sha, unavailable: true } });
+  const recordVerdict = (sha, attempt) => {
+    db.prepare("UPDATE reviewed_prs SET review_status = 'posted', reviewer_head_sha = ?").run(sha);
+    db.prepare(`INSERT INTO reviewer_passes(repo, pr_number, attempt_number, reviewer_class,
+      pass_kind, started_at, status, verdict, head_sha, token_total)
+      VALUES (?, ?, ?, 'codex', 'rereview', '2026-01-01', 'completed', 'request-changes', ?, 1800000)`)
+      .run(identity.repo, identity.prNumber, attempt, sha);
+  };
+  assert.equal(publish(headSha).triggered, true);
+  assert.equal(publish(headSha).reason, 'explicit-review-request-pending');
+  recordVerdict(headSha, 1);
+  const second = 'c'.repeat(40);
+  assert.equal(publish(second).triggered, true);
+  recordVerdict(second, 2);
+  const third = 'd'.repeat(40);
+  const fourth = 'e'.repeat(40);
+  assert.equal(publish(third).reason, HAMMER_REVIEW_CYCLE_PARKED);
+  assert.equal(publish(fourth).reason, HAMMER_REVIEW_CYCLE_PARKED);
+  const park = readHammerReviewPark(identity);
+  assert.equal(park.head_sha, third);
+  assert.match(park.reason, /2 hammer-to-review cycles.*3600000 recorded reviewer tokens/);
+  assert.equal((await maybeDispatchAmaCloser({ dispatchContext: identity, cfg: { enabled: true },
+    execFileImpl: () => assert.fail('a parked PR must stop before GitHub reads') })).reason, HAMMER_REVIEW_CYCLE_PARKED);
+
+  const retrigger = operatorLabelAppliedAt => requestReviewRereview({ ...identity, targetRevisionRef: fourth,
+    explicitReviewRequest: { requestId: 'operator-label-fixture', actor: 'fixture-operator', operatorLabelAppliedAt } });
+  assert.equal(retrigger(null).reason, HAMMER_REVIEW_CYCLE_PARKED);
+  assert.equal(retrigger(park.requested_at).reason, HAMMER_REVIEW_CYCLE_PARKED);
+  const releaseAt = new Date(Date.parse(park.requested_at) + 1).toISOString();
+  assert.equal(retrigger(releaseAt).triggered, true);
+  assert.equal(readHammerReviewPark(identity), undefined);
+  assert.equal(primaryReversalReviewContext(
+    pendingPrimaryReversalReviewIntent(db, { ...identity, headSha: fourth }), fourth).reviewedHead, second);
+  recordVerdict(fourth, 3);
+  assert.equal(publish('f'.repeat(40)).triggered, true);
+});

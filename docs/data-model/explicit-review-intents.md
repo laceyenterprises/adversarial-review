@@ -16,7 +16,7 @@ review reset. Existing actor/provenance checks remain at request boundaries.
 | `repo`, `pr_number`, `request_id` | Primary key. Replaying the request cannot reset or dispatch it again. |
 | `head_sha`, `actor`, `requested_at` | Immutable request scope, requester and acceptance timestamp. |
 | `expires_at` | Legacy column name: acceptance plus a load-scaled waiting-notice threshold (900-second nominal, configurable with `ADVERSARIAL_REVIEW_REREVIEW_MAX_WAIT_SECONDS`; zero uses the nominal fallback). It never expires pending intent, including existing rows. |
-| `state` | `pending`, `consumed`, `refused`, or `coalesced`. |
+| `state` | `pending`, `consumed`, `refused`, `coalesced`, or `parked`. |
 | `settled_at`, `reason` | Consumption/refusal time and refusal reason; coalesced receipts name the original request in `reason`. |
 | `reviewer_session_uuid` | Consuming review claim, set only by the claim/head/session CAS. |
 | `notified_at` | Successful waiting/refusal notice delivery; null retains notification debt across restart. Settlement clears an earlier waiting receipt so the terminal notice can be delivered. |
@@ -104,3 +104,11 @@ published head. The receipt carries Git comparison facts into the independent
 review prompt, including when the review request coalesces on the same head.
 The existing claim CAS and head freshness checks apply. A spent receipt cannot
 queue a second pass. The posted exact-head verdict supplies review authority.
+
+A `hammer-review-cycle-cap` receipt uses state `parked` and remains active while
+`settled_at` is null. Its head identifies the refused publication for paging.
+Its scope is the PR, including later heads. The `reason` stores the prior handoff
+count, the applied cap and recorded reviewer tokens. An accepted operator
+retrigger writes the release time to `settled_at` and carries exact-head review
+context in its own pending receipt. Subsequent counts include
+only hammer handoff receipts accepted on or after that time.

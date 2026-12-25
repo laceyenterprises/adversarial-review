@@ -60,6 +60,7 @@ import { AMA_CLOSER_TERMINAL_LAUNCH_REQUEST_STATUSES, isTerminalLaunchRequestSta
 import { missingPhaseInputsOutcome } from './phase-inputs-recovery.mjs';
 import { probeOrphanOwnership, ownerlessBoundMs } from './orphan-watchdog.mjs';
 import { isOperatorHeld } from '../operator-hold-labels.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED, readHammerReviewPark } from '../hammer-review-cycle-cap.mjs';
 import { observeCloserBacklog } from './closure-lag.mjs';
 import { effectiveCloserCap, launchHoldsCloserCapacity, warnCloserFloor } from './closure-capacity.mjs';
 import {
@@ -4876,6 +4877,10 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
   try {
     throwIfAborted(args.signal);
     const terminalPr = isTerminalCloserPullRequest(args.prMetadata);
+    if (!terminalPr && readHammerReviewPark({ rootDir: dispatchContext?.rootDir || args.rootDir || SUBMODULE_ROOT,
+      repo: targetRepo, prNumber: targetPrNumber })) {
+      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: HAMMER_REVIEW_CYCLE_PARKED });
+    }
     const targetHead = args.prMetadata?.headSha || args.reviewState?.headSha
       || dispatchContext?.headSha || dispatchContext?.reviewedSha || args.headSha;
     if (args.cfg?.enabled && (!Number.isInteger(Number(targetPrNumber)) || Number(targetPrNumber) <= 0)) {
@@ -8270,6 +8275,9 @@ async function maybeDispatchAmaCloserAttempt({
   if (finalFixAllQueueOwner(rootDir, { repo, prNumber })) return noAmaDispatch({
     dispatched: false, skipMergeAgent: true, reason: 'final-fix-all-builder-owner',
   });
+  if (readHammerReviewPark({ rootDir, repo, prNumber })) {
+    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: HAMMER_REVIEW_CYCLE_PARKED });
+  }
   const dispatchIdempotencyKey = `ama-closer-${randomUUID()}`;
   if (queueCloser) {
     // Re-read after asynchronous eligibility/status work and under the existing

@@ -8,6 +8,7 @@ import { collectPrimaryReversalReview } from '../src/ama/primary-reversal-review
 import { readMergeAuthorityDomain } from '../src/ama/effective-policy.mjs';
 import { resolveHqRoot } from '../src/hq-root.mjs';
 import { postFixReviewReason } from '../src/pr-tenure.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED } from '../src/hammer-review-cycle-cap.mjs';
 
 function baselineValidationEvidence(runDir, headSha) {
   if (!runDir) return {};
@@ -58,7 +59,8 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
     ? postFixReviewReason(reviewedHead, headSha) : null;
   const request = queuePrimaryReversalReview({ rootDir, ...identity, postFixReason,
     context: context ?? { headSha, reviewedHead, unavailable: true } });
-  if (!request?.triggered) {
+  const parked = request?.reason === HAMMER_REVIEW_CYCLE_PARKED;
+  if (!request?.triggered && !parked) {
     const stateDb = openReviewStateDb(rootDir);
     let row;
     try { row = getReviewRow(stateDb, identity); } finally { stateDb.close(); }
@@ -74,7 +76,7 @@ async function handoffExactHead({ rootDir, repo, prNumber, headSha, reviewedHead
       launchRequestId: lrq, deliveryKey: `${PUBLISHED_AWAITING_EXACT_HEAD_REVIEW}:${lrq}`,
       ...baselineValidationEvidence(env.HAM_RUN_DIR, headSha) },
     metadata: { closureAuthority: 'ham-terminal-remediation' } });
-  return { outcome: 'exact-head-review-required', headSha };
+  return { outcome: parked ? HAMMER_REVIEW_CYCLE_PARKED : 'exact-head-review-required', headSha };
 }
 
 export { handoffExactHead };

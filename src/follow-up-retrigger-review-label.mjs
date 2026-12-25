@@ -530,6 +530,7 @@ export async function tryRetriggerReviewFromLabel({
   findAuditRow = findOperatorMutationAuditRow,
   rereviewImpl = requestReviewRereview,
   labelEvent = null,
+  operatorLabelAppliedAt = null,
   labelControlReason = null,
   inFlightRevisionRef = null,
   revisionRef = null,
@@ -643,7 +644,8 @@ export async function tryRetriggerReviewFromLabel({
         prNumber,
         requestedAt: now(),
         targetRevisionRef: normalizedRevisionRef,
-        explicitReviewRequest: { requestId: labelEventKey, actor: labelEventActor },
+        explicitReviewRequest: { requestId: labelEventKey, actor: labelEventActor,
+          ...(operatorLabelAppliedAt ? { operatorLabelAppliedAt } : {}) },
         reason,
       });
   } catch (err) {

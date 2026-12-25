@@ -1689,6 +1689,12 @@ including CI-cost authorization, use the existing snapshot-refresh blocker
 and page once after three unchanged settled cycles. Check watchdog receipts
 for open clean daemon decisions with admission deadlines more than an hour old.
 
+When closure would defer on pending CI without reaching the daemon's live gate,
+it samples the PR rollup once and reselects using the same classifier and exact
+head. The offline closure fixture covers settled checks, an in-progress check,
+and a moved head. A daemon snapshot-refresh wait retains its own reason in
+closure results.
+
 CLOSERREFRESHLOOP-01 retries explicit transient declines at the same head after
 changed live gate observations supersede transient execution evidence and
 current R15 predicates pass. Unchanged declines select snapshot-refresh. Missing

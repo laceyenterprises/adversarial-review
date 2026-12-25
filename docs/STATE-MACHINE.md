@@ -2213,6 +2213,9 @@ the transient execution observation and current clean-merge predicates pass.
 Unchanged declines select snapshot-refresh, even with green gates. Missing
 identity is a safety refusal unless non-empty details prove only transient
 identity read failures; unknown/permanent declines retain refresh/recovery.
+Before returning an R11 pending-check wait without a daemon live gate, closure
+reads the current PR rollup once and re-evaluates the decision on the same head.
+R16 snapshot refreshes retain their decision reason in the closure result.
 Existing exact-head review, identity, eligibility and lease checks still
 authorize execution. Three settled
 unchanged snapshot-refresh cycles persist a diagnostic blocker naming the decline

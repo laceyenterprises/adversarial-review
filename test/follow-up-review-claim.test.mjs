@@ -1,7 +1,7 @@
 // COMMENTCLOSE-01 item 5: one follow-up job per posted review.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -178,20 +178,43 @@ test('concurrent creators recovering one stale claim queue exactly one job', asy
     repo: REPO, prNumber: 7311, revisionRef: HEAD, digest, token: 'crashed', pid: 1, host: 'elsewhere',
     claimedAt: new Date(Date.now() - REVIEW_CLAIM_STALE_MS - 1_000).toISOString(),
   }));
-  const startAt = Date.now() + 750;
   const script = `
     import os from 'node:os';
+    import { once } from 'node:events';
     os.loadavg = () => [0, 0, 0];
     const { createFollowUpJob } = await import(${JSON.stringify(new URL('../src/follow-up-jobs.mjs', import.meta.url).href)});
     console.warn = () => {};
-    while (Date.now() < ${startAt}) {}
+    const start = once(process, 'message');
+    process.send({ ready: true });
+    await start;
     const result = createFollowUpJob({ rootDir: ${JSON.stringify(rootDir)}, ...${JSON.stringify(input())} });
-    process.stdout.write(JSON.stringify({ created: Boolean(result.jobPath), duplicateOf: result.duplicateOf ?? null }));
+    process.send({ created: Boolean(result.jobPath), duplicateOf: result.duplicateOf ?? null });
+    process.disconnect();
   `;
-  const results = await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve, reject) => {
-    execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 30_000 }, (err, stdout) => (
-      err ? reject(err) : resolve(JSON.parse(stdout))
-    ));
+  const children = Array.from({ length: 2 }, () => spawn(process.execPath,
+    ['--input-type=module', '-e', script], { timeout: 30_000, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+  t.after(() => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+  });
+  let ready = 0;
+  const results = await Promise.all(children.map(child => new Promise((resolve, reject) => {
+    let result;
+    child.on('message', message => {
+      if (message.ready) {
+        if (++ready === children.length) {
+          for (const worker of children) worker.send('start');
+        }
+      } else {
+        result = message;
+      }
+    });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => {
+      if (code === 0 && result) resolve(result);
+      else reject(new Error(`Claim fixture exited with ${signal || code}`));
+    });
   })));
   assert.equal(results.filter((result) => result.created).length, 1);
   assert.ok(results.filter((result) => !result.created).every((result) => result.duplicateOf?.status === 'pending'));

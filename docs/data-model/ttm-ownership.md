@@ -22,7 +22,8 @@ and clears it when ownership returns or the PR becomes terminal. Restarting the
 watcher retains the clock. No backdated PR age or TTM budget starts it.
 
 Resolution selects one owner in this precedence: operator hold label, live closer
-or remediator, bounded machine-checkable hold, actionable review lane. Completed
+or remediator, active repair epoch, bounded machine-checkable hold, actionable
+review lane, active closure CI wait. Completed
 review alone is not a promise to act next. The closer reader uses existing lease
 and dispatch exports, including launches keyed to an earlier head and terminal
 launch observations. Hold readers use the existing hammer-stop exports; input
@@ -34,11 +35,20 @@ observation/companion-merge timestamp. A normalization default based on the
 current read cannot establish or renew ownership of an unanchored legacy hold.
 Reasons name the declined lanes and hold gap.
 
+Closure CI ownership uses the current head's `bounded-wait` row in the closure
+wait store. The `wait-for-CI` action must name actor `ci`, be within the
+closure observer's load-aware bound, and have a qualifying observation from
+within one watcher interval plus two minutes. A different same-head wait
+supersedes the evidence immediately. When no other lane owns the PR, the next
+tracker observation starts the ordinary ownerless grace period. This evidence
+only applies to the ownerless clock and is read only when other lanes decline.
+
 After more than seven minutes without an owner (one ordinary five-minute watcher
 cadence plus two minutes), the existing TTM flag store records STUCK `ownerless`.
 Its event key includes the PR head. A merge-eligible terminal head uses a
-60-minute `terminal_but_unmerged` threshold with an owner, and the existing
-unowned threshold (10 minutes by default) without readable ownership. Flag
+60-minute `terminal_but_unmerged` threshold with a qualifying owner, and the
+existing unowned threshold (10 minutes by default) with closure CI wait ownership
+or without readable ownership. Flag
 details record the owner, reason and threshold.
 
 `ttm_stuck_pages` is keyed by `(repo, pr_number, head_sha)` and stores `paged_at`.

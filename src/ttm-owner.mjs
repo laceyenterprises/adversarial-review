@@ -2,6 +2,7 @@
 import { pendingRepairEpoch, repairOwnerProofOverdue, repairOwnerOperatorAction } from './repair-epochs.mjs';
 import { isOperatorHeld } from './operator-hold-labels.mjs';
 import { readAmaCloserLease, readAmaCloserDispatchLease } from './ama/closer-lease.mjs';
+import { readActiveClosureCiWait } from './ama/closure-wait.mjs';
 import { readAmaCloserDispatchRecordsForPR } from './ama/dispatch-record-read.mjs';
 import { readHammerStopForHead, readHammerStopHoldForHead } from './ama/hammer-stop-hold.mjs';
 import { listFollowUpJobsInDir } from './follow-up-jobs.mjs';
@@ -25,7 +26,7 @@ function holdDeclineReason(hold) {
 }
 
 /** Exactly one selected owner, or a diagnostic naming every declined lane. */
-export function resolveTtmOwner({ labels = [], review = {}, closers = [], holds = [], repairEpoch = null } = {}, nowIso) {
+export function resolveTtmOwner({ labels = [], review = {}, closers = [], holds = [], repairEpoch = null, closureCiWait = null } = {}, nowIso) {
   if (isOperatorHeld(labels)) return { owner: 'operator-hold', reason: 'operator hold label' };
   if (closers.some(closer => closer.live === true)) return { owner: 'live-closer', reason: 'non-terminal closer or remediator' };
   if (repairEpoch?.id && !repairEpoch.reviewHead && !repairEpoch.terminalAt) {
@@ -54,6 +55,7 @@ export function resolveTtmOwner({ labels = [], review = {}, closers = [], holds 
   if (review.live || (!review.suppressed && ['pending', 'pending-upstream', 'ci-blocked', 'reviewing'].includes(review.status))) {
     return { owner: 'review-lane', reason: `review ${review.status}` };
   }
+  if (closureCiWait) return { owner: 'closure-wait', reason: closureCiWait.reason };
   return { owner: null, reason: [
     review.suppressed ? `review suppressed: ${review.reason}` : `review declined: ${review.status || 'missing'}`,
     'no live closer',
@@ -105,7 +107,7 @@ function readState(db, row) {
   catch (error) { if (/no such table/.test(error.message)) return null; throw error; }
 }
 
-export function readTtmOwnerEvidence(rootDir, row, state, { hqRoot } = {}) {
+export function readTtmOwnerEvidence(rootDir, row, state, { hqRoot, env } = {}) {
   const headSha = row.headSha || state?.head_sha;
   const headState = state?.head_sha === headSha ? state : null;
   const identity = { repo: row.repo, prNumber: row.prNumber, headSha };
@@ -139,15 +141,20 @@ export function readTtmOwnerEvidence(rootDir, row, state, { hqRoot } = {}) {
     }
   }
   if (row.quotaResetAt) holds.push({ reason: 'review quota reset', releaseCondition: 'quota-reset-time', deadline: row.quotaResetAt });
-  return { labels: row.labels, closers, holds,
+  const evidence = { labels: row.labels, closers, holds,
     repairEpoch: rootDir ? pendingRepairEpoch(rootDir, identity) : null,
+    closureCiWait: null,
     review: { status: row.reviewStatus,
       live: row.reviewStatus === 'reviewing' && time(row.reviewerLeaseExpiresAt) > time(row.observedAt),
       suppressed: Boolean(headState?.review_suppressed) || row.reviewerLeaseExpiredMinutes != null,
       reason: headState?.review_reason || (row.reviewerLeaseExpiredMinutes != null ? 'reviewer-lease-expired' : null) } };
+  if (rootDir && !resolveTtmOwner(evidence, row.observedAt).owner) {
+    evidence.closureCiWait = readActiveClosureCiWait({ rootDir, ...identity }, time(row.observedAt), env);
+  }
+  return evidence;
 }
 
-export function attachTtmOwnership(db, rows, { observedAt, rootDir, hqRoot, readEvidence = readTtmOwnerEvidence }) {
+export function attachTtmOwnership(db, rows, { observedAt, rootDir, hqRoot, env, readEvidence = readTtmOwnerEvidence }) {
   return rows.map(row => {
     if (row.prState !== 'open' || row.mergedAt) return row;
     const state = readState(db, row);
@@ -155,7 +162,7 @@ export function attachTtmOwnership(db, rows, { observedAt, rootDir, hqRoot, read
     const headState = state?.head_sha === headSha ? state : null;
     let ownership;
     try {
-      ownership = resolveTtmOwner(readEvidence(rootDir, { ...row, headSha, observedAt }, headState, { hqRoot }), observedAt);
+      ownership = resolveTtmOwner(readEvidence(rootDir, { ...row, headSha, observedAt }, headState, { hqRoot, env }), observedAt);
     } catch (error) {
       // One unreadable local record must not swallow every other PR's STUCK
       // flags. Unknown evidence cannot prove ownership; report the gap.

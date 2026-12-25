@@ -2100,7 +2100,8 @@
         "reason",
         "paged",
         "last_paged",
-        "closer_revision"
+        "closer_revision",
+        "ci_observed_at"
       ],
       "recoveryCustodyTable": "recovery_custody(head TEXT PRIMARY KEY, attempts INTEGER NOT NULL, deadline TEXT, observed INTEGER NOT NULL, evidence TEXT NOT NULL)",
       "recoveryCustodyContract": "RECOVERYSTALL-01: each expired R04 execution re-reads exact-head lease and referenced launch/retry custody, revalidates the observed lease after yielding, and atomically increments durable attempts with deadline, observation time and last JSON evidence. Diagnostic only; directory/open/schema/write/close failures warn and return refreshed custody without a durable attempt record. Normal per-PR intent lock and lease CAS own retirement/replacement. No pruning. Pipeline health reads custody only after selecting its oldest 50 expired items; aggregates retain all entries.",

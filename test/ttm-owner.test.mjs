@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { observeClosureWait, readActiveClosureCiWait } from '../src/ama/closure-wait.mjs';
 import { resolveTtmOwner, observeTtmReviewLane, readTtmOwnerEvidence, pageTtmStuckFlags, createTtmStuckPageReadBudget } from '../src/ttm-owner.mjs';
 import { ensureReviewStateSchema, persistPRStateToMirror } from '../src/review-state.mjs';
 import { runTtmTrackerWatcherTick } from '../src/ttm-tracker.mjs';
@@ -61,6 +66,79 @@ function tick(db, minutes, options = {}) {
   return runTtmTrackerWatcherTick({ db, now: () => new Date(at(minutes)), env: {}, readLivePr: openPr,
     config: { baseBudgetMinutes: 1000, perRoundBudgetMinutes: 1000 }, logger: { log() {}, error() {} }, ...options });
 }
+
+for (const scenario of ['CI stops reporting', 'previous-head CI', 'snapshot refresh', 'tenure evidence unavailable']) {
+  test(`posted review stall paging with ${scenario}`, async t => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'ttm-closure-wait-'));
+    const db = fixture();
+    t.after(() => { db.close(); rmSync(rootDir, { recursive: true, force: true }); });
+    const repo = 'example/project', prNumber = 1;
+    db.prepare("UPDATE reviewed_prs SET review_status = 'posted'").run();
+    observeTtmReviewLane(db, { repo, prNumber, headSha: 'head-a', suppressed: false, observedAt: START });
+    const headSha = scenario === 'previous-head CI' ? 'head-old' : 'head-a';
+    const env = { AMA_CLOSURE_WAIT_BOUND_MS: String(30 * 60_000) };
+    const wait = { rootDir, repo, prNumber, headSha, now: Date.parse(START), env,
+      pageImpl: () => assert.fail('unexpected closure-wait alert') };
+    const ciWait = { ...wait, reason: `action=wait-for-CI actor=ci reason=checks-pending head=${headSha}` };
+    await observeClosureWait(ciWait);
+    const pages = [];
+    const options = { rootDir, hqRoot: rootDir, env,
+      deliverAlertFn: async (_, alert) => pages.push(alert.payload.flags.map(flag => flag.flagKind)) };
+    const ownerlessSince = db.prepare('SELECT ownerless_since FROM ttm_owner_state').pluck();
+    await tick(db, 0, options);
+    assert.equal(ownerlessSince.get(), headSha === 'head-a' ? null : START);
+    const expiryEnv = { AMA_CLOSURE_WAIT_BOUND_MS: '1' };
+    assert.equal(readActiveClosureCiWait(wait, Date.parse(at(1)), expiryEnv), null, 'closure budget expiry takes precedence over freshness');
+
+    let unownedAt = 0;
+    if (scenario === 'snapshot refresh') {
+      unownedAt = 2;
+      await observeClosureWait({ ...wait, now: Date.parse(at(unownedAt)), waitClass: 'snapshot-refresh',
+        reason: 'snapshot-refresh-no-progress: daemon:tenure-evidence-unavailable cycles=3' });
+    } else if (scenario === 'tenure evidence unavailable') {
+      unownedAt = 2;
+      await observeClosureWait({ ...wait, now: Date.parse(at(unownedAt)), waitClass: 'tenure-evidence-unavailable',
+        reason: `action=wait-for-CI actor=watcher reason=tenure-evidence-unavailable:tenure-build-identity-scope-denied head=${headSha}` });
+    } else if (scenario === 'CI stops reporting') {
+      const refreshed = await observeClosureWait({ ...ciWait, now: Date.parse(at(5)) });
+      assert.equal(refreshed.startedAt, Date.parse(START), 'renewing ownership preserves the paging budget anchor');
+      await tick(db, 8, options);
+      assert.equal(ownerlessSince.get(), null, 'fresh evidence retains ownership beyond the first observation window');
+      unownedAt = 13;
+    }
+    await tick(db, unownedAt, options);
+    assert.equal(ownerlessSince.get(), at(unownedAt));
+    await tick(db, unownedAt + 7, options);
+    assert.deepEqual(pages, []);
+    await tick(db, unownedAt + 8, options);
+    assert.deepEqual(pages, [['ownerless']]);
+  });
+}
+
+test('legacy CI rows grant ownership only after a fresh observation', async t => {
+  const identity = { rootDir: mkdtempSync(join(tmpdir(), 'ttm-legacy-ci-')), repo: 'example/project', prNumber: 1, headSha: 'head-a' };
+  t.after(() => rmSync(identity.rootDir, { recursive: true, force: true }));
+  const dir = join(identity.rootDir, 'data', 'ama-closure-waits');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${createHash('sha256').update('example/project#1').digest('hex')}.db`);
+  const reason = 'action=wait-for-CI actor=ci reason=checks-pending head=head-a';
+  const db = new Database(file);
+  db.exec('CREATE TABLE waits_by_class (head TEXT, class TEXT, started INTEGER NOT NULL, reason TEXT, paged INTEGER DEFAULT 0, PRIMARY KEY(head, class))');
+  db.prepare("INSERT INTO waits_by_class VALUES ('head-a', 'bounded-wait', ?, ?, 0)").run(Date.parse(START), reason);
+  db.close();
+
+  const now = Date.parse(at(1));
+  assert.equal(readActiveClosureCiWait(identity, now, {}), null);
+  const wait = await observeClosureWait({ ...identity, now, reason, env: {} });
+  assert.equal(wait.startedAt, Date.parse(START));
+  assert.deepEqual(readActiveClosureCiWait(identity, now, {}), { reason: 'wait-for-CI checks-pending' });
+
+  writeFileSync(file, 'invalid SQLite contents');
+  assert.throws(() => readActiveClosureCiWait(identity, now, {}), { code: 'SQLITE_NOTADB' });
+  const evidence = readTtmOwnerEvidence(identity.rootDir, { ...identity, reviewStatus: 'pending', observedAt: at(1) },
+    null, { hqRoot: identity.rootDir, env: {} });
+  assert.equal(resolveTtmOwner(evidence, at(1)).owner, 'review-lane');
+});
 
 test('a live merge suppresses a page computed from a stale open review row', async () => {
   const db = fixture();

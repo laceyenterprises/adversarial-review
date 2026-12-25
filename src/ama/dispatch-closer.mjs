@@ -22,7 +22,7 @@ import { COMPANION_PR_MISSING, HAMMER_CLOSER_FAULTS, UNREGISTERED_STOP_CODE } fr
 import { readLaunchWorldRefusal, worldRefusalLeaseOutcome } from './closer-head-pin.mjs';
 import { refundCloserSelfError } from './hammer-retry-cap.mjs';
 import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, classifyCloserOutcome,
-  closerInconclusiveNotice, closerInconclusiveRetryPolicy, evaluateCloserInconclusiveRetryGate,
+  auditedCloserHeadPark, closerInconclusiveNotice, closerInconclusiveRetryPolicy, evaluateCloserInconclusiveRetryGate,
   markCloserInconclusiveRetrySurfaced, readCloserInconclusiveRetries, recordCloserInconclusiveRetry,
 } from './closer-inconclusive-retry.mjs';
 import { repositoryObservationCache } from '../repository-state-cache.mjs';
@@ -570,7 +570,7 @@ async function gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, n
   const { wait, retryAfterMs, entry } = evaluateCloserInconclusiveRetryGate(
     readCloserInconclusiveRetries(rootDir, identity), { headSha, now });
   if (!entry) return null;
-  if (entry.attempt >= entry.surfaceAfterAttempts && !entry.surfacedAt) {
+  if (entry.reason !== UNREGISTERED_STOP_CODE && entry.attempt >= entry.surfaceAfterAttempts && !entry.surfacedAt) {
     try {
       await observeClosureWait({ rootDir, repo, prNumber, headSha, reason: closerInconclusiveNotice({ entry }),
         waitClass: CLOSER_INCONCLUSIVE_WAIT_CLASS, immediate: true, now: Date.parse(now),
@@ -5363,10 +5363,25 @@ async function maybeDispatchAmaCloserAttempt({
   let evidenceStopHold = null;
   let hammerStopRelease = null;
   if (prMetadata?.isOpen === true) {
+    const hqRoot = dispatchContext?.hqRoot || DEFAULT_HQ_ROOT;
+    const repo = dispatchContext?.repo;
+    const headSha = prMetadata.headSha;
+    let headAudit = null;
+    if (repo && headSha) {
+      try {
+        headAudit = readAmaAuditEntry(hqRoot, repo, prNumber, headSha);
+      } catch (err) {
+        logger?.warn?.(`[ama-closer] hammer stop audit unreadable for ${repo}#${prNumber}@${headSha.slice(0, 12)}: ${err?.message || err}`);
+      }
+    }
+    const headPark = auditedCloserHeadPark(headAudit, headSha);
+    if (headPark) return noAmaDispatch({ dispatched: false, skipMergeAgent: true,
+      reason: headPark, needsOperator: true });
     const stop = readHammerStopForHead({
-      hqRoot: dispatchContext?.hqRoot || DEFAULT_HQ_ROOT,
-      repo: dispatchContext?.repo, prNumber, headSha: prMetadata?.headSha,
+      hqRoot, repo, prNumber, headSha,
       reviewedSha: dispatchContext?.reviewedSha, logger,
+      readAuditImpl: (auditRoot, auditRepo, auditPr, auditHead) => auditHead === headSha
+        ? headAudit : readAmaAuditEntry(auditRoot, auditRepo, auditPr, auditHead),
     });
     try {
       rearmOperatorApprovedCloser(dispatchContext?.rootDir || SUBMODULE_ROOT,

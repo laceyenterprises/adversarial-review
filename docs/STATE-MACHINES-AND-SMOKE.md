@@ -1994,10 +1994,13 @@ For `companion-submodule-pr-missing`, the watcher exposes
 `waiting-on-companion` with the known dependency. A companion merge or movement
 from the first watcher-verified base gitlink releases ordinary closer admission
 with the original launch still charged. The offline `inconclusiveretry-01b`
-fixture verifies a mismatched audit anchor, one successor after either event,
-backoff from five to sixty minutes for repeated unregistered stops and a
-single operator notice for an unwritable retry record. After normal deployment,
-observe natural wait and release receipts and the next ordinary closer launch.
+fixture verifies a mismatched audit anchor and one successor after either event.
+It also verifies one retry per unregistered code on the same head, a hold after
+the second distinct launch reports that code, a fresh retry on head movement,
+and a single operator notice for an unwritable retry record. The registered
+`live-pack-operator-edit` refusal parks on the first audit. After normal
+deployment, observe natural wait and release receipts. A parked head should
+show no further hammer launches while its head is unchanged.
 
 Packaging stops and deferrals retain earlier deterministic hammer refusals until
 success. Packaging-only audit history also reasserts an unreleased persisted

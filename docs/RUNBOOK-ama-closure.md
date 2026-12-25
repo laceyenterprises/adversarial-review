@@ -5945,8 +5945,8 @@ controller setup, phase failures and edit-plan diagnostics. Registration
 documents a code's origin. MRQ-02: an unregistered but well-formed stop code is
 an `infrastructure` stop. The terminal audit records it as the registered
 `unregistered-stop-code` deferral (the original code in `originalReason` and
-`reasonDetail`), retried through the same owned retry as every other
-infrastructure stop, with no extra credit. `hammerStopOrigin()` emits one
+`reasonDetail`). Its first occurrence on a head uses the infrastructure retry
+path. A second launch reporting the same code parks that head. `hammerStopOrigin()` emits one
 `ama_closer.stop_code_unregistered` alert per code per UTC day. Its in-process
 deduplication cache clears when the UTC day changes, retaining only that day's
 keys; the alert outbox preserves durable `(code, day)` deduplication. Only a
@@ -6310,9 +6310,13 @@ Attempts below N retry on the next pass. From attempt N the delay doubles from
 the base up to the max, and one notice goes through the existing closure-wait
 page (`class=closer-inconclusive`, event `ama_closer.inconclusive_retry_surfaced`).
 An audited `unregistered-stop-code` enters this same owner from the ended
-infrastructure read-abort path. It waits from attempt one, doubling from five
-minutes to a maximum of sixty minutes by default. The notice still goes out at
-the configured attempt threshold.
+infrastructure read-abort path, with backoff starting on the first attempt.
+It skips the closure-wait notice and uses the existing alert deduplicated by
+code and UTC day.
+Two distinct launches reporting the same original code on one PR head park it
+as `unregistered-stop-code-repeated`. Diagnostic suffixes do not change the
+code. A new head permits a fresh retry. A registered `live-pack-operator-edit`
+parks the current head on the first stop. The operator supplies the live-pack edit.
 The record keeps the PR owned with its deadline. The former
 `closer-self-error-budget-exhausted` park is gone. When a correction-required
 closer fault ends the run before correction, its diagnostic last-phase receipt

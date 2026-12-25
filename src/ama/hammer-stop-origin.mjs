@@ -8,6 +8,7 @@ import { writeFileAtomic } from '../atomic-write.mjs';
 import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 
 export const COMPANION_PR_MISSING = 'companion-submodule-pr-missing';
+export const LIVE_PACK_OPERATOR_EDIT = 'live-pack-operator-edit';
 
 // CLOSERPROTECTED-01: red required checks whose repair lies in a protected
 // path outside the PR's diff. A closer may never edit that path, so another
@@ -135,6 +136,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'conflict-rebase-unfinished': 'world',
   'conflict-submodule-sync-failed': 'world',
   [COMPANION_PR_MISSING]: 'world',
+  [LIVE_PACK_OPERATOR_EDIT]: 'world',
   'checkout-failed': 'world',
   'builder-token-merge-refused': 'world',
   'live-head-moved-before-merge': 'world',

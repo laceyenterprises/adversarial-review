@@ -314,11 +314,13 @@ continue to accept their original result shape.
 
 `finding_backlog` references the existing finding records, retaining repository,
 PR, reviewed head, content hash, reviewer family and top-level cited path as its
-area (`_uncited` for absent paths). The final posted review is selected by capture
-time, end time, start time and pass ID, matching the captured-review resolver.
-A merge-state transition enrolls its non-blocking findings in the same SQLite
-transaction. Ready-to-merge capture additionally binds the exact head, body digest
-and parsed count; failure must defer the strict-off merge. Enrollment is
+area (`_uncited` for absent paths). The newest captured pass establishes the
+reviewed head. On that head, the newest captured pass per reviewer family
+supplies non-blocking findings, ordered by capture time, end time, start time
+and pass ID. The merge-state transition uses this same selection for enrollment
+and supersession. Ready-to-merge capture binds the settling pass to the exact
+head, body digest and caller count and checks candidate counts for each family
+before content deduplication. A mismatch defers the strict-off merge. Enrollment is
 idempotent across retries and duplicate passes on a head by repository, PR,
 head and content hash. Late finding inserts on an already merged PR also enroll.
 No historical full-corpus scan runs at deployment. Records are never pruned.

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { ensureReviewStateSchema, openReviewStateDb, REVIEW_STATE_SCHEMA_VERSION } from './review-state.mjs';
 import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
 import { findingBacklogMaxAgeMs } from './finding-backlog-window.mjs';
+import { parseReviewFindings } from './kernel/review-findings.mjs';
 import { persistReviewFindings } from './review-finding-records.mjs';
 import { readCapturedPassForHead, readLatestCapturedPass } from './captured-reviewer-pass.mjs';
 
@@ -97,10 +98,16 @@ export function resolveFindingsCaptureIdentity({ rootDir, repo, prNumber, headSh
 export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version, count, deferredFinding }) {
   const db = openReviewStateDb(rootDir);
   try {
+    if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
+      // Recheck under the write lock in case another process migrated after our read.
+      db.transaction(() => {
+        if (db.pragma('main.user_version', { simple: true }) < REVIEW_STATE_SCHEMA_VERSION) {
+          ensureReviewStateSchema(db);
+        }
+      }).immediate();
+    }
     return db.transaction(() => {
-      // The backlog's candidates are the PR's newest captured pass (the final posted review replaces
-      // earlier passes, including earlier heads), so that is the pass whose findings are persisted: it
-      // must be the one on `headSha`, or the capture would return success having stored nothing.
+      // The settling review must still be the PR's newest captured pass.
       const pass = readLatestCapturedPass(db, { repo, prNumber });
       if (!pass) throw capturePredicateError('no-captured-pass', { headSha, version }, { headSha: null, version: null });
       const foundVersion = sha256(pass.body_md);
@@ -133,6 +140,18 @@ export function captureReadyFindings({ rootDir, repo, prNumber, headSha, version
           .run(reason, repo, prNumber, headSha, finding.content_sha256).changes;
         if (!recorded) throw Error('findings-deferral-not-pending');
         return inserted;
+      }
+      const familyPasses = db.prepare(`SELECT pass_id,body_md FROM finding_backlog_passes
+        WHERE repo=? AND pr_number=? AND head_sha=?`).all(repo, prNumber, headSha);
+      const candidateCount = db.prepare(`SELECT count(*) n FROM finding_backlog_candidates c
+        JOIN review_findings f USING(finding_id) WHERE f.pass_id=?`);
+      if (candidateCount.get(pass.pass_id).n !== count) throw Error('findings-capture-count-mismatch');
+      for (const other of familyPasses) {
+        if (other.pass_id === pass.pass_id) continue;
+        persistReviewFindings(db, other.pass_id);
+        if (candidateCount.get(other.pass_id).n !== parseReviewFindings(other.body_md).nonBlocking.count) {
+          throw Error('findings-capture-count-mismatch');
+        }
       }
       return db.prepare(`INSERT OR IGNORE INTO finding_backlog
         (finding_id,repo,pr_number,head_sha,content_sha256,reviewer_family,area)

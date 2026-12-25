@@ -596,8 +596,8 @@ attempt and admission window. Its audit links the expired predecessor through
 `supersedes`; repeated calls dedupe the replacement until its deadline. Live,
 parked and unreadable launch/retry evidence retains custody. At most three
 successors are allowed for the same head and wake attempt. When the last
-window expires, `wake-expiry-cap-reached` pages through the existing
-deduplicated closure-wait path. Wakes only request
+window expires, `wake-expiry-cap-reached` keeps observing the original
+bounded wait through its own deduplicated closure-wait receipt. Wakes only request
 watcher attention; the closer's normal caps, leases and merge gates still apply.
 
 `hammer_wake.outcome=requested` acknowledges watcher delivery, not an HQ
@@ -2189,6 +2189,13 @@ and decline-detail ordering is canonical; older-head decline details are exclude
 Changed facts, head movement or a settled non-refresh outcome reset the count. Delivery failure retries with the
 existing receipt; successful pages dedupe per PR/head. No configuration, check
 or label is added. See the [storage contract](data-model/ama-closure-waits.md#snapshot-refresh-cycles-closerrefreshloop-01).
+
+An expired durable snapshot-refresh wait without same-head daemon execution
+starts a 60-second retry window for an eligible refresh or recovery-wait
+result. Closure retries failed watcher wake writes within that window. A
+settled non-refresh outcome clears the retry window for the current head.
+If the retry expires, closure reports `snapshot-refresh-deadline-exhausted`
+and pages once per head through closure-wait.
 
 After normal deployment, the runtime owner can inspect natural same-head
 recovery and, if one occurs, the no-progress blocker and page receipt. Offline

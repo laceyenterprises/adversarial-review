@@ -210,6 +210,28 @@ There is no new table, column or migration.
 
 ### Snapshot-refresh cycles (CLOSERREFRESHLOOP-01)
 
+For a durable snapshot-refresh wait without same-head daemon execution, an
+expired deadline starts one 60-second retry window for the current episode.
+The same per-PR database lazily creates `snapshot_refresh_retry`:
+
+| Column | SQLite definition | Meaning |
+| --- | --- | --- |
+| `head` | `TEXT PRIMARY KEY` | Exact PR head SHA. |
+| `started` | `INTEGER NOT NULL` | Start of the retry window in epoch milliseconds. |
+| `wake_requested` | `INTEGER NOT NULL DEFAULT 0` | Set to 1 once the watcher wake file is written successfully. |
+
+The retry anchor and wake receipt survive restart. Existing rows without
+`wake_requested` migrate as unconfirmed, preserving `started`. Failed wake
+writes are reattempted on subsequent passes within the window without
+extending its deadline. A settled non-refresh outcome deletes the current
+head's retry row. Background submissions preserve it. Other heads have
+independent rows, with no age-based pruning.
+
+At expiry, closure returns `snapshot-refresh-deadline-exhausted` and
+`needsOperator: true`. The matching `waits_by_class` class pages immediately
+through `observeClosureWait`, using its per-PR/head reservation and
+delivery-refund rules. Resetting the retry row preserves the page receipt.
+
 The same per-PR database also initializes `refresh_cycle` on observation. This
 additive table retains one row (`id INTEGER PRIMARY KEY CHECK(id=1)`) with
 `head TEXT NOT NULL`, `fingerprint TEXT NOT NULL` and `cycles INTEGER NOT NULL`.
@@ -222,7 +244,7 @@ reason and detail reasons are excluded for executions from older heads. The
 canonical encoding change can restart an existing counter once at deployment;
 it does not clear the independent successful page receipt.
 
-Each settled snapshot-refresh outcome increments the unchanged head/fingerprint
+Each settled snapshot-refresh outcome outside the deadline retry path increments the unchanged head/fingerprint
 count, capped at three. Head or fact changes replace the row with count one;
 a settled non-refresh outcome deletes it. Background queue submissions leave
 it untouched, so submission/settlement alternation cannot erase the debt.

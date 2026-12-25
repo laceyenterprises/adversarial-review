@@ -293,7 +293,8 @@ import {
 } from './reviewer-spawn-settle.mjs';
 import { maybeDispatchReviewerTimeoutExhaustedMergeAgent } from './reviewer-timeout-exhausted-dispatch.mjs';
 import { admitExhaustedHeadVerdict, claimWithExhaustedHeadMergeCustody, exhaustedHeadMergeCustodyDeferral,
-  isAutomaticClosureReviewRequested, isExhaustedHeadVerdictRequested, isRepairEpochReviewRequested } from './exhausted-head-verdict.mjs';
+  isAutomaticClosureReviewRequested, isExhaustedHeadVerdictRequested, isRepairEpochReviewRequested,
+  exhaustedHeadVerdictReason, isSystemExhaustedHeadVerdictRequested } from './exhausted-head-verdict.mjs';
 import { reconcileRepairOwner, bindRepairHead, repairReservationOwnsPr } from './repair-epochs.mjs';
 import { finalFixAllQueueOwner } from './ama/final-fix-all.mjs';
 import { refundReviewHarnessFault } from './review-harness-retry.mjs';
@@ -1065,6 +1066,29 @@ async function runReviewSubjectPhases(entry, ctx) {
       } catch (error) {
         console.warn(`[watcher] OWNERPROOF-01 review ownership probe deferred for ${repoPath} PR ${prNumber}: ${error.message}`);
       }
+      const exhaustedHoldEvent = 'exhausted_head_verdict_suppressed';
+      const exhaustedHoldKey = `operator-hold:${repoPath}#${prNumber}@${subject.headSha?.toLowerCase()}`;
+      const exhaustedHoldReason = 'exhausted-head-operator-hold';
+      const hasExhaustedHoldEvent = () => db.prepare(`SELECT 1 FROM review_latency_events
+        WHERE event_type = ? AND idempotency_key = ?`).get(exhaustedHoldEvent, exhaustedHoldKey);
+      const recordExhaustedHold = () => {
+        if (hasExhaustedHoldEvent()) return;
+        recordReviewLatencyEvent(db, {
+          repo: repoPath, prNumber, revisionRef: subject.headSha, eventType: exhaustedHoldEvent,
+          source: 'watcher', reason: exhaustedHoldReason, idempotencyKey: exhaustedHoldKey,
+        });
+      };
+      const exhaustedRoundBudget = (ledger, effectiveRoundBudget) => reviewCycleExhaustedFromRounds({
+        effectiveRoundBudget,
+        completedRemediationRounds: ledger.completedRoundsForPR,
+        completedRereviewRounds: countCompletedReviewerRereviewRounds({ db, rootDir: ROOT, repoPath, prNumber }),
+      });
+      const cycleCappedForVerdict = () => isReviewCycleCapRoutedToHammer({
+        db, repoPath, prNumber, reviewRow: existing, labelNames: prLabelNames,
+      });
+      const unclaimedVerdict = row => row?.rereview_requested_at && !['posted', 'reviewing'].includes(row.review_status);
+      const automaticExhaustedHead = row => unclaimedVerdict(row)
+        && isSystemExhaustedHeadVerdictRequested(row, subject.headSha) && !explicitIntentForHead();
       let holdReleaseId = null;
       let holdObservationFailed = false;
       const observeRelease = args => {
@@ -1107,6 +1131,9 @@ async function runReviewSubjectPhases(entry, ctx) {
           }
           const ledger = summarizePRRemediationLedger(ROOT, { repo: repoPath, prNumber });
           const budget = resolveRoundBudgetForJob({ linearTicketId, riskClass: ledger.latestRiskClass }, { rootDir: ROOT });
+          const effectiveRoundBudget = resolveMaxRemediationRounds({
+            roundBudget: budget.roundBudget, latestMaxRounds: ledger.latestMaxRounds,
+          });
           let route = holdReleaseRoute({ row: existing, headSha: subject.headSha, settled, candidate,
             roundsLeft: ledger.completedRoundsForPR < Math.max(budget.roundBudget, Number(ledger.latestMaxRounds) || 0),
             cycleCapped: isReviewCycleCapFailedRow(existing) || prLabelNames.includes('reviewer-cycle-cap-reached'),
@@ -1128,7 +1155,11 @@ async function runReviewSubjectPhases(entry, ctx) {
             route = { stage: 'review-failed', action: 'none' };
           }
           // CI-parked rows remain owned by the existing CI-admission path.
-          if (route.action === 'review' && ['posted', 'failed'].includes(existing?.review_status)) {
+          // The exhausted-head classifier must restore the verdict-only request.
+          if (route.action === 'review' && ['posted', 'failed'].includes(existing?.review_status)
+            && (effectiveDomainId !== CODE_PR_DOMAIN_ID
+              || existing.reviewer_head_sha?.toLowerCase() === subject.headSha?.toLowerCase()
+              || !(exhaustedRoundBudget(ledger, effectiveRoundBudget) || cycleCappedForVerdict()))) {
             requestReviewRereview({ rootDir: ROOT, db, repo: repoPath, prNumber,
               targetRevisionRef: subject.headSha, requestedAt: release.released_at, preserveBudgets: true,
               reason: `hold-release:${release.id}: current-head review stage unknown`,
@@ -1735,17 +1766,24 @@ async function runReviewSubjectPhases(entry, ctx) {
             execFileImpl: execFileAsync,
           })) : null;
       const finalRemediationCompleted = Boolean(integratedHandoff) || isCompletedFinalRemediationJob(finalRemediationPush);
-      if (effectiveDomainId === CODE_PR_DOMAIN_ID && (existing?.reviewer_head_sha || repairEpoch)
-        && existing?.reviewer_head_sha !== subject.headSha && !subject.terminal
+      const operatorHeldForVerdict = isOperatorHeld(subject.labelsKnown === false ? existing?.labels_json : prLabelNames);
+      const queuedVerdictHead = existing?.rereview_reason?.split(':').at(-1);
+      const movedVerdict = !repairEpoch && unclaimedVerdict(existing) && queuedVerdictHead?.toLowerCase() !== subject.headSha?.toLowerCase()
+        && existing.rereview_reason === exhaustedHeadVerdictReason(queuedVerdictHead);
+      // Queuing clears reviewer_head_sha. Use the delivered head when a parked
+      // verdict is superseded by another push.
+      const verdictSource = movedVerdict
+        ? readDeliveredHead() || existing.reviewer_head_sha : existing?.reviewer_head_sha;
+      const canAdmitExhaustedVerdict = effectiveDomainId === CODE_PR_DOMAIN_ID && (verdictSource || repairEpoch)
+        && verdictSource?.toLowerCase() !== subject.headSha?.toLowerCase() && !subject.terminal
         && !isExhaustedHeadVerdictRequested(existing, subject.headSha)
         && (repairEpoch ? !explicitIntentForHead() && !isExplicitOperatorReviewRetrigger(existing) : !pendingReviewIntent())
-        && !finalRemediationCompleted) {
+        && !finalRemediationCompleted;
+      // Once suppression is recorded, skip reclassification only while held.
+      let exhaustedVerdictHeld = canAdmitExhaustedVerdict && !repairEpoch
+        && operatorHeldForVerdict && hasExhaustedHoldEvent();
+      if (canAdmitExhaustedVerdict && !exhaustedVerdictHeld) {
         const { ledger, effectiveRoundBudget } = resolveRemediationBudget();
-        const exhausted = reviewCycleExhaustedFromRounds({
-          effectiveRoundBudget,
-          completedRemediationRounds: ledger.completedRoundsForPR,
-          completedRereviewRounds: countCompletedReviewerRereviewRounds({ db, rootDir: ROOT, repoPath, prNumber }),
-        });
         const loaded = loadConfigCached();
         const authority = resolveMergeAuthorityConfigFromDomain(loadDomainConfig(ROOT, effectiveDomainId),
           loaded.getMergeAuthorityConfig(), { fallbackSources: loaded.sources || {} });
@@ -1758,17 +1796,30 @@ async function runReviewSubjectPhases(entry, ctx) {
             repairEpoch,
             bindRepair: epoch => bindRepairHead({ rootDir: ROOT, repo: repoPath, prNumber,
               headSha: subject.headSha, epochId: epoch.id }),
-            exhausted: exhausted || isReviewCycleCapRoutedToHammer({ db, repoPath, prNumber, reviewRow: existing, labelNames: prLabelNames }),
-            headSha: subject.headSha, row: existing,
+            exhausted: exhaustedRoundBudget(ledger, effectiveRoundBudget) || cycleCappedForVerdict(),
+            headSha: subject.headSha, row: existing, reviewedHeadSha: verdictSource,
             countDelivered: () => countReviewCeilingUnits({ db, rootDir: ROOT, repoPath, prNumber, headSha: subject.headSha }),
             classifyCloser: resolveHeadCloserCommitSuppression,
-            request: args => requestReviewRereview({ rootDir: ROOT, db, repo: repoPath, prNumber, ...args }),
+            request: args => {
+              if (!repairEpoch && operatorHeldForVerdict) {
+                exhaustedVerdictHeld = true;
+                recordExhaustedHold();
+                return;
+              }
+              requestReviewRereview({ rootDir: ROOT, db, repo: repoPath, prNumber, ...args });
+            },
             readRow: () => stmtGetReviewRow.get(repoPath, prNumber),
           });
         } catch (error) {
           console.warn(`[watcher] exhausted-head verdict admission unresolved for ${repoPath}#${prNumber}: ${error?.message || error}`);
           return ['exhausted-head-verdict-unavailable', 'watcher'];
         }
+      }
+      const queuedVerdictHeld = operatorHeldForVerdict && automaticExhaustedHead(existing);
+      if (queuedVerdictHeld) recordExhaustedHold();
+      if (exhaustedVerdictHeld || queuedVerdictHeld || (operatorHeldForVerdict && movedVerdict && !explicitIntentForHead())) {
+        observeReviewLane({ suppressed: true, reason: exhaustedHoldReason });
+        return [exhaustedHoldReason, 'operator'];
       }
       const exhaustedHeadVerdict = isExhaustedHeadVerdictRequested(existing, subject.headSha);
       const cycleCapConfig = resolveReviewCycleCapConfig({
@@ -4085,6 +4136,15 @@ async function runReviewSubjectPhases(entry, ctx) {
             // Queue admission can outlive another watcher's timeout settlement.
             // Recheck the shared budget immediately before the single-claim CAS.
             const claimRow = stmtGetReviewRow.get(repoPath, prNumber);
+            const checkExhaustedHold = automaticExhaustedHead(claimRow);
+            if (checkExhaustedHold) {
+              const live = await readPreflight('freshness').catch(() => null);
+              if (live?.headRefOid === reviewerHeadSha && isOperatorHeld(live.labels) && !explicitIntentForHead()) {
+                recordExhaustedHold();
+                observeReviewLane({ suppressed: true, reason: exhaustedHoldReason });
+                return { dispatched: false, reason: exhaustedHoldReason };
+              }
+            }
             if (reviewerTimeoutBudget(readCascadeState(ROOT, { repo: repoPath, prNumber }), {
               headSha: reviewerHeadSha, row: claimRow,
             }).parked) return { dispatched: false, reason: REVIEWER_TIMEOUT_REPEATED_REASON };
@@ -4180,7 +4240,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 repoPath,
                 prNumber
               )).immediate;
-            const claimWithSnapshot = (holdReleaseId || reviewerPoolConfig.enabled) ? db.transaction(() => {
+            const claimWithSnapshot = (holdReleaseId || reviewerPoolConfig.enabled || checkExhaustedHold) ? db.transaction(() => {
               preClaimRow = stmtGetReviewRow.get(repoPath, prNumber);
               return claimReviewer();
             }).immediate : claimReviewer;
@@ -4203,7 +4263,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                     ? 'completed-final-remediation-closure' : null;
                 },
               }, row => {
-                if (holdReleaseId || reviewerPoolConfig.enabled) preClaimRow = row;
+                if (holdReleaseId || reviewerPoolConfig.enabled || checkExhaustedHold) preClaimRow = row;
                 return claimReviewer();
               });
             } else {
@@ -4361,13 +4421,21 @@ async function runReviewSubjectPhases(entry, ctx) {
                 persistPRStateToMirror(ROOT, { db, repo: repoPath, prNumber, prState: 'closed', closedAt: new Date().toISOString() });
                 return { dispatched: false, reason: 'pr-closed-before-spawn' };
               }
-              if (holdReleaseId && (!Array.isArray(freshPR.labels) || isOperatorHeld(freshPR.labels))) {
+              const heldBeforeSpawn = isOperatorHeld(freshPR.labels);
+              const exhaustedHoldBeforeSpawn = checkExhaustedHold && freshPR.headRefOid === reviewerHeadSha
+                && heldBeforeSpawn && !explicitIntentForHead();
+              if (exhaustedHoldBeforeSpawn || (holdReleaseId && (!Array.isArray(freshPR.labels) || heldBeforeSpawn))) {
                 // This claim never executed. Restore the complete pre-claim
                 // state for this exact session, without granting a retry.
-                if (isOperatorHeld(freshPR.labels)) observeHoldRelease({ db, repo: repoPath, prNumber,
+                if (holdReleaseId && heldBeforeSpawn) observeHoldRelease({ db, repo: repoPath, prNumber,
                   headSha: freshPR.headRefOid || subject.headSha, liveLabels: freshPR.labels });
                 releaseUnexecutedReviewClaim();
                 reviewerHeadDispatchLease.release(dispatchLeaseKey);
+                if (exhaustedHoldBeforeSpawn) {
+                  recordExhaustedHold();
+                  observeReviewLane({ suppressed: true, reason: exhaustedHoldReason });
+                  return { dispatched: false, reason: exhaustedHoldReason };
+                }
                 return { dispatched: false, reason: 'hold-reapplied-before-spawn' };
               }
               const freshHeadSha = freshPR.headRefOid || null;

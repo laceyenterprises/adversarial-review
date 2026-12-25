@@ -59,6 +59,10 @@ reported by `collectReviewLatencyReport`:
 - `cache_invalidated`
 - `fallback_route`
 - `review_mode_selected`
+- `exhausted_head_verdict_suppressed`
+
+`exhausted_head_verdict_suppressed` records an operator hold blocking an automatic
+verdict. The watcher deduplicates it by PR and head SHA at the `admission` stage.
 
 The `cache_*` and `fallback_route` event types are diagnostic events emitted by
 watcher hot-path instrumentation. They are durable so latency reports can show

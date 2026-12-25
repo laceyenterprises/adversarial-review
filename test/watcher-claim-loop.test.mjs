@@ -3644,6 +3644,57 @@ for (const mergeOwnsHead of [false, true]) test(
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
+for (const scenario of ['builder-push', 'already-queued', 'queued-head-moved', 'force-rereview']) test(
+  `held exhausted builder head: ${scenario}`, () => {
+    const head = 'b'.repeat(40);
+    runHoldReleaseRegression({
+      liveHead: head,
+      followUpJobsSource: DEFAULT_FOLLOW_UP_JOBS_SOURCE.replace('completedRoundsForPR: 0', 'completedRoundsForPR: 16'),
+      transformLoader: source => source.replaceAll('sha-happy-101', head),
+      setup: `
+        const head = '${head}', repo = 'laceyenterprises/adversarial-review';
+        const old = 'a'.repeat(40), now = new Date().toISOString();
+        const moved = '${scenario}' === 'queued-head-moved';
+        const queuedHead = moved ? 'c'.repeat(40) : head;
+        const reason = 'system-exhausted-head-verdict:' + queuedHead;
+        const queued = moved || '${scenario}' === 'already-queued';
+        globalThis.__holdReleaseLabels = ['no-merge-hold'];
+        globalThis.__watcherClaimLoopFreshHeads = { '101': head };
+        db.prepare(\`INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state,
+          review_status, review_attempts, labels_json, reviewer_head_sha, revision_ref, rereview_requested_at, rereview_reason)
+          VALUES (?,101,?,'claude','open',?,16,'["no-merge-hold"]',?,?,?,?)\`)
+          .run(repo, now, queued ? 'pending' : 'posted', queued ? null : old, queued ? queuedHead : old, queued ? now : null, queued ? reason : null);
+        if (moved) db.prepare(\`INSERT INTO reviewer_passes (repo, pr_number, attempt_number, reviewer_class,
+          pass_kind, started_at, ended_at, status, head_sha, gh_comment_id)
+          VALUES (?,101,16,'claude','rereview',?,?,'completed',?,'fixture-review')\`).run(repo, now, now, old);
+      `,
+      verify: `
+        const row = () => db.prepare('SELECT * FROM reviewed_prs WHERE pr_number=101').get();
+        const spawns = () => (globalThis.__watcherClaimLoopReviewerSpawns || []).filter(s => s.subjectContext.prNumber === 101);
+        assert.equal(row().rereview_reason, queued ? reason : null);
+        assert.equal(spawns().length, 0);
+        await pollOnce(octokit, pollOptions);
+        assert.equal(row().review_attempts, 16);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM review_latency_events WHERE revision_ref=? AND reason='exhausted-head-operator-hold'").get(head).n, 1);
+        const force = '${scenario}' === 'force-rereview';
+        if (force) {
+          const { requestReviewRereview } = await import(${JSON.stringify(fileUrl('src', 'review-state.mjs'))});
+          requestReviewRereview({ db, rootDir: ${JSON.stringify(REPO_ROOT)}, repo, prNumber: 101,
+            targetRevisionRef: head, preserveBudgets: true, reason: 'retrigger-review: fixture force-rereview',
+            explicitReviewRequest: { requestId: 'fixture-force', actor: 'fixture-operator' } });
+        } else {
+          globalThis.__holdReleaseLabels = [];
+        }
+        await pollOnce(octokit, pollOptions);
+        assert.equal(spawns().length, 1);
+        assert.equal(row().reviewer_head_sha, head);
+        if (!force) assert.equal(spawns()[0].subjectContext.verdictOnly, true);
+        await pollOnce(octokit, pollOptions);
+        assert.equal(spawns().length, 1);
+      `,
+    });
+  });
+
 for (const hadReview of [false, true]) test(`HOLDRELEASE-01: same-head release drives ${hadReview ? 're-review' : 'first review'} once through pollOnce`, () => {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-hold-release-'));
   try {
@@ -3789,7 +3840,7 @@ fi
 
 // Keep the real review-state CAS and pollOnce admission path; only external
 // surfaces and operator paging are fixture stubs.
-function runHoldReleaseRegression({ setup, verify, followUpJobsSource = DEFAULT_FOLLOW_UP_JOBS_SOURCE, held = false,
+function runHoldReleaseRegression({ setup, verify, liveHead = '', followUpJobsSource = DEFAULT_FOLLOW_UP_JOBS_SOURCE, held = false,
   transformLoader = source => source, transformRunner = source => source }) {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-release-regression-'));
   try {
@@ -3813,7 +3864,9 @@ function runHoldReleaseRegression({ setup, verify, followUpJobsSource = DEFAULT_
     const env = fixtureEnv(installGhFixture(tmp));
     writeFileSync(path.join(tmp, 'gh'), `#!/usr/bin/env bash
 if [[ "$1" == pr && "$2" == view ]]; then
-  printf '{"state":"OPEN","headRefOid":"sha-happy-%s","labels":${held ? '["no-merge-hold"]' : '[]'},"mergeable":"MERGEABLE","statusCheckRollup":[{"name":"fixture-ci","conclusion":"SUCCESS"}]}\\n' "$3"
+  printf '{"state":"OPEN","headRefOid":"${liveHead || 'sha-happy-%s'}","labels":${held ? '["no-merge-hold"]' : '[]'},"mergeable":"MERGEABLE","statusCheckRollup":[{"name":"fixture-ci","conclusion":"SUCCESS"}]}\\n' "$3"
+elif [[ "$1" == api && "$2" == repos/*/pulls/101 && -n '${liveHead}' ]]; then
+  printf '{"state":"open","changed_files":1,"head":{"sha":"${liveHead}"}}\\n'
 else
   printf '{"sha":"fixture","message":"Fixture commit"}\\n'
 fi

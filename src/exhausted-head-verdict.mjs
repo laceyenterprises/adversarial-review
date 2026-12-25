@@ -27,7 +27,7 @@ export function owesExhaustedHeadVerdict({ exhausted, headSha, reviewedHeadSha, 
 
 export const exhaustedHeadVerdictReason = headSha => `system-exhausted-head-verdict:${headSha}`;
 const REPAIR_HEAD_REASON = /^system-repair-epoch:repair-[a-f0-9-]+:([a-f0-9]{40})$/i;
-function isSystemExhaustedHeadVerdictRequested(row, headSha) {
+export function isSystemExhaustedHeadVerdictRequested(row, headSha) {
   // Subject identity backfill can clear revision_ref on a legacy queued row.
   // The exact SHA in the system marker still binds the request.
   return Boolean(headSha && row?.rereview_requested_at
@@ -96,17 +96,18 @@ export function claimWithExhaustedHeadMergeCustody({
 // later push away from, and back to, the same commit.
 export async function admitExhaustedHeadVerdict({ exhausted, headSha, row,
   countDelivered, classifyCloser, request, readRow, lifetimeExhausted = false,
+  reviewedHeadSha = row?.reviewer_head_sha,
   repairEpoch = null, bindRepair = null }) {
   // Code-PR revision references must survive the canonical SHA normalizer.
   // Refuse malformed input before mutating the review row.
   if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/i.test(headSha)) return row;
   if (isExhaustedHeadVerdictRequested(row, headSha)) return row;
   if ((!repairEpoch && (lifetimeExhausted || !exhausted)) || !headSha || !row
-    || row.reviewer_head_sha?.toLowerCase() === headSha.toLowerCase()
+    || reviewedHeadSha?.toLowerCase() === headSha.toLowerCase()
     || countDelivered() !== 0) return row;
   const closer = await classifyCloser();
   if (repairEpoch ? closer.suppressed : !owesExhaustedHeadVerdict({ exhausted, headSha,
-    reviewedHeadSha: row.reviewer_head_sha, closerAuthored: closer.suppressed })) return row;
+    reviewedHeadSha, closerAuthored: closer.suppressed })) return row;
   if (repairEpoch && !bindRepair?.(repairEpoch)) return row;
   request({ targetRevisionRef: headSha, reason: repairEpoch
     ? `system-repair-epoch:${repairEpoch.id}:${headSha}` : exhaustedHeadVerdictReason(headSha),

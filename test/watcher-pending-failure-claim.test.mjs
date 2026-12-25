@@ -208,7 +208,7 @@ function claimBindings(f, decision, head = HEAD) {
       // Before any CAS runs, the post-CAS re-read the diagnostic judges is the
       // captured row itself; claimAndFailureLog shadows this with a real re-read.
       ...decision, ...statements, current: f.read(), afterClaim: f.read(), tokenRefreshRecovery: decision.infraRecoveryClass === 'token-refresh-pending',
-      claimRow: f.read(), isRepairEpochReviewRequested, isCompletedFinalRemediationJob,
+      claimRow: f.read(), checkExhaustedHold: false, isRepairEpochReviewRequested, isCompletedFinalRemediationJob,
       repairFinalFixAllPending: () => false, readFinalRemediationPush: () => null, readDeliveredHead: () => null,
       effectiveDomainId: 'fixture', CODE_PR_DOMAIN_ID: 'code-pr',
       DAEMON_BOUNCE_FAILURE_CLASS, attemptAt: ATTEMPT_AT, reviewerSessionUuid: 'replacement-session',
@@ -260,7 +260,7 @@ test('the watcher pages and handles retrigger before running reviewer recovery f
   }
 });
 
-for (const mode of ['hold-release', 'pool']) {
+for (const mode of ['hold-release', 'pool', 'exhausted-head-hold']) {
   for (const defaultBaseBranch of [undefined, 'release']) {
     test(`${mode} custody claim refunds its transactional snapshot (base=${defaultBaseBranch || 'main'})`, () => {
       const rootDir = mkdtempSync(join(tmpdir(), 'custody-refund-'));
@@ -281,6 +281,7 @@ for (const mode of ['hold-release', 'pool']) {
           resolveMergeAuthorityConfigFromDomain: (_domain, config) => config,
           holdReleaseId: mode === 'hold-release' ? 'release-fixture' : null,
           reviewerPoolConfig: { enabled: mode === 'pool' },
+          checkExhaustedHold: mode === 'exhausted-head-hold',
           explicitIntentForHead: () => false,
           stmtGetReviewRow: { get() {
             assert.equal(f.db.inTransaction, true, 'snapshot is read inside the claim transaction');

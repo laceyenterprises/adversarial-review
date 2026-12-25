@@ -41,6 +41,7 @@ const EVENT_TYPES = Object.freeze([
   'cache_invalidated',
   'fallback_route',
   'review_mode_selected',
+  'exhausted_head_verdict_suppressed',
 ]);
 
 // RPL-08 review modes, in report order. `full` and `forced-full` are counted

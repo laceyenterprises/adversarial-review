@@ -1651,6 +1651,10 @@ combined unknown/stop evidence. Rollback uses source revision `4d06237c`.
 First live hammer observations for each earlier caller remain pending separate
 operator/SRE rollout evidence. This source change performs no live operation.
 
+A same-head daemon tenure read refusal selects a bounded `tenure-evidence-unavailable`
+wait. Its page includes the specific read error. The waiter uses the standard
+per-head page receipt. Later daemon attempts read tenure again.
+
 Finalization lane contention (`owner-operation-in-flight`, including a lane
 wait that expires) retains daemon ownership and spends no `nonGateRetries` or
 snapshot-refresh cycles. A fresh daemon selection during discovery reconciliation

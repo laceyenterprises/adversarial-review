@@ -12,6 +12,12 @@ const IDENTITY_READ_FAILURES = new Set([
   'head-attestation-chain-read-failed', 'build-completion-read-failed', 'identity-read-transient',
 ]);
 export const NON_GATE_RETRY_LIMIT = 3;
+export const TENURE_EVIDENCE_WAIT = 'tenure-evidence-unavailable';
+
+export function isTenureEvidenceDecline(reason) {
+  return typeof reason === 'string'
+    && (reason === TENURE_EVIDENCE_WAIT || reason.startsWith(`${TENURE_EVIDENCE_WAIT}:`));
+}
 
 // The one list of base declines that happen before merge is invoked. The
 // dependency-bot adjudicator imports it so both modules retry the same set.

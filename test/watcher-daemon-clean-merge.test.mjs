@@ -876,6 +876,35 @@ for (const [detail, mergeable, expectedLeases] of [
   }
 });
 
+test('tenure denial uses its own bounded wait and retries the daemon on a later pass', async t => {
+  const rootDir = tempRoot();
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const reason = 'tenure-evidence-unavailable:tenure-build-identity-scope-denied';
+  const pages = [];
+  let available = false;
+  const pass = () => maybeDispatchAmaClosureFor({
+    ...baseArgs(rootDir),
+    env: { AMA_CLOSURE_WAIT_BOUND_MS: '1' },
+    observeClosureWaitImpl: wait => {
+      assert.equal(wait.waitClass, 'tenure-evidence-unavailable');
+      return observeClosureWait({ ...wait, startedAt: wait.now - 60_000, pageImpl: message => pages.push(message) });
+    },
+    runDaemonCleanMergeAttemptImpl: async () => available
+      ? { disposition: DAEMON_MERGE_DISPOSITION.MERGED, merged: true, remoteMergedConfirmed: true }
+      : { disposition: DAEMON_MERGE_DISPOSITION.NOT_TAKEN, reason },
+    maybeDispatchAmaCloserImpl: () => assert.fail('unreadable tenure cannot dispatch a closer'),
+  });
+  for (let passNumber = 0; passNumber < 4; passNumber++) {
+    const result = await pass();
+    assert.equal(result.nextAction.reason, reason);
+    assert.equal(result.snapshotRefreshRearm, undefined);
+  }
+  assert.equal(pages.length, 1);
+  assert.ok(pages[0].includes(reason));
+  available = true;
+  assert.equal((await pass()).reason, 'daemon-merged');
+});
+
 test('permanent daemon failure reaches shared recovery without a manual-close page', async () => {
   const rootDir = tempRoot();
   try {

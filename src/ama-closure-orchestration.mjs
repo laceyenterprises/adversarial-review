@@ -35,7 +35,7 @@ import {
 import { registerSharedNextAction, resolveSharedNextAction } from './pr-next-action-shadow.mjs';
 import {
   classifyDaemonDecline, isDurableIdentityAbsence, isPreMergeBaseDecline, noticeDaemonProvenanceGrant,
-  NON_GATE_RETRY_LIMIT,
+  isTenureEvidenceDecline, NON_GATE_RETRY_LIMIT, TENURE_EVIDENCE_WAIT,
 } from './ama/daemon-decline.mjs';
 import { closureDecisionMismatchDetail, hammerDispatchMismatch, bindClosureNextAction, readClosureNextAction, observeClosureOwnership, closureOwnerFromDecision, hasClosureRecoveryIntent, hasHammerDispatchIntent, hasSafetyRefusalIntent, observeClosureResult, observeDaemonGate as reviseDaemonGate, observeDaemonResult, revalidateClosurePr, reconcileRepairClosureDecision, resolveClosureNextAction, reviseClosureNextAction } from './ama/closure-next-action.mjs';
 import { probeOrphanOwnership } from './ama/orphan-watchdog.mjs';
@@ -2553,6 +2553,7 @@ async function dispatchAmaClosureFor({
       const anchoredAt = Date.parse(decision.deadline?.anchoredAt || '');
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head, env,
         now: observedNow, startedAt: anchoredAt,
+        waitClass: isTenureEvidenceDecline(decision.reason) ? TENURE_EVIDENCE_WAIT : undefined,
         reason: `action=${decision.action} actor=${decision.actor} reason=${decision.reason} head=${decision.head} ageMs=${Math.max(0, observedNow - anchoredAt)}` });
     } catch (error) {
       logger?.warn?.(`[watcher] closeout observer delivery failed: ${error?.message || error}`);
@@ -3145,6 +3146,7 @@ async function dispatchAmaClosureFor({
     try {
       boundedWait = await observeWait({ rootDir, repo: repoPath, prNumber, headSha: decision.head,
         env, now: now(), startedAt: Date.parse(decision.deadline?.anchoredAt),
+        waitClass: isTenureEvidenceDecline(decision.reason) ? TENURE_EVIDENCE_WAIT : undefined,
         reason: `action=${decision.action} actor=${decision.actor} reason=${decision.reason} head=${decision.head}` });
     } catch (error) { logger?.warn?.(`[watcher] next-action observation failed: ${error.message}`); }
     const remediationJobRecovery = decision.action === 'remediate' && !hasLiveRemediationJob(shared.snapshot)

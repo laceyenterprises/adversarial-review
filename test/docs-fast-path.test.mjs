@@ -32,7 +32,8 @@ test('DOCSFASTPATH-01 classify every old and new path, cache revisions, reclassi
   assert.equal(calls, 2);
 });
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readPrTenure } from '../src/pr-tenure.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { maybeRunDocsFastPath } from '../src/docs-fast-path.mjs';
@@ -257,24 +258,52 @@ test('TENUREDOCSFAST-01 unreadable tenure defers without changing the docs gate 
     publishStatusImpl: async (_root, { decision }) => { statuses.push(decision); },
     fetchProtectionImpl: async () => ({}),
   };
-  const runWithUnavailableTenure = () => maybeRunDocsFastPath({ ...args,
+  const runWithUnavailableTenure = message => maybeRunDocsFastPath({ ...args,
     runDaemonImpl: options => runDaemonCleanMergeAttempt({ ...options,
       time: async (step, run) => {
         if (step !== 'tenure') return run();
-        throw new Error('synthetic tenure outage');
+        throw new Error(message);
       },
       acquireMergeLeaseImpl: async () => assert.fail('unreadable tenure must stop before lease acquisition'),
     }),
   });
-  assert.equal(await runWithUnavailableTenure(), 'tenure-evidence-unavailable');
+  for (const code of [
+    'tenure-dispatch-context-unavailable', 'tenure-build-identity-unavailable',
+    'tenure-build-identity-scope-denied', 'tenure-build-launch-missing',
+    'tenure-build-launch-unavailable', 'tenure-head-provenance-unavailable',
+    'tenure-head-provenance-mismatch', 'tenure-stage-launch-unavailable',
+  ]) assert.equal(await runWithUnavailableTenure(code), `tenure-evidence-unavailable:${code}`);
   assert.deepEqual(statuses, []);
 
   await maybeRunDocsFastPath({ ...args, runDaemonImpl: async ({ publishDocsWaiver }) => {
     await publishDocsWaiver();
   } });
-  assert.equal(await runWithUnavailableTenure(), 'tenure-evidence-unavailable');
+  assert.equal(await runWithUnavailableTenure('synthetic tenure outage'), 'tenure-evidence-unavailable:tenure-read-failed');
   assert.deepEqual(statuses.map(({ state, reason }) => ({ state, reason })),
     [{ state: 'success', reason: 'docs-fast-path' }]);
+});
+
+test('tenure reads separate cross-repository scope denial, legacy openers and transport failure', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'tenure-opener-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const config = join(rootDir, 'config.yaml');
+  writeFileSync(config, 'version: 1\nworker_pool:\n  tenure:\n    enabled: true\n');
+  const opener = { launch_request_id: 'fixture-opener', worker_class: 'codex' };
+  let identity = { ok: false, reason: 'worker-observation-scope-denied' };
+  let launch = { ok: false, reason: 'dispatch-read-unavailable', transient: true };
+  const read = () => readPrTenure({ repo: 'example/foreign', prNumber: 764,
+    env: { AGENT_OS_CONFIG_PATH: config }, readBuildIdentityImpl: async () => identity,
+    readLaunchesImpl: async selector => {
+      assert.deepEqual(selector.launch_request_ids, [opener.launch_request_id]);
+      return launch;
+    } });
+  await assert.rejects(read, { message: 'tenure-build-identity-scope-denied' });
+  identity = { ok: true, rows: [opener] };
+  await assert.rejects(read, { message: 'tenure-build-launch-unavailable' });
+  launch = { ok: true, rows: [opener] };
+  assert.equal(await read(), null);
+  launch.rows = [{ ...opener, tenureId: 'fixture-tenure' }];
+  assert.equal((await read()).tenureId, 'fixture-tenure');
 });
 
 test('DOCSFASTPATH-01 prior waiver is withdrawn before admission hands an explicit request to review', async () => {

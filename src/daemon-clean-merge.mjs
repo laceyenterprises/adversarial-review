@@ -1,4 +1,4 @@
-import { readPrTenure } from './pr-tenure.mjs';
+import { readPrTenure, tenureReadRefusal } from './pr-tenure.mjs';
 import { queueAdmissionCallback } from './finalization/queue-closer.mjs';
 import { routeFinalizationWriter } from './finalization/queue-routing-boundary.mjs';
 import { captureReadyFindings, resolveFindingsCaptureIdentity } from './findings-backlog.mjs';
@@ -450,13 +450,13 @@ async function runDaemonCleanMergeAttemptInner({
     return NOT_TAKEN('stale-review-head', { reasons: ['stale-review-head'], exactHeadReview: true });
   }
   try {
-    if (await time('tenure', () => readPrTenure({ repo: repoPath, prNumber, rootDir, env }))
+    if (await time('tenure', () => readPrTenure({ repo: repoPath, prNumber, rootDir, env, dispatchSession, signal }))
       && (candidate?.headSha !== reviewState?.headSha
         || !reviewAllowed)) {
       return NOT_TAKEN('tenure-independent-review-required', { exactHeadReview: true });
     }
-  } catch {
-    return NOT_TAKEN('tenure-evidence-unavailable');
+  } catch (error) {
+    return NOT_TAKEN(tenureReadRefusal(error));
   }
   if (docsFastPath) await publishDocsWaiver?.();
   const stopHold = () => {

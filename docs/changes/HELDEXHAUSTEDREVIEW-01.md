@@ -14,7 +14,13 @@ The `exhausted_head_verdict_suppressed` audit event records the skipped verdict
 once per PR head. A held posted row stays posted and a held pending request
 stays pending. Release can use the existing posted-to-pending request and
 pending-to-reviewing claim. A hold observed after claim restores the pre-claim
-row under the session guard. Review settlement uses its existing transitions.
+row under the session guard, cancels active release intent, and frees the
+head dispatch lease. Review settlement uses its existing transitions.
+
+Release checks exhaustion and the live head even when a push and release land
+between polls. A moved queued verdict is reassessed using the last delivered
+review. Held ticks reuse the per-head receipt to avoid repeat audit inserts
+and closer classification.
 
 ## Verification
 

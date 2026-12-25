@@ -1889,10 +1889,13 @@ Cycle exhaustion ends remediation rounds. A later builder-authored head still
 owes one exact-head verdict review. Admission classifies the live commit, checks
 the delivered-pass journal, and records `system-exhausted-head-verdict:<head>`
 through the existing review-request CAS. Operator holds suppress automatic
-requests and claims. Release restores the owed verdict for an unreviewed head,
-and `force-rereview` can still request one exact-head pass while held.
-Repeated ticks coalesce; a delivered
-review of that commit prevents another automatic verdict, including after a
+requests and claims. Release checks the owed verdict against the live head
+even when a push and release occur between polls. A superseded queued verdict
+uses the last delivered head to reassess admission. A hold re-applied after
+claim cancels the release and restores the unexecuted claim without charging
+an attempt. `force-rereview` can still request one exact-head pass while held.
+Repeated held ticks reuse the suppression receipt for that head. A delivered
+review of a commit prevents another automatic verdict, including after a
 push away from and back to that commit. Closer-authored or hammer-validated
 heads and proven completed comment-only final-round push heads retain their
 existing closure ownership and do not receive this review, even at exhaustion.

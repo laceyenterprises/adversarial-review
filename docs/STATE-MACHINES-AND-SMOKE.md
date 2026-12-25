@@ -470,8 +470,10 @@ commands remain unchanged; focused coverage and deployment acceptance are in the
 
 Operator holds suppress automatic exhausted-head verdict requests and claims.
 The watcher records one `exhausted_head_verdict_suppressed` event per PR head.
-Release resumes the owed automatic verdict, and an explicit exact-head operator
-request can run while held.
+Release resumes the owed automatic verdict even when the pushed head was never
+polled under hold. Re-applying the hold after claim cancels the release and
+restores the unexecuted claim. An explicit exact-head operator request can run
+while held.
 
 Automatic exhausted-head verdict requests remain pending while a matching native
 merge lease retains custody. The watcher checks custody before dedup preflight

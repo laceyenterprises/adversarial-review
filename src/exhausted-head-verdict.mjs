@@ -25,13 +25,15 @@ export function owesExhaustedHeadVerdict({ exhausted, headSha, reviewedHeadSha, 
     && closerAuthored === false && deliveredReviews === 0;
 }
 
-export const exhaustedHeadVerdictReason = headSha => `system-exhausted-head-verdict:${headSha}`;
+const EXHAUSTED_HEAD_VERDICT_PREFIX = 'system-exhausted-head-verdict:';
+export const exhaustedHeadVerdictReason = headSha => `${EXHAUSTED_HEAD_VERDICT_PREFIX}${headSha}`;
 const REPAIR_HEAD_REASON = /^system-repair-epoch:repair-[a-f0-9-]+:([a-f0-9]{40})$/i;
 export function isSystemExhaustedHeadVerdictRequested(row, headSha) {
   // Subject identity backfill can clear revision_ref on a legacy queued row.
   // The exact SHA in the system marker still binds the request.
   return Boolean(headSha && row?.rereview_requested_at
-    && row.rereview_reason === exhaustedHeadVerdictReason(headSha)
+    && row.rereview_reason?.startsWith(EXHAUSTED_HEAD_VERDICT_PREFIX)
+    && row.rereview_reason.slice(EXHAUSTED_HEAD_VERDICT_PREFIX.length).toLowerCase() === headSha.toLowerCase()
     && (!row.revision_ref || row.revision_ref.toLowerCase() === headSha.toLowerCase()));
 }
 

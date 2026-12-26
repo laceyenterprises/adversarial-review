@@ -200,6 +200,7 @@ import {
   stmtHasCompletedReview,
   stmtHasPostedReview,
   stmtRecordReviewDiscoveryWait,
+  stmtObserveReviewDraft,
   stmtMarkAttemptStarted,
   stmtMarkInfraAutoRecoveryAttemptStarted,
   stmtMarkDaemonBounceRecoveryAttemptStarted,
@@ -770,12 +771,17 @@ export async function processReviewSubject(entry, ctx) {
         const domainId = ctx.domainId || entry.domainId || ref?.domainId || subject.domainId
           || ctx.WATCHER_PRIMARY_DOMAIN_ID || CODE_PR_DOMAIN_ID;
         const [reason, owner] = wait;
+        const draft = reason === 'draft' || (subject.isDraft ?? subject.draft) === true;
+        // A live probe can find a draft after discovery reported it ready.
+        if (reason === 'draft' && (subject.isDraft ?? subject.draft) !== true) {
+          stmtObserveReviewDraft.run({ repo: repoPath, prNumber, domainId, draft: 1 });
+        }
         const recorded = stmtRecordReviewDiscoveryWait.run({
           repo: repoPath, prNumber, domainId, subjectId: ref?.subjectExternalId ?? null,
           head: ref?.revisionRef || subject.headSha || null, now: new Date().toISOString(),
           ticket: operatorSurface.extractLinearTicketId(subject.title || ''),
           labels: JSON.stringify(Array.isArray(subject.labels) ? subject.labels : []),
-          draft: Number((subject.isDraft ?? subject.draft) === true),
+          draft: Number(draft),
           reason: `[${reason}] owner=${owner}`,
         });
         if (recorded.changes === 1) {
@@ -894,6 +900,11 @@ async function runReviewSubjectPhases(entry, ctx) {
       ) {
         return;
       }
+      // Refresh draft evidence before any discovery deferral can return.
+      const draft = subject.isDraft ?? subject.draft;
+      if (typeof draft === 'boolean') {
+        stmtObserveReviewDraft.run({ repo: repoPath, prNumber, domainId: effectiveDomainId, draft: Number(draft) });
+      }
       const observeLabelControl = createLabelControlObservationCache(operatorSurface);
       // Consume attributable label requests through the review-row CAS.
       const consumeReviewRetrigger = async () => {
@@ -987,12 +998,6 @@ async function runReviewSubjectPhases(entry, ctx) {
         });
       }
       if (!subject.terminal) observeReviewLane({});
-      // Drafts are intentional waits. Persist discovery evidence so they do
-      // not inflate either spill lane, including a PR converted back to draft.
-      const draft = subject.isDraft ?? subject.draft;
-      if (typeof draft === 'boolean') db.prepare(
-        'UPDATE reviewed_prs SET is_draft = ? WHERE repo = ? AND pr_number = ? AND is_draft IS NOT ?'
-      ).run(Number(draft), repoPath, prNumber, Number(draft));
       if (draft === true) return ['draft', 'pr-author'];
       if (!subject.terminal) {
         try {

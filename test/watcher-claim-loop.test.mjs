@@ -4344,6 +4344,11 @@ for (const [scenario, draft, hold, liveDraft = false, liveHold = null] of [
       assert.ok(existsSync(${JSON.stringify(probePath)}), 'eligible snapshot reaches the live recheck');
       assert.equal(claims.some(claim => claim.prNumber === 101), ${!liveDraft},
         'a live draft defers review; a merge hold permits review without closure');
+      if (${liveDraft}) {
+        const row = db.prepare('SELECT is_draft, failure_message FROM reviewed_prs WHERE pr_number = ?').get(101);
+        assert.equal(row.is_draft, 1);
+        assert.equal(row.failure_message, '[draft] owner=pr-author');
+      }
     ` : `
       const { existsSync, readFileSync } = await import('node:fs');
       assert.ok(existsSync(${JSON.stringify(closedPath)}));

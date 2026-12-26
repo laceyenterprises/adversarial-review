@@ -18,6 +18,7 @@ import {
   latestPostedReviewAtMs,
   countOpenPrsAwaitingFirstPassReview,
   stmtLatestGenuinePostedReviewAt,
+  stmtObserveReviewDraft,
 } from '../src/review-state-db.mjs';
 import {
   maybeFireReviewStalledAlert,
@@ -590,4 +591,49 @@ test('a new head resets a hygiene-held row and the PR counts as awaiting review 
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
   }
+});
+
+test('draft first passes stay quiet and a ready first pass can page on the next tick', async () => {
+  await withTempDbAsync(async (db) => {
+    const stateDir = mkdtempSync(path.join(tmpdir(), 'review-freshness-draft-'));
+    try {
+      const repo = 'fixture-org/fixture-repo';
+      const waitingSince = '2026-08-10T19:55:00.000Z';
+      const now = Date.parse('2026-08-10T20:48:00.000Z');
+      const draft = prSeq++;
+      db.prepare(`INSERT INTO reviewed_prs
+        (repo, pr_number, reviewed_at, reviewer, pr_state, review_status,
+         review_attempts, is_draft, failure_message)
+        VALUES (?, ?, ?, '', 'open', 'pending', 0, 0, '[draft] owner=pr-author')`)
+        .run(repo, draft, waitingSince);
+
+      const calls = [];
+      const tick = (at = now) => maybeFireReviewStalledAlert({
+        deliverAlertFn: async (text, structured) => calls.push({ text, ...structured }),
+        now: at,
+        pendingReviewCount: countOpenPrsAwaitingFirstPassReview(db),
+        oldestPendingSinceMs: oldestOpenPrAwaitingFirstPassReviewAtMs(db),
+        lastPostedReviewMs: Date.parse(waitingSince),
+        stateDir,
+      });
+      assert.equal((await tick()).fired, false, JSON.stringify(calls));
+      assert.equal(oldestOpenPrAwaitingFirstPassReviewAtMs(db), null);
+
+      db.prepare('UPDATE reviewed_prs SET is_draft = 1, failure_message = NULL WHERE repo = ? AND pr_number = ?')
+        .run(repo, draft);
+      assert.equal((await tick()).fired, false);
+      assert.equal(calls.length, 0);
+
+      db.prepare("UPDATE reviewed_prs SET failure_message = '[draft] owner=pr-author' WHERE repo = ? AND pr_number = ?")
+        .run(repo, draft);
+      db.prepare(stmtObserveReviewDraft.source).run({ repo, prNumber: draft, domainId: 'code-pr', draft: 0 });
+      assert.equal((await tick(now + 1000)).fired, true);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].event, 'adversarial_review.reviewer_stalled');
+      assert.equal(calls[0].payload.pending_review_count, 1);
+      assert.equal(calls[0].payload.oldest_pending_since, waitingSince);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
 });

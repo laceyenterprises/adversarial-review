@@ -37,16 +37,30 @@ test('ham_gh allows reads but refuses head writers before spawning gh', t => {
   Object.assign(env, { HAM_HQ_ROOT: env.PATH, HQ_LAUNCH_REQUEST_ID: 'lrq_fixture', HQ_WORKER_RUN_ID: 'wrun_fixture' });
   const invoke = argv => spawnSync(process.execPath, [helper, 'exec-hammer', ...argv],
     { env, encoding: 'utf8', timeout: 5000 });
-  const read = ['api', '--paginate', '--slurp', 'repos/example/repo/issues/1/comments'];
-  assert.deepEqual(JSON.parse(invoke(read).stdout), read);
+  for (const argv of [
+    ['api', '--paginate', '--slurp', 'repos/example/repo/issues/1/comments'],
+    ['api', 'repos/example/repo/pulls/1', '--jq', '.head.sha'],
+    ['api', '/repos/example/repo/pulls/1', '-q.head.sha', '-H', 'Accept: application/json', '--cache=5m'],
+    ['api', '-X', 'GET', 'user', '--header=Accept: application/json'],
+    ['api', '-iX', 'GET', '--silent=false', '--', '/rate_limit'],
+    ['api', '--method=GET', 'search/issues', '-f', 'q=repo:example/repo'],
+    ['run', 'view', '123', '--log-failed'], ['run', 'list', '--limit', '1'],
+  ]) {
+    const result = invoke(argv);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), argv);
+  }
   for (const argv of [['pr', 'update-branch', '1'], ['pr', 'create'],
     ['api', '--method=PATCH', 'repos/example/repo/git/refs/heads/feature', '-f', 'sha=new'],
+    ['api', 'repos/example/repo/pulls/1/update-branch', '-f', 'expected_head_sha=old'],
+    ['api', '-XPUT', '/repos/example/repo/pulls/1/update-branch'],
     ['api', 'graphql', '-f', 'query=mutation { updatePullRequestBranch(input:{}) { clientMutationId } }']]) {
     const result = invoke(argv);
     assert.equal(result.status, 77, result.stderr);
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /rewrite-requires-native-publication/);
   }
+  assert.equal(existsSync(join(env.PATH, 'dispatch')), false);
 });
 
 test('collector reads accept leading repository flags and preserve gh argv', t => {

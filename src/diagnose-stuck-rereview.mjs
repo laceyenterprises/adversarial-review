@@ -335,26 +335,30 @@ function classifyPosted(row, { now, rootDir, jobInfo }) {
     return { stuck: false, reason: 'reviewed or watcher-observed open PR head unavailable' };
   }
   const identity = { repo, prNumber, headSha: observedHead };
+  const heads = [...new Set([observedHead, reviewedHead])];
   const auditRoot = resolveHammerAuditRoot();
   let stopReason = null;
-  const lease = auditRoot && readAmaCloserLease(rootDir, identity);
-  if (lease) {
-    const { lastPhase } = hammerNoMergeDetails({ hqRoot: auditRoot, launchRequestId: lease.lrqId,
-      inferSingleRun: true, preferLatestPhase: true });
-    if (lastPhase === REWRITE_REQUIRES_NATIVE_PUBLICATION) stopReason = lastPhase;
-    else {
+  if (auditRoot) {
+    const rewriteInPhase = heads.some(headSha => {
+      const lease = readAmaCloserLease(rootDir, { ...identity, headSha });
+      if (!lease?.lrqId) return false;
+      return hammerNoMergeDetails({ hqRoot: auditRoot, launchRequestId: lease.lrqId,
+        inferSingleRun: true, preferLatestPhase: true }).lastPhase === REWRITE_REQUIRES_NATIVE_PUBLICATION;
+    });
+    const rewriteInAudit = headSha => {
       try {
-        const latest = readAmaAuditEntry(auditRoot, repo, prNumber, observedHead)?.attempts?.at(-1);
-        if (latest?.reason === REWRITE_REQUIRES_NATIVE_PUBLICATION) stopReason = latest.reason;
-      } catch { /* An unreadable audit does not invalidate the observed head pair. */ }
-    }
+        return readAmaAuditEntry(auditRoot, repo, prNumber, headSha)?.attempts?.at(-1)?.reason
+          === REWRITE_REQUIRES_NATIVE_PUBLICATION;
+      } catch { return false; }
+    };
+    if (rewriteInPhase || heads.some(rewriteInAudit)) stopReason = REWRITE_REQUIRES_NATIVE_PUBLICATION;
   }
   const report = { reviewedHead, observedHead, stopReason, reportOnly: true };
   if (row.rereview_requested_at) return { ...report, stuck: false, reason: 'rereview already requested' };
   if (reviewedHead === observedHead && !stopReason) return { ...report, stuck: false, reason: 'reviewed head matches' };
   if (parseTimestamp(row.reviewer_lease_expires_at) > now
     || jobInfo.byBucket['in-progress']?.length
-    || [observedHead, reviewedHead].some(headSha => isHeldAmaCloserLease(rootDir, { ...identity, headSha })
+    || heads.some(headSha => isHeldAmaCloserLease(rootDir, { ...identity, headSha })
       || activeHammerPublication({ rootDir, ...identity, headSha, now }))) {
     return { ...report, stuck: false, reason: 'review or closer ownership is still active' };
   }

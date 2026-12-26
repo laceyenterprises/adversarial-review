@@ -8491,7 +8491,9 @@ no-op. If the remote tip descends from the local candidate, the closer stops
 with `head-changed` and preserves the concurrent commits. Missing or unreadable
 source or head evidence stops with `source-publication-refused`. An unproven
 local rewrite stops with `rewrite-requires-native-publication`. Use the close
-controller for publication. The raw hammer helpers refuse head writes.
+controller for publication. The raw hammer helpers allow read and local repair
+commands, and refuse direct head writes before transport. The refusal leaves
+the phase and terminal audit to the controller.
 Credential refresh failures retain `git-credential-refresh-failed`.
 Before checking remediation scope, either publisher fetches the pinned
 reviewed commit by SHA from origin if it is missing locally. If origin

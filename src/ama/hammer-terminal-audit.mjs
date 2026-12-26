@@ -182,7 +182,7 @@ export function recordHammerEarlyFailure(reason, {
     && !(authoritativeFence && prior.reason !== reason && prior.outcome === 'deferred' && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (rebaseRedrive) return priorRepairHandoff(latest) ? existing : preservedRefusal(prior);
     // A publication refusal can follow an earlier terminal result in the same run.
-    if (reason === REWRITE_REQUIRES_NATIVE_PUBLICATION || (final === true && prior.outcome === 'failed-without-merge')) {
+    if (prior.outcome === 'failed-without-merge' && (final === true || reason === REWRITE_REQUIRES_NATIVE_PUBLICATION)) {
       recordPhaseAndFinal();
     }
     return existing;

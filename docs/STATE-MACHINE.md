@@ -2538,6 +2538,8 @@ Commit publication can stop the controller with `head-changed`
 when the source moves or the candidate is behind the authoritative PR head.
 Unavailable source evidence can stop with `source-publication-refused`. An
 unproven local rewrite stops with `rewrite-requires-native-publication`.
+A raw helper refusal precedes transport and leaves the controller free to
+publish the repair or record the actual stop.
 A typed GitHub budget lock timeout before command execution can exhaust the
 bounded transport retries and stop with the infrastructure outcome
 `source-publication-rate-limit-lock-timeout`. An observed source move during

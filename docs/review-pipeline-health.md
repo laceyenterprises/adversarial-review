@@ -375,6 +375,9 @@ lists the database, file and cache participants.
 All findings below are ticket/digest diagnostics. The only adversarial-review
 page is `adversarial_review.reviewer_stalled`: published reviews have stopped
 past the freshness window while at least one open PR awaits first-pass review.
+Draft PRs are excluded from the count and oldest wait. The watcher counts a
+PR again on the tick that observes it is ready for review, if it still awaits
+first pass.
 Its action headline is `Reviews stalled — restore reviewer dispatch`.
 
 The reviewer-silence collector shares `REVIEWER_MODELS` and timestamp

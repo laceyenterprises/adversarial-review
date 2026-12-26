@@ -441,6 +441,8 @@ export function prepareMarkMergedPendingReviewSkipped(db) {
   return db.prepare(MARK_MERGED_PENDING_REVIEW_SKIPPED_SQL);
 }
 
+export const DRAFT_DISCOVERY_WAIT = '[draft] owner=pr-author';
+
 // Depth of the first-pass review queue: OPEN PRs that have never received any
 // delivered reviewer pass. Lives in this side-effect-free statements leaf
 // (rather than beside its prepared statement in review-state-db.mjs) so tests,
@@ -451,6 +453,9 @@ export function prepareMarkMergedPendingReviewSkipped(db) {
 export const SQL_COUNT_OPEN_AWAITING_FIRST_PASS_REVIEW =
   "SELECT COUNT(*) AS n FROM reviewed_prs " +
   "WHERE pr_state = 'open' " +
+  // Older discovery waits can carry the draft marker without the draft flag.
+  "AND COALESCE(is_draft, 0) = 0 " +
+  `AND COALESCE(failure_message, '') <> '${DRAFT_DISCOVERY_WAIT}' ` +
   `AND NOT ${operatorHeldSql()} ` +
   // Malformed-title, legacy unroutable-bot, and Argus-routed PRs are not
   // awaiting a first pass: the dispatch loop returns early on all three, so

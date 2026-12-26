@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ensureReviewStateSchema, openReviewStateDb } from './review-state.mjs';
+import { CODE_PR_DOMAIN_ID } from './identity-shapes.mjs';
 import {
   parseReviewerPassTimestampMs,
   REVIEWER_PASS_GENUINE_POSTED_REVIEW_WHERE_SQL,
@@ -21,6 +22,7 @@ import {
 import { withSqliteBusyRetrySync } from './sqlite-busy-retry.mjs';
 import {
   BACKFILL_UNROUTABLE_BOT_TO_ARGUS_QUEUED_SQL,
+  DRAFT_DISCOVERY_WAIT,
   MARK_ARGUS_SECURITY_QUEUED_SQL,
   RECORD_ARGUS_CLASSIFIED_HEAD_SQL,
   SELECT_OPEN_UNROUTABLE_BOT_ROWS_SQL,
@@ -106,6 +108,13 @@ export const stmtRecordReviewDiscoveryWait = db.prepare(
      AND (reviewed_prs.revision_ref IS NOT excluded.revision_ref
        OR reviewed_prs.failure_message IS NOT excluded.failure_message
        OR reviewed_prs.is_draft IS NOT excluded.is_draft)`
+);
+export const stmtObserveReviewDraft = db.prepare(
+  `UPDATE reviewed_prs SET is_draft = @draft,
+     failure_message = CASE WHEN @draft = 0 AND failure_message = '${DRAFT_DISCOVERY_WAIT}'
+                            THEN NULL ELSE failure_message END
+   WHERE repo = @repo AND pr_number = @prNumber AND COALESCE(domain_id, '${CODE_PR_DOMAIN_ID}') = @domainId
+     AND (is_draft IS NOT @draft OR (@draft = 0 AND failure_message = '${DRAFT_DISCOVERY_WAIT}'))`
 );
 export const stmtAssignDiscoveredReviewer = db.prepare(
   `UPDATE reviewed_prs SET reviewer = ?, failure_message = NULL,

@@ -50,10 +50,12 @@ reviewed heads, including after lease cleanup.
 
 Hammer exact-head review uses a PR-wide handoff budget. The first publication
 that would exceed the existing remediation-round budget parks review and closer
-admission across subsequent heads. The watcher pages once for that park with
-recorded reviewer usage. A fresh `retrigger-review` label event by a configured
-operator releases it. Offline fixtures replay successive published heads,
-a duplicate handoff and operator release without GitHub writes.
+admission across subsequent heads. The watcher processes a pending
+`retrigger-review` label before paging and reports recorded reviewer usage if
+the park remains active. A label event from a configured operator can release
+the park if GitHub records it in the park's UTC second or later. Offline
+fixtures replay successive published heads, a duplicate handoff, same-second
+operator release and release before paging without GitHub writes.
 
 An ambiguous hammer Git push reads the destination ref while holding publication
 ownership. The candidate SHA confirms publication when the destination matches

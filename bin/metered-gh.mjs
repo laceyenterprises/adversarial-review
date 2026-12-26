@@ -76,7 +76,7 @@ function allowedHammerGh(argv) {
   if (command !== 'api') return Object.hasOwn(ghOperations, command) && ghOperations[command].includes(args[0]);
   if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return true;
   if (args.length === 5 && args[0] === '--method' && args[1] === 'PATCH'
-    && /^repos\/[\w.-]+\/[\w.-]+\/issues\/comments\/\d+$/.test(args[2])) {
+    && /^repos\/(?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}\/)[\w.-]+\/issues\/comments\/\d+$/.test(args[2])) {
     return args[3] === '-f' && args[4].startsWith('body=');
   }
   let endpoint;

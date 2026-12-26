@@ -5,19 +5,23 @@ import { join } from 'node:path';
 export const HAMMER_REVIEW_CYCLE_PARKED = 'hammer-review-cycle-parked';
 const PARK_ACTOR = 'hammer-review-cycle-cap';
 
+export function openHammerReviewParkDb(rootDir) {
+  const path = join(rootDir, 'data', 'reviews.db');
+  return existsSync(path) ? new Database(path, { readonly: true, fileMustExist: true }) : null;
+}
+
 export function readHammerReviewPark({ db, rootDir, repo, prNumber }) {
   let ownedDb;
   if (!repo || !prNumber) return null;
   if (!db) {
-    const path = join(rootDir, 'data', 'reviews.db');
-    if (!existsSync(path)) return null;
-    db = ownedDb = new Database(path, { readonly: true, fileMustExist: true });
+    db = ownedDb = openHammerReviewParkDb(rootDir);
+    if (!db) return null;
   }
   try {
     return db.prepare(`SELECT * FROM explicit_review_intents WHERE repo = ? AND pr_number = ?
       AND actor = ? AND settled_at IS NULL`).get(repo, prNumber, PARK_ACTOR);
   } catch (error) {
-    if (ownedDb && error.message === 'no such table: explicit_review_intents') return null;
+    if (db.readonly && error.message === 'no such table: explicit_review_intents') return null;
     throw error;
   } finally { ownedDb?.close(); }
 }

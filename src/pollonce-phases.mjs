@@ -1,3 +1,4 @@
+import { redactAndCap } from './adapters/comms/github-pr-comments/redaction.mjs';
 import { factoryCustodyHold } from './factory-custody.mjs';
 import { resolveGrokReviewerModeWithSource } from './role-config.mjs';
 import { applyGrokReviewerRoute } from './adapters/subject/github-pr/routing.mjs';
@@ -934,15 +935,19 @@ async function runReviewSubjectPhases(entry, ctx) {
         }
       };
       const readReviewPark = () => readHammerReviewPark({ db, repo: repoPath, prNumber });
-      const hammerReviewPark = !subject.terminal && readReviewPark();
+      let hammerReviewPark = !subject.terminal && readReviewPark();
       if (hammerReviewPark) {
+        if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) {
+          await consumeReviewRetrigger();
+          hammerReviewPark = readReviewPark();
+          // The next poll processes the newly queued row with a fresh snapshot.
+          if (!hammerReviewPark) return;
+        }
         await observeClosureWait({ rootDir: ROOT, repo: repoPath, prNumber,
           headSha: hammerReviewPark.head_sha, waitClass: HAMMER_REVIEW_CYCLE_PARKED,
           immediate: true, reason: hammerReviewPark.reason,
           onAlertFailure: error => console.warn(`[watcher] hammer review cycle page failed: ${error.message}`) });
-        if (prLabelNames.includes(RETRIGGER_REVIEW_LABEL)) await consumeReviewRetrigger();
         if (readReviewPark()) return [HAMMER_REVIEW_CYCLE_PARKED, 'operator'];
-        // The next poll processes the newly queued row with a fresh snapshot.
         return;
       }
       if (!subject.terminal && isDaemonBounceFailure(existing)) {
@@ -4140,6 +4145,8 @@ async function runReviewSubjectPhases(entry, ctx) {
             if (checkExhaustedHold) {
               const live = await readPreflight('freshness').catch(() => null);
               if (live?.headRefOid === reviewerHeadSha && isOperatorHeld(live.labels) && !explicitIntentForHead()) {
+                if (holdReleaseId) observeHoldRelease({ db, repo: repoPath, prNumber,
+                  headSha: live.headRefOid, liveLabels: live.labels });
                 recordExhaustedHold();
                 observeReviewLane({ suppressed: true, reason: exhaustedHoldReason });
                 return { dispatched: false, reason: exhaustedHoldReason };
@@ -4919,7 +4926,8 @@ async function runReviewSubjectPhases(entry, ctx) {
               const settleReplacementResult = result => {
                 if (result.ok || reviewerProcessStarted || !reviewerRefusedModel
                   || result.failureClass === 'reviewer-model-unavailable') return result;
-                const detail = String(result.failureClass || result.error || 'unknown failure').split(/\r?\n/u, 1)[0].slice(0, 300);
+                const detail = redactAndCap([result.failureClass, result.error].filter(Boolean).join(': ')
+                  .replace(/\s+/gu, ' ').trim(), 300) || 'unknown failure';
                 console.warn(`[watcher] Replacement reviewer could not start for ${repoPath}#${prNumber}: ${detail}`);
                 return { ok: false, failureClass: 'reviewer-model-unavailable',
                   error: 'Reviewer model was refused and its replacement could not start.' };

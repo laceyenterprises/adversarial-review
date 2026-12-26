@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { applyRepositoryMergeOff, MERGE_DISABLED_FOR_REPOSITORY } from './merge-disabled-repositories.mjs';
-import { postFixReviewReason, readPrTenure, queueTenureReview } from './pr-tenure.mjs';
+import { postFixReviewReason, readPrTenure, queueTenureReview, tenureReadRefusal } from './pr-tenure.mjs';
 import { openReviewStateDb, queuePrimaryReversalReview, requestReviewRereview } from './review-state.mjs';
 import { repairEpochObservation } from './repair-epochs.mjs';
 import { maybeDispatchCapRehead, capReheadCounters } from './ama/cap-rehead.mjs';
@@ -1183,7 +1183,7 @@ async function dispatchAmaClosureFor({
     } catch (error) {
       logger?.warn?.(`[watcher] Tenure review evidence unavailable: ${error.message}`);
       return withAmaDispatchMetadata({ dispatched: false, skipMergeAgent: true,
-        reason: 'tenure-evidence-unavailable', recoveryWait: true }, { amaEnabled: true });
+        reason: tenureReadRefusal(error), recoveryWait: true }, { amaEnabled: true });
     }
   }
   let proofScope;
@@ -2264,6 +2264,9 @@ async function dispatchAmaClosureFor({
           reviewCycleKnown = true;
           reviewState.reviewCycleExhausted = true;
           closureOwnerInput.roundsLeft = false;
+        }
+        if (ownerProofFactsSink?.value) {
+          Object.assign(ownerProofFactsSink.value, { checks: rollup, reviewCycleExhausted });
         }
         Object.assign(closureOwnerInput, { checks: conclusion, closerAuthoredStale, ciBlockedHammerOwner });
         const progress = shared.snapshot.observations.progress?.value;

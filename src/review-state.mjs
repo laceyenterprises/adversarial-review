@@ -1196,6 +1196,8 @@ export function queuePrimaryReversalReview({ rootDir, repo, prNumber, headSha, d
     explicitReviewRequest: { ...primaryReversalReviewRequest(headSha), context } });
 }
 
+const HAMMER_BUDGET_TICKET_CHANGED = Symbol('hammer-budget-ticket-changed');
+
 function requestReviewRereview({
   rootDir,
   repo,
@@ -1216,6 +1218,7 @@ function requestReviewRereview({
   reviewerFamily = null,
   explicitReviewRequest = null,
   conflictResolved = false,
+  hammerBudget = null,
 }) {
   if (reviewerFamily !== null && !['claude', 'codex', 'gemini'].includes(reviewerFamily)) throw new Error('invalid reviewer family');
   const db = dbOverride || openReviewStateDb(rootDir);
@@ -1227,10 +1230,26 @@ function requestReviewRereview({
     }
 
     if (!inTransaction) {
-      return db.transaction(() => requestReviewRereview({
+      const hammerHandoff = explicitReviewRequest?.actor === 'hammer-review-handoff'
+        && isPrimaryReversalReviewIntent(explicitReviewRequest, normalizedTargetRevisionRef);
+      const requestLocked = db.transaction(budget => requestReviewRereview({
         rootDir, repo, prNumber, requestedAt, reason, targetRevisionRef,
-        allowFastMergeSkipped, db, logger, expectedFailedHead, expectedPostedAt, automaticMalformedRecovery, automaticWithheldHeadRecovery, preserveBudgets, ownerlessRecovery, reviewerFamily, explicitReviewRequest, conflictResolved, inTransaction: true,
-      })).immediate();
+        allowFastMergeSkipped, db, logger, expectedFailedHead, expectedPostedAt, automaticMalformedRecovery, automaticWithheldHeadRecovery, preserveBudgets, ownerlessRecovery, reviewerFamily, explicitReviewRequest, conflictResolved,
+        inTransaction: true, hammerBudget: budget,
+      }));
+      while (true) {
+        let budget = null;
+        if (hammerHandoff) {
+          const ticket = getReviewRow(db, { repo, prNumber })?.linear_ticket;
+          const ledger = summarizePRRemediationLedger(rootDir, { repo, prNumber });
+          const { roundBudget } = resolveRoundBudgetForJob({
+            linearTicketId: ticket, riskClass: ledger.latestRiskClass,
+          }, { rootDir });
+          budget = { ticket, cap: resolveMaxRemediationRounds({ roundBudget, latestMaxRounds: ledger.latestMaxRounds }) };
+        }
+        const result = requestLocked.immediate(budget);
+        if (result !== HAMMER_BUDGET_TICKET_CHANGED) return result;
+      }
     }
 
     // A settled Comment only verdict owns this head even if a different
@@ -1239,7 +1258,8 @@ function requestReviewRereview({
     // Read the captured pass body, not the mutable row's reviewer label.
     const currentRow = getReviewRow(db, { repo, prNumber });
     const park = readHammerReviewPark({ db, repo, prNumber });
-    if (park && !(Date.parse(explicitReviewRequest?.operatorLabelAppliedAt) > Date.parse(park.requested_at))) {
+    // GitHub label events have whole-second resolution.
+    if (park && !(Date.parse(explicitReviewRequest?.operatorLabelAppliedAt) >= Math.floor(Date.parse(park.requested_at) / 1000) * 1000)) {
       return buildBlockedRereviewResult(HAMMER_REVIEW_CYCLE_PARKED, currentRow);
     }
     const rebaseOwner = conflictingRereviewOwner(currentRow, normalizedTargetRevisionRef || currentRow?.revision_ref);
@@ -1317,12 +1337,12 @@ function requestReviewRereview({
         return buildBlockedRereviewResult('exact-head-review-already-posted', currentRow);
       }
       if (explicitReviewRequest.actor === 'hammer-review-handoff') {
-        const ledger = summarizePRRemediationLedger(rootDir, { repo, prNumber });
-        const { roundBudget } = resolveRoundBudgetForJob({
-          linearTicketId: currentRow.linear_ticket, riskClass: ledger.latestRiskClass,
-        }, { rootDir });
-        const cap = resolveMaxRemediationRounds({ roundBudget, latestMaxRounds: ledger.latestMaxRounds });
-        if (parkOverBudgetHammerReview(db, { repo, prNumber, headSha: normalizedTargetRevisionRef, requestedAt, cap,
+        // If the row switched tickets while reading the filesystem, resolve
+        // the new ticket's budget outside the write transaction.
+        if (!hammerBudget) throw new Error('hammer review handoff requires a prepared budget');
+        if (hammerBudget.ticket !== currentRow.linear_ticket) return HAMMER_BUDGET_TICKET_CHANGED;
+        if (parkOverBudgetHammerReview(db, { repo, prNumber, headSha: normalizedTargetRevisionRef, requestedAt,
+          cap: hammerBudget.cap,
           context: explicitReviewRequest.context })) {
           return buildBlockedRereviewResult(HAMMER_REVIEW_CYCLE_PARKED, currentRow);
         }

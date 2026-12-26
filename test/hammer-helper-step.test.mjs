@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { runHelperStep, helperBudget } from '../bin/hammer-helper-step.mjs';
-import { loadAwareTimeoutSeconds } from '../src/load-aware-timeout.mjs';
+import { loadAwareTimeoutBudget, loadAwareTimeoutSeconds } from '../src/load-aware-timeout.mjs';
 import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
@@ -68,6 +68,41 @@ test('two timeouts record step, effective seconds, multiplier and attempts', asy
   assert.equal(result.code, 124);
   assert.equal(result.calls, 2);
   assert.deepEqual(result.reports, ['base-head-timeout:budget-1s:load-1000-milli:attempts-2']);
+});
+
+test('context timeout uses measured load before rounding the alarm', async t => {
+  writeFileSync(process.env.AGENT_OS_CONFIG_PATH,
+    'version: 1\nworker_pool:\n  overload_deferral:\n    minimum_multiplier: 3\n');
+  const dir = mkdtempSync(join(tmpdir(), 'context-timeout-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [loadAvg1m, expectedCode, expectedReason] of [
+    [1.7, 124, 'context-timeout:budget-3s:load-2750-milli:attempts-2'],
+    [2, 75, 'overload-deferred'],
+  ]) {
+    const reports = [];
+    const code = await runHelperStep({
+      mode: 'read:report', step: 'context', nominal: 1, ceiling: 6,
+      command: process.execPath, args: ['-e', 'process.exit(124)'],
+      env: { ...process.env, HAM_RUN_DIR: dir },
+    }, {
+      contextBudget: (nominal, ceiling) => loadAwareTimeoutBudget(nominal, {
+        loadAvg1m, cpuCount: 1, cpuBusyPercent: 100,
+        enabled: true, maxMultiplier: 6, maxSeconds: ceiling,
+      }),
+      delay: async () => {}, stdout: () => {}, stderr: () => {},
+      report: reason => reports.push(reason),
+    });
+    assert.equal(code, expectedCode);
+    assert.deepEqual(reports, [expectedReason]);
+    const overloadFile = join(dir, 'helper-overload.json');
+    assert.equal(existsSync(overloadFile), expectedCode === 75);
+    if (expectedCode === 75) {
+      const { step, overloadEvidence } = JSON.parse(readFileSync(overloadFile, 'utf8'));
+      assert.equal(step, 'context');
+      assert.equal(overloadEvidence.load_multiplier, 3.5);
+      assert.equal(overloadEvidence.deadline_seconds, 4);
+    }
+  }
 });
 
 test('a transient inner read timeout also gets just one retry', async t => {

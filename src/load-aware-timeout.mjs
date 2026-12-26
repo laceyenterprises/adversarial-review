@@ -223,7 +223,7 @@ export function corroboratedLoadAwareMultiplier(
  * @returns {number} Effective timeout (policy caps never shrink the nominal).
  * @throws {Error} when baseSeconds is not a positive finite number.
  */
-function scaledTimeout(baseValue, opts, maxValue) {
+function scaledTimeout(baseValue, opts, maxValue, round = Math.ceil) {
   const {
     loadAvg1m,
     cpuCount,
@@ -270,7 +270,7 @@ function scaledTimeout(baseValue, opts, maxValue) {
   const multiplier = corroboratedLoadAwareMultiplier(
     loadPerCore, busy, policy.maxMultiplier, policy.enabled,
   );
-  const effective = Math.ceil(base * multiplier);
+  const effective = round(base * multiplier);
   // Never below the nominal. The max cap limits load inflation, not the
   // caller's explicit nominal timeout.
   const nominal = Math.ceil(base);
@@ -288,6 +288,14 @@ function scaledTimeout(baseValue, opts, maxValue) {
 export function loadAwareTimeoutSeconds(baseSeconds, opts = {}) {
   return Math.min(Math.floor(MAX_TIMER_DELAY_MS / 1000),
     scaledTimeout(baseSeconds, opts, opts.maxSeconds ?? DEFAULT_MAX_TIMEOUT_SECONDS));
+}
+
+/** Return the whole-second alarm and the effective multiplier before rounding. */
+export function loadAwareTimeoutBudget(baseSeconds, opts = {}) {
+  const cap = Math.min(Math.floor(MAX_TIMER_DELAY_MS / 1000),
+    opts.maxSeconds ?? DEFAULT_MAX_TIMEOUT_SECONDS);
+  const scaled = Math.min(cap, scaledTimeout(baseSeconds, opts, cap, value => value));
+  return { seconds: Math.ceil(scaled), loadMultiplier: scaled / baseSeconds };
 }
 
 /** Same scale-once/platform-bound contract, rounded up to whole milliseconds. */

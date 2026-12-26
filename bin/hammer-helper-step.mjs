@@ -5,7 +5,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } 
 import { constants, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from '../src/load-aware-timeout.mjs';
+import { loadAwareTimeoutBudget, loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from '../src/load-aware-timeout.mjs';
 import { isLoadTimeout, OVERLOAD_DEFERRED } from '../src/overload-deferral.mjs';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
 import { HAMMER_CLOSER_FAULTS, closerFaultRecovery } from '../src/ama/hammer-stop-origin.mjs';
@@ -74,6 +74,7 @@ async function execute(command, args, { seconds, env, directory }) {
 
 export async function runHelperStep({ mode, step, nominal, ceiling, command, args = [], env = process.env }, {
   budget = helperBudget,
+  contextBudget = (nominal, ceiling) => loadAwareTimeoutBudget(nominal, { maxSeconds: ceiling }),
   report = reportFailure,
   stdout = text => process.stdout.write(text),
   stderr = text => process.stderr.write(text),
@@ -92,12 +93,14 @@ export async function runHelperStep({ mode, step, nominal, ceiling, command, arg
   if (env.HAM_RUN_DIR) rmSync(join(env.HAM_RUN_DIR, 'helper-overload.json'), { force: true });
   const attempts = mode.startsWith('read') ? 2 : 1;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    const seconds = budget(nominal, ceiling);
+    const sizing = step === 'context' ? contextBudget(nominal, ceiling) : null;
+    const seconds = sizing?.seconds ?? budget(nominal, ceiling);
+    const loadMultiplier = sizing?.loadMultiplier ?? seconds / nominal;
     if (!Number.isFinite(seconds) || seconds < nominal || seconds > ceiling) {
       throw new TypeError('invalid hammer helper budget');
     }
-    const multiplierMilli = Math.round(seconds / nominal * 1000);
-    stderr(`HAM helper step=${step} attempt=${attempt}/${attempts} budget=${seconds}s loadMultiplier=${seconds / nominal}\n`);
+    const multiplierMilli = Math.round(loadMultiplier * 1000);
+    stderr(`HAM helper step=${step} attempt=${attempt}/${attempts} budget=${seconds}s loadMultiplier=${loadMultiplier}\n`);
     const directory = mkdtempSync(join(env.TMPDIR || tmpdir(), 'ham-helper-'));
     try {
       const reasonFile = join(directory, 'failure-reason');
@@ -146,9 +149,9 @@ export async function runHelperStep({ mode, step, nominal, ceiling, command, arg
       if (result.code === 64) reason = 'helper-input-invalid';
       if (timeout) reason = `${step}-timeout:budget-${seconds}s:load-${multiplierMilli}-milli:attempts-${attempt}`;
       if (isLoadTimeout({ timedOut: timeout, deadlineSeconds: seconds,
-        scaledBudgetSeconds: seconds, loadMultiplier: seconds / nominal })) {
+        scaledBudgetSeconds: seconds, loadMultiplier })) {
         const overloadEvidence = { phase: step, deadline_seconds: seconds,
-          scaled_budget_seconds: seconds, load_multiplier: seconds / nominal, load_per_core: null };
+          scaled_budget_seconds: seconds, load_multiplier: loadMultiplier, load_per_core: null };
         // Even callers that own semantic reporting must retain this observation.
         // A mutation is never replayed here: its next owner reconciles receipts.
         if (env.HAM_RUN_DIR) writeFileAtomic(join(env.HAM_RUN_DIR, 'helper-overload.json'),

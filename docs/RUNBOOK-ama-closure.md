@@ -754,6 +754,13 @@ GitHub rate limits honor their recorded deadline or retry-after, otherwise
 retry. Rate-limit prose has no classification authority. Shared admission
 confirms proposed holds above two minutes against `/rate_limit` with the
 sending credential; contradictory live readings correct stored false zero.
+The hammer context snapshot skips check runs, commit statuses and branch
+protection reads for repositories explicitly listed in `no_ci_repositories`.
+It reports `checksNotApplicable: true` with empty check arrays and still reads
+the PR and its reviews. The snapshot describes bootstrap context only. Merge
+authority uses its own live evidence. Below the configured overload multiplier,
+a timed-out context reports `context-timeout` with the effective alarm budget.
+The overload classifier receives the effective multiplier before alarm rounding.
 Definitive answers (401/403, a moved head, malformed
 output) refuse at once and write a final `terminal-stop` progress receipt.
 A protection 404 "Branch not found" is

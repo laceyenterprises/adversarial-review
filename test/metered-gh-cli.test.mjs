@@ -51,6 +51,7 @@ test('ham_gh allows reads but refuses head writers before spawning gh', t => {
     assert.deepEqual(JSON.parse(result.stdout), argv);
   }
   for (const argv of [['pr', 'update-branch', '1'], ['pr', 'create'],
+    ['api', 'user', '-t=', '--silent'],
     ['api', '--method=PATCH', 'repos/example/repo/git/refs/heads/feature', '-f', 'sha=new'],
     ['api', 'repos/example/repo/pulls/1/update-branch', '-f', 'expected_head_sha=old'],
     ['api', '-XPUT', '/repos/example/repo/pulls/1/update-branch'],

@@ -36,13 +36,13 @@ const localOrReadGit = new Set([
 ]);
 const gitValueOptions = new Set(['-C', '--git-dir', '--work-tree', '--namespace']);
 const gitPresentationConfig = /^(?:core\.quotepath|color\.[a-z]+|diff\.colorMoved)=/i;
-const gitCommandOptions = ['--exec', '--upload-pack', '--receive-pack'];
+const gitCommandOptions = ['--exec', '--upload-pack', '--receive-pack', '--open-files-in-pager'];
 function allowedHammerGit(argv) {
   let index = 0;
   while (index < argv.length) {
     const arg = argv[index];
     if (gitValueOptions.has(arg) || (arg === '-c' && gitPresentationConfig.test(argv[index + 1] || ''))) index += 2;
-    else if (/^--(?:(?:git-dir|work-tree|namespace)=|(?:no-replace-objects|no-optional-locks|no-pager|paginate|bare|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs)$)/.test(arg)) index++;
+    else if (/^--(?:(?:git-dir|work-tree|namespace)=|(?:no-replace-objects|no-optional-locks|no-pager|bare|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs)$)/.test(arg)) index++;
     else break;
   }
   const [command, ...args] = argv.slice(index);
@@ -50,11 +50,13 @@ function allowedHammerGit(argv) {
     if (arg === '--') break;
     const option = arg.split('=')[0];
     if ((option.startsWith('--') && option.length > 2 && gitCommandOptions.some(name => name.startsWith(option)))
-      || (command === 'rebase' && /^-[^-]*x/.test(arg))) return false;
+      || (command === 'rebase' && /^-[^-]*x/.test(arg))
+      || (command === 'grep' && /^-[^-]*O/.test(arg))) return false;
   }
   return localOrReadGit.has(command)
     || (command === 'submodule' && ['status', 'update'].includes(args[0]))
-    || (command === 'remote' && (args.length === 0 || ['-v', '--verbose', 'get-url', 'show'].includes(args[0])));
+    || (command === 'remote' && (args.length === 0 || ['get-url', 'show'].includes(args[0])
+      || (args.length === 1 && ['-v', '--verbose'].includes(args[0]))));
 }
 
 const ghOperations = {
@@ -91,7 +93,8 @@ function allowedHammerGh(argv) {
     const match = /^(--[^=]+)(?:=(.*))?$|^-i*([HqtpXFf])(.*)$/s.exec(arg);
     const flag = match?.[3] ? `-${match[3]}` : match?.[1];
     if (apiValueFlags.has(flag) || apiBodyFlags.has(flag) || ['--method', '-X'].includes(flag)) {
-      const value = match[2] ?? (match[4]?.replace(/^=/, '') || args[++index]);
+      if (match[4]?.startsWith('=')) return false;
+      const value = match[2] ?? (match[4] || args[++index]);
       if (value === undefined) return false;
       if (apiBodyFlags.has(flag)) hasBody = true;
       if (['--method', '-X'].includes(flag)) {

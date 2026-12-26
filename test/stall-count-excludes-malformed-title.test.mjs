@@ -31,7 +31,7 @@ function freshDb() {
   db.exec(`
     CREATE TABLE reviewed_prs (
       repo TEXT, pr_number INTEGER, pr_state TEXT, review_status TEXT, failure_message TEXT,
-      labels_json TEXT DEFAULT '[]'
+      labels_json TEXT DEFAULT '[]', is_draft INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE reviewer_passes (
       repo TEXT, pr_number INTEGER, pass_kind TEXT, status TEXT, gh_comment_id TEXT

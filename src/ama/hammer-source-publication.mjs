@@ -1,5 +1,6 @@
 import { hasUnknownValidationCheckoutEvidence, readDeferredValidationChecks, readUnknownValidationReceipt,
   unknownDefersToCi, validationCheckFailed } from './local-validation-unknown.mjs';
+import { REWRITE_REQUIRES_NATIVE_PUBLICATION } from './hammer-stop-origin.mjs';
 import { reportHammerEarlyFailure } from './hammer-terminal-audit.mjs';
 import { validationFailureEvidence } from './validation-failure.mjs';
 import { conflictPublishBinding } from './hammer-conflict-binding.mjs';
@@ -186,5 +187,5 @@ export async function inspectHammerSource({ branch, previousHead, baseRef, local
       return 'rewrite';
     }
   }
-  throw refusal('local rewrite lacks source-bound rebase proof');
+  throw refusal('local rewrite lacks source-bound rebase proof', REWRITE_REQUIRES_NATIVE_PUBLICATION);
 }

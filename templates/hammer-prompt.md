@@ -305,8 +305,10 @@ head. `exact-head-review-required` means an independent review owns the new head
 
 GitHub calls: `ham_gh` or `ham_pr`. No `--watch` or polling loops.
 API helpers refresh per call, then refresh and retry once on a credential rejection.
-Use the controller's refresh-on-request `ham_git` for remote operations and
-`ham_bounded_git_sync` for fetches. Failed Git credential minting stops with
+Publish PR heads only through `hammer-close.sh`. Use `ham_git` for Git reads
+and local operations and `ham_bounded_git_sync` for fetches. If the native
+publisher cannot prove the rewrite, stop with `rewrite-requires-native-publication`.
+Report the local commit and the reason in the closing status. Failed Git credential minting stops with
 retryable `git-credential-refresh-failed`.
 Never read or print raw token variables.
 
@@ -1192,13 +1194,12 @@ At most one re-author per run, after that close command released its lease
 2. Run `git commit --amend --no-edit --reset-author`. Verify the tree and every
    trailer are byte-identical (compare the entire saved commit message), and
    the parent is unchanged. If verification fails, stop without pushing.
-3. Push in the foreground with
-   `ham_git push origin "HEAD:refs/heads/$branch" --force-with-lease="$branch:$old_head"`,
-   where `old_head` is the exact saved SHA, never a refreshed tracking ref.
-   A failed lease push stops the repair; never retry with a weaker lease.
-4. Hand the pushed SHA to independent review through `hammer-review-handoff.mjs`.
-   Pass `$(git rev-parse HEAD)` as `HEAD` and `--exact-head '<<REVIEWED_SHA>>'`
-   to name the previous reviewed SHA for comparison. End the run after the handoff.
+3. Rerun the native close controller in the foreground. It must prove the
+   candidate against the captured source and publish with the exact lease.
+   If it cannot prove the rewrite, stop with `rewrite-requires-native-publication`
+   and retain the local commit. Report the outcome in the closing-status audit.
+4. The controller hands a published head to independent review. End the run
+   after that handoff.
 <!-- /hammer-reference:E1 -->
 
 Do not merge unless all of these are true:

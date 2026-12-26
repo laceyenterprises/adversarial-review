@@ -3,6 +3,9 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { meteredExecFile } from '../src/metered-gh.mjs';
+import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
+import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
+import { REWRITE_REQUIRES_NATIVE_PUBLICATION } from '../src/ama/hammer-stop-origin.mjs';
 import { reportHammerProgress } from '../src/ama/hammer-progress.mjs';
 import { awaitThrottleIfNeeded, recordResponseRateLimit, recordRateLimitedCall, withGitHubBudgetScope, isGitHubRateLimitError, rateLimitErrorObservation, RATE_LIMIT_LOCK_TIMEOUT, RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS } from '../src/rate-limit-throttle.mjs';
 
@@ -19,6 +22,36 @@ function prOperation(argv) {
   return argv[index] === 'pr' ? argv[index + 1] : undefined;
 }
 const isPrMerge = argv => prOperation(argv) === 'merge';
+
+// These helpers carry writer credentials. Head mutations belong to the native
+// publisher, which binds the source and records the run's publication receipt.
+const localOrReadGit = new Set([
+  'add', 'blame', 'branch', 'cat-file', 'check-ref-format', 'checkout', 'commit', 'diff', 'diff-tree',
+  'fetch', 'for-each-ref', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge-base', 'rebase', 'reset', 'rev-list',
+  'rev-parse', 'show', 'show-ref', 'status', 'switch',
+]);
+function allowedHammerGit(argv) {
+  let index = 0;
+  while (index < argv.length) {
+    if (['-C', '--git-dir', '--work-tree'].includes(argv[index])) index += 2;
+    else if (/^--(?:git-dir=|work-tree=|no-replace-objects$|no-optional-locks$|no-pager$)/.test(argv[index])) index++;
+    else break;
+  }
+  return localOrReadGit.has(argv[index]) || (argv[index] === 'submodule' && ['status', 'update'].includes(argv[index + 1]));
+}
+
+function allowedHammerGh(argv) {
+  if (['view', 'list', 'checks', 'diff', 'comment', 'merge'].includes(prOperation(argv))) return true;
+  const [command, ...args] = argv;
+  if (command !== 'api') return false;
+  if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return true;
+  if (args.length === 5 && args[0] === '--method' && args[1] === 'PATCH'
+    && /^repos\/[\w.-]+\/[\w.-]+\/issues\/comments\/\d+$/.test(args[2])) {
+    return args[3] === '-f' && args[4].startsWith('body=');
+  }
+  const endpoints = args.filter(arg => !['--paginate', '--slurp'].includes(arg));
+  return endpoints.length === 1 && /^repos\/[\w.-]+\/[\w.-]+\//.test(endpoints[0]);
+}
 
 const [action, ...args] = process.argv.slice(2);
 if (action === 'wait' || action === 'record' || action === 'limited' || action === 'admit') {
@@ -51,6 +84,12 @@ if (action === 'wait' || action === 'record' || action === 'limited' || action =
     process.stderr.write(`${error.message}\n`);
     process.exitCode = RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS;
   }
+} else if ((action === 'exec-git' && !allowedHammerGit(args)) || (action === 'exec-hammer' && !allowedHammerGh(args))) {
+  const reason = REWRITE_REQUIRES_NATIVE_PUBLICATION;
+  try { recordHammerPhase(reason); } catch { process.stderr.write('HAM phase receipt unavailable\n'); }
+  reportHammerEarlyFailure(reason);
+  process.stderr.write(`${reason}: use hammer-close.sh to publish a source-proven head.\n`);
+  process.exitCode = 77;
 } else if (['exec', 'exec-hammer', 'exec-git', 'exec-collector-read'].includes(action)) {
   const collectorRead = action === 'exec-collector-read';
   const hammerMerge = action === 'exec-hammer' && isPrMerge(args);

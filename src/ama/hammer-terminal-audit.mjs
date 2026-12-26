@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { resolveHammerAuditRoot } from '../hq-root.mjs';
-import { BUILDER_OWNED_STOP_CODES, COMPANION_PR_MISSING, UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
+import { BUILDER_OWNED_STOP_CODES, COMPANION_PR_MISSING, REWRITE_REQUIRES_NATIVE_PUBLICATION, UNREGISTERED_STOP_CODE, closerFaultRecovery, hammerStopOrigin, registeredHammerStopOrigin,
 } from './hammer-stop-origin.mjs';
 import { missingCompanionReference } from './companion-stop-wait.mjs';
 import { builderHandoffEvidence, builderOwnedStopRecord } from './builder-owned-stop.mjs';
@@ -181,7 +181,8 @@ export function recordHammerEarlyFailure(reason, {
   if (prior && !companionEvidenceAdded && !validationEvidenceAdded && !builderEvidenceAdded && !repairAfterGateCap
     && !(authoritativeFence && prior.reason !== reason && prior.outcome === 'deferred' && HAMMER_RETRYABLE_READ_OUTCOMES.has(prior.reason))) {
     if (rebaseRedrive) return priorRepairHandoff(latest) ? existing : preservedRefusal(prior);
-    if (final === true && prior.outcome === 'failed-without-merge') {
+    // A publication refusal can follow an earlier terminal result in the same run.
+    if (reason === REWRITE_REQUIRES_NATIVE_PUBLICATION || (final === true && prior.outcome === 'failed-without-merge')) {
       recordPhaseAndFinal();
     }
     return existing;

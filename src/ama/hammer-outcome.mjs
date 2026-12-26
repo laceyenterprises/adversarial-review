@@ -64,7 +64,7 @@ function readHammerProgressReceipt({ hqRoot, launchRequestId, runId }, milestone
   return null;
 }
 
-export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, inferSingleRun = false }) {
+export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, inferSingleRun = false, preferLatestPhase = false }) {
   // Older no-delivery rows identify only the launch; multiple runs require the launch row.
   if (inferSingleRun && !runId && /^lrq_[A-Za-z0-9-]+$/.test(launchRequestId || '')) {
     try {
@@ -75,8 +75,9 @@ export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, infe
     } catch { /* No readable run evidence. */ }
   }
   const identity = { hqRoot, launchRequestId, runId };
-  const lastPhase = String(readHammerProgressReceipt(identity, 'terminal-stop')?.reason
-    || readHammerProgressReceipt(identity, 'last-phase')?.reason || raw || 'unknown').slice(0, 512);
+  const milestones = preferLatestPhase ? ['last-phase', 'terminal-stop'] : ['terminal-stop', 'last-phase'];
+  const lastPhase = String(readHammerProgressReceipt(identity, milestones[0])?.reason
+    || readHammerProgressReceipt(identity, milestones[1])?.reason || raw || 'unknown').slice(0, 512);
   let phaseOutcome = classifyHammerExit(lastPhase);
   const headSha = readHammerProgressReceipt(identity, 'remediation-pushed')?.headSha;
   if (phaseOutcome === 'unclassified' && /^[a-f0-9]{40}$/.test(headSha || '')) phaseOutcome = 'remediated-and-pushed';

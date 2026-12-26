@@ -90,17 +90,17 @@ else if (args[0] === 'diff' && args.includes('--raw')) process.stdout.write(':16
   return { dir, env, run, count, noLeaks };
 }
 
-test('HAMGITTOKEN-01: base fetch after an hour mints again; publish and ls-remote share the helper', t => {
+test('HAMGITTOKEN-01: base fetch after an hour mints again; ls-remote shares the helper', t => {
   const f = fixture(t);
   let result = f.run(`${bounded}\nBASE_BRANCH=main\nham_capture_current_base_sha`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(f.count(), 1);
   f.noLeaks(result);
   writeFileSync(join(f.dir, 'clock'), '4000');
-  result = f.run(`${bounded}\nBASE_BRANCH=main\nham_capture_current_base_sha\n${publish}\nham_git push origin HEAD:refs/heads/fixture --force-with-lease=refs/heads/fixture:${head}\nham_git ls-remote origin`);
+  result = f.run(`${bounded}\nBASE_BRANCH=main\nham_capture_current_base_sha\n${publish}\nham_git ls-remote origin`);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.count(), 4);
-  assert.equal(readFileSync(join(f.dir, 'accepted'), 'utf8'), '1\n2\n3\n4\n');
+  assert.equal(f.count(), 3);
+  assert.equal(readFileSync(join(f.dir, 'accepted'), 'utf8'), '1\n2\n3\n');
   f.noLeaks(result);
   const log = readFileSync(join(f.dir, 'remote.log'), 'utf8');
   assert.doesNotMatch(log, /gh auth git-credential|GIT_TRACE|GIT_CURL_VERBOSE/);
@@ -135,11 +135,18 @@ test('HAMGITTOKEN-01: missing refresh command fails without using the held token
   f.noLeaks(result);
 });
 
-test('HAMGITTOKEN-01: failed publication mint returns the same phase outcome', t => {
+test('ham_git refuses an exact-lease push before minting credentials or contacting Git', t => {
   const f = fixture(t);
-  const result = f.run(`${publish}\nham_git push origin HEAD:fixture\nstatus=$?\nprintf '%s:%s' "$status" "$HAM_PHASE_OUTCOME"`, { FAIL_REFRESH: '1' });
-  assert.equal(result.stdout, '76:git-credential-refresh-failed');
-  f.noLeaks(result);
+  const result = f.run(`${publish}
+    ham_git status && ham_git rebase --continue &&
+    ham_git -C . push origin HEAD:refs/heads/fixture --force-with-lease=refs/heads/fixture:${head}`, {
+    HQ_WORKER_RUN_ID: 'wrun_fixture',
+  });
+  assert.match(result.stderr, /rewrite-requires-native-publication/);
+  assert.equal(result.status, 77);
+  assert.equal(f.count(), 0);
+  const phase = JSON.parse(readFileSync(join(f.dir, 'dispatch/lrq_fixture/hammer-progress/wrun_fixture/last-phase.json')));
+  assert.equal(phase.reason, 'rewrite-requires-native-publication');
 });
 
 test('HAMGITTOKEN-01: rebase reads preserve a failed mint and stop before another attempt', t => {

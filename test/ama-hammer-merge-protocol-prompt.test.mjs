@@ -242,12 +242,12 @@ test('the prompt binds outside-lease validation to the saved head and base', () 
   assert.doesNotMatch(HAMMER_TEMPLATE, /Keep the lease held and continue/);
 });
 
-test('the prompt hands a published hammer head to independent review', () => {
+test('the prompt delegates published head handoff to the close controller', () => {
   assert.match(HAMMER_TEMPLATE, /HAM_COMMIT_PUBLICATION_ONLY=1/);
   assert.match(HAMMER_TEMPLATE, /tree IDs/);
   assert.match(HAMMER_TEMPLATE, /HAM_BASE_HEAD=<<REVIEWED_SHA>>/);
   assert.match(HAMMER_TEMPLATE, /Failed tests require repair or release for another hammer pass/);
-  assert.match(HAMMER_TEMPLATE, /Hand the pushed SHA to independent review through `hammer-review-handoff.mjs`/);
+  assert.match(HAMMER_TEMPLATE, /The controller hands a published head to independent review/);
   assert.match(HAMMER_TEMPLATE, /`exact-head-review-required` means an independent review owns the new head/);
   assert.doesNotMatch(HAMMER_TEMPLATE, /90 "\$HAM_NODE_BIN"[^\n]*hammer-head-context\.mjs/,
     'the prompt must reuse the range published under lease');
@@ -878,10 +878,10 @@ test('HAMIDENT-02: bounded unlinked identity repair requires own HAM trailers an
     // command holding its lease for the exact head; the rerun reacquires it.
     "this run's close command for this exact head, holding its merge lease", 'close-result.json',
     'At most one re-author per run', 'git commit --amend --no-edit --reset-author',
-    '--force-with-lease="$branch:$old_head"', 'byte-identical',
-    'hammer-review-handoff.mjs', '--exact-head', 'End the run after the handoff.',
-    'Never re-author a', 'never retry with a weaker lease',
+    'Rerun the native close controller', 'captured source', 'byte-identical',
+    'rewrite-requires-native-publication', 'hands a published head to independent review', 'Never re-author a',
   ]) assert.ok(step.includes(required), `missing repair guard: ${required}`);
+  assert.doesNotMatch(HAMMER_TEMPLATE, /ham_git push/);
 });
 
 test('HAMATTESTRETRY-01 prompt preserves the audit delivery recovery cause', () => {

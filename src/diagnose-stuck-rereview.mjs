@@ -59,6 +59,13 @@ import { fileURLToPath } from 'node:url';
 
 import Database from 'better-sqlite3';
 
+import { activeHammerPublication } from './ama/hammer-publication-ownership.mjs';
+import { isHeldAmaCloserLease, readAmaCloserLease } from './ama/closer-lease.mjs';
+import { hammerNoMergeDetails } from './ama/hammer-outcome.mjs';
+import { readAmaAuditEntry } from './ama/audit.mjs';
+import { REWRITE_REQUIRES_NATIVE_PUBLICATION } from './ama/hammer-stop-origin.mjs';
+import { resolveHammerAuditRoot } from './hq-root.mjs';
+import { readObservedOpenPrHead } from './polling-pr-state.mjs';
 import { writeFileAtomic } from './atomic-write.mjs';
 import { listRecoveringReviewerRoutes, readCascadeState } from './reviewer-cascade.mjs';
 import { requestWatcherWake } from './watcher-wake.mjs';
@@ -320,7 +327,44 @@ function classifyPendingUpstream(row, { now, thresholdMs, rootDir, recoveringRou
   return { stuck: true, ageMinutes, hints, suggestedAction };
 }
 
+function classifyPosted(row, { now, rootDir, jobInfo }) {
+  const { repo, pr_number: prNumber, reviewer_head_sha, revision_ref } = row;
+  const reviewedHead = reviewer_head_sha || revision_ref;
+  const observedHead = row.pr_state === 'open' && readObservedOpenPrHead(rootDir, repo, prNumber);
+  if (!observedHead || !/^[a-f0-9]{40}$/.test(reviewedHead || '')) {
+    return { stuck: false, reason: 'reviewed or watcher-observed open PR head unavailable' };
+  }
+  const identity = { repo, prNumber, headSha: observedHead };
+  const auditRoot = resolveHammerAuditRoot();
+  let stopReason = null;
+  const lease = auditRoot && readAmaCloserLease(rootDir, identity);
+  if (lease) {
+    const { lastPhase } = hammerNoMergeDetails({ hqRoot: auditRoot, launchRequestId: lease.lrqId,
+      inferSingleRun: true, preferLatestPhase: true });
+    if (lastPhase === REWRITE_REQUIRES_NATIVE_PUBLICATION) stopReason = lastPhase;
+    else {
+      try {
+        const latest = readAmaAuditEntry(auditRoot, repo, prNumber, observedHead)?.attempts?.at(-1);
+        if (latest?.reason === REWRITE_REQUIRES_NATIVE_PUBLICATION) stopReason = latest.reason;
+      } catch { /* An unreadable audit does not invalidate the observed head pair. */ }
+    }
+  }
+  const report = { reviewedHead, observedHead, stopReason, reportOnly: true };
+  if (row.rereview_requested_at) return { ...report, stuck: false, reason: 'rereview already requested' };
+  if (reviewedHead === observedHead && !stopReason) return { ...report, stuck: false, reason: 'reviewed head matches' };
+  if (parseTimestamp(row.reviewer_lease_expires_at) > now
+    || jobInfo.byBucket['in-progress']?.length
+    || [observedHead, reviewedHead].some(headSha => isHeldAmaCloserLease(rootDir, { ...identity, headSha })
+      || activeHammerPublication({ rootDir, ...identity, headSha, now }))) {
+    return { ...report, stuck: false, reason: 'review or closer ownership is still active' };
+  }
+  const hints = [`reviewed head ${reviewedHead}; last watcher-observed PR head ${observedHead}`];
+  if (stopReason) hints.push(stopReason);
+  return { ...report, stuck: true, hints };
+}
+
 function classifyRow(row, { now, thresholdMs, jobInfo, reviewPassInfo, rootDir, recoveringRoutes = new Set() }) {
+  if (row.review_status === 'posted') return classifyPosted(row, { now, rootDir, jobInfo });
   if (row.review_status === 'pending-upstream') {
     return classifyPendingUpstream(row, { now, thresholdMs, rootDir, recoveringRoutes });
   }
@@ -402,11 +446,11 @@ function formatHumanRow({ row, classification, jobInfo, reviewPassInfo }) {
     lines.push(`  latestReviewerPass    : (none found since rereview request)`);
   }
   if (classification.stuck) {
-    lines.push(`  *** STUCK *** age=${classification.ageMinutes}min`);
+    lines.push(classification.reportOnly ? '  *** STUCK *** (report only)' : `  *** STUCK *** age=${classification.ageMinutes}min`);
     for (const hint of classification.hints || []) {
       lines.push(`    hint                : ${hint}`);
     }
-    lines.push(`  suggested action      : ${classification.suggestedAction}`);
+    if (classification.suggestedAction) lines.push(`  suggested action      : ${classification.suggestedAction}`);
   } else {
     lines.push(`  status                : not-stuck — ${classification.reason}`);
   }
@@ -829,6 +873,7 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
           -- "Terminal-PR decision boundary" note in the file header.
           WHERE pr_state = 'open'
             AND (review_status = 'pending-upstream'
+              OR (review_status = 'posted' AND NULLIF(rereview_requested_at, '') IS NULL)
               OR (review_status = 'pending' AND rereview_requested_at IS NOT NULL))
           ORDER BY COALESCE(NULLIF(rereview_requested_at, ''), reviewed_at, last_attempted_at, '') ASC,
                    repo ASC,
@@ -859,7 +904,7 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
     }
     const stuck = report.filter((r) => r.classification.stuck);
     const applyResults = args.apply
-      ? applyStuckRereviewRows({ db, rootDir, stuckRows: stuck, limit, thresholdMs })
+      ? applyStuckRereviewRows({ db, rootDir, stuckRows: stuck.filter(entry => !entry.classification.reportOnly), limit, thresholdMs })
       : [];
     const appliedCount = applyResults.filter((result) => result.applied).length;
     const skippedApplyCount = applyResults.filter((result) => result.skipped).length;

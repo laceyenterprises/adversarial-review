@@ -7,6 +7,9 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+import { recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
+import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
+import { buildEtagCallKey, putCachedEtag } from '../src/etag-cache.mjs';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
 import { isExplicitOperatorReviewRetrigger } from '../src/first-pass-review-suppression.mjs';
 import {
@@ -129,12 +132,49 @@ function seedReviewerPass(root, fields = {}) {
 
 async function runDiagnose(root, ...extraArgs) {
   try {
-    const { stdout, stderr } = await execFileAsync('node', [SCRIPT, '--root-dir', root, '--json', ...extraArgs]);
+    const { stdout, stderr } = await execFileAsync('node', [SCRIPT, '--root-dir', root, '--json', ...extraArgs],
+      { env: { ...process.env, HAM_HQ_ROOT: root } });
     return { code: 0, stdout, stderr };
   } catch (err) {
     return { code: err.code ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '' };
   }
 }
+
+test('reports an ownerless posted mismatch without queuing a wake, including under --apply', async t => {
+  const root = makeRoot(t);
+  const repo = 'example/head-mismatch';
+  const reviewedHead = 'a'.repeat(40), observedHead = 'b'.repeat(40);
+  const row = { repo, review_status: 'posted', reviewer_head_sha: reviewedHead, revision_ref: reviewedHead };
+  for (const prNumber of [1, 2, 3, 4]) {
+    seedReviewedPRsRow(root, { ...row, pr_number: prNumber,
+      rereview_requested_at: prNumber === 2 ? new Date().toISOString() : null });
+    putCachedEtag(root, buildEtagCallKey({ repo, prNumber, category: 'pr_head_state',
+      endpoint: 'GET /repos/{owner}/{repo}/pulls/{pull_number}',
+      params: { owner: 'example', repo: 'head-mismatch', pull_number: prNumber } }), 'fixture', {
+      number: prNumber, state: 'open', base: { repo: { full_name: repo } }, head: { sha: prNumber === 4 ? reviewedHead : observedHead },
+    });
+  }
+  acquireAmaCloserLease({ rootDir: root, repo, prNumber: 3, headSha: observedHead });
+  const stopped = { repo, prNumber: 4, headSha: reviewedHead };
+  acquireAmaCloserLease({ rootDir: root, ...stopped });
+  const lrqId = 'lrq_fixture';
+  updateAmaCloserLease({ rootDir: root, ...stopped, lrqId, status: 'dispatched' });
+  updateAmaCloserLease({ rootDir: root, ...stopped, status: 'terminal', terminalOutcome: 'deferred' });
+  const env = { HAM_HQ_ROOT: root, HQ_LAUNCH_REQUEST_ID: lrqId, HQ_WORKER_RUN_ID: 'wrun_fixture',
+    HAM_REPO: repo, HAM_PR_NUMBER: '4', HAM_REVIEWED_SHA: reviewedHead };
+  recordHammerEarlyFailure('required-checks-failed', { env, final: true });
+  recordHammerEarlyFailure('rewrite-requires-native-publication', { env });
+  const dry = await runDiagnose(root);
+  assert.equal(dry.code, 4, dry.stderr);
+  const report = JSON.parse(dry.stdout);
+  assert.deepEqual(report.rows.filter(entry => entry.classification.stuck).map(({ row }) => row.pr_number), [1, 4]);
+  assert.deepEqual([report.rows[0].classification.reviewedHead, report.rows[0].classification.observedHead],
+    [reviewedHead, observedHead]);
+  assert.equal(report.rows.at(-1).classification.stopReason, 'rewrite-requires-native-publication');
+  const apply = await runDiagnose(root, '--apply');
+  assert.equal(apply.code, 0, apply.stderr);
+  assert.deepEqual(JSON.parse(apply.stdout).applyResults, []);
+});
 
 test('diagnoses overdue upstream holds in queue and exact-PR scans without re-arming them', async (t) => {
   const root = makeRoot(t);

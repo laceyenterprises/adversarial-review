@@ -32,6 +32,23 @@ function fixture(t, script) {
   return env;
 }
 
+test('ham_gh allows reads but refuses head writers before spawning gh', t => {
+  const env = fixture(t, 'console.log(JSON.stringify(process.argv.slice(2)))');
+  Object.assign(env, { HAM_HQ_ROOT: env.PATH, HQ_LAUNCH_REQUEST_ID: 'lrq_fixture', HQ_WORKER_RUN_ID: 'wrun_fixture' });
+  const invoke = argv => spawnSync(process.execPath, [helper, 'exec-hammer', ...argv],
+    { env, encoding: 'utf8', timeout: 5000 });
+  const read = ['api', '--paginate', '--slurp', 'repos/example/repo/issues/1/comments'];
+  assert.deepEqual(JSON.parse(invoke(read).stdout), read);
+  for (const argv of [['pr', 'update-branch', '1'], ['pr', 'create'],
+    ['api', '--method=PATCH', 'repos/example/repo/git/refs/heads/feature', '-f', 'sha=new'],
+    ['api', 'graphql', '-f', 'query=mutation { updatePullRequestBranch(input:{}) { clientMutationId } }']]) {
+    const result = invoke(argv);
+    assert.equal(result.status, 77, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /rewrite-requires-native-publication/);
+  }
+});
+
 test('collector reads accept leading repository flags and preserve gh argv', t => {
   const env = { ...fixture(t, 'console.log(JSON.stringify(process.argv.slice(2)))'), GH_TOKEN: 'collector-fixture' };
   for (const operation of ['list', 'view', 'checks']) {
@@ -189,9 +206,9 @@ for (const prefix of [[], ['-R', 'fixture/repo'], ['--repo', 'fixture/repo'],
   });
 }
 
-for (const args of [['api', 'pr', 'merge'], ['--repo', 'pr', 'merge'],
-  ['pr', 'view', '42'], ['pr', 'view', '--template', 'pr', 'merge']]) {
-  test(`non-merge arguments emit no receipt: ${JSON.stringify(args)}`, t => {
+for (const [args, status] of [[['api', 'pr', 'merge'], 77], [['--repo', 'pr', 'merge'], 77],
+  [['pr', 'view', '42'], 0], [['pr', 'view', '--template', 'pr', 'merge'], 0]]) {
+  test(`non-merge arguments emit no merge receipt: ${JSON.stringify(args)}`, t => {
     const env = fixture(t, "process.stdout.write('done');");
     env.HAM_HQ_ROOT = env.PATH;
     env.HQ_LAUNCH_REQUEST_ID = 'lrq_fixture';
@@ -200,8 +217,9 @@ for (const args of [['api', 'pr', 'merge'], ['--repo', 'pr', 'merge'],
     const result = spawnSync(process.execPath, [helper, 'exec-hammer', ...args],
       { env, encoding: 'utf8', timeout: 5000 });
     assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(existsSync(join(env.HAM_HQ_ROOT, 'dispatch')), false);
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(existsSync(join(env.HAM_HQ_ROOT,
+      'dispatch/lrq_fixture/hammer-progress/wrun_fixture/merge-attempted.json')), false);
   });
 }
 

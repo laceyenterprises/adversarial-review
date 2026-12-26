@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 
+export const REWRITE_REQUIRES_NATIVE_PUBLICATION = 'rewrite-requires-native-publication';
 export const COMPANION_PR_MISSING = 'companion-submodule-pr-missing';
 export const LIVE_PACK_OPERATOR_EDIT = 'live-pack-operator-edit';
 
@@ -294,6 +295,7 @@ export const HAMMER_STOP_ORIGINS = Object.freeze({
   'published-head-probe-directory-failed': 'closer',
   'published-head-snapshot-write-failed': 'closer',
   'published-head-sync-failed': 'closer',
+  [REWRITE_REQUIRES_NATIVE_PUBLICATION]: 'world',
   'source-publication-refused': 'closer',
   'public-identity-refused': 'world',
   'public-identity-unavailable': 'infrastructure',

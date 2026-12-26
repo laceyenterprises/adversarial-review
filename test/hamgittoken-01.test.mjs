@@ -2,11 +2,12 @@ import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { hammerGitOptions } from '../src/hammer-token.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES } from '../src/ama/hammer-phase-outcome.mjs';
+import { recordHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 
 const root = resolve('.');
@@ -90,17 +91,17 @@ else if (args[0] === 'diff' && args.includes('--raw')) process.stdout.write(':16
   return { dir, env, run, count, noLeaks };
 }
 
-test('HAMGITTOKEN-01: base fetch after an hour mints again; publish and ls-remote share the helper', t => {
+test('HAMGITTOKEN-01: base fetch after an hour mints again; ls-remote shares the helper', t => {
   const f = fixture(t);
   let result = f.run(`${bounded}\nBASE_BRANCH=main\nham_capture_current_base_sha`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(f.count(), 1);
   f.noLeaks(result);
   writeFileSync(join(f.dir, 'clock'), '4000');
-  result = f.run(`${bounded}\nBASE_BRANCH=main\nham_capture_current_base_sha\n${publish}\nham_git push origin HEAD:refs/heads/fixture --force-with-lease=refs/heads/fixture:${head}\nham_git ls-remote origin`);
+  result = f.run(`${bounded}\nBASE_BRANCH=main\nham_capture_current_base_sha\n${publish}\nham_git ls-remote origin`);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.count(), 4);
-  assert.equal(readFileSync(join(f.dir, 'accepted'), 'utf8'), '1\n2\n3\n4\n');
+  assert.equal(f.count(), 3);
+  assert.equal(readFileSync(join(f.dir, 'accepted'), 'utf8'), '1\n2\n3\n');
   f.noLeaks(result);
   const log = readFileSync(join(f.dir, 'remote.log'), 'utf8');
   assert.doesNotMatch(log, /gh auth git-credential|GIT_TRACE|GIT_CURL_VERBOSE/);
@@ -135,11 +136,49 @@ test('HAMGITTOKEN-01: missing refresh command fails without using the held token
   f.noLeaks(result);
 });
 
-test('HAMGITTOKEN-01: failed publication mint returns the same phase outcome', t => {
+test('ham_git permits local remediation and refuses raw pushes without stopping the run', t => {
   const f = fixture(t);
-  const result = f.run(`${publish}\nham_git push origin HEAD:fixture\nstatus=$?\nprintf '%s:%s' "$status" "$HAM_PHASE_OUTCOME"`, { FAIL_REFRESH: '1' });
-  assert.equal(result.stdout, '76:git-credential-refresh-failed');
-  f.noLeaks(result);
+  const env = { ...f.env, HQ_WORKER_RUN_ID: 'wrun_fixture' };
+  const result = f.run(`${publish}
+    set -e
+    ham_git status
+    ham_git rebase --continue
+    ham_git restore file.js
+    ham_git cherry-pick synthetic
+    ham_git stash
+    ham_git grep pattern
+    ham_git remote -v
+    ham_git -c core.quotepath=false diff
+    ham_git -C . push origin HEAD:refs/heads/fixture --force-with-lease=refs/heads/fixture:${head}`, {}, env);
+  assert.match(result.stderr, /rewrite-requires-native-publication/);
+  assert.equal(result.status, 77);
+  assert.equal(f.count(), 0);
+  assert.equal(existsSync(join(f.dir, 'remote.log')), false);
+  assert.equal(existsSync(join(f.dir, 'dispatch/lrq_fixture/hammer-progress/wrun_fixture/last-phase.json')), false);
+  assert.equal(readAmaAuditEntry(f.dir, 'fixture/repo', 42, head), null);
+  recordHammerEarlyFailure('needs-rebase-repair', { env });
+  assert.equal(readAmaAuditEntry(f.dir, 'fixture/repo', 42, head).attempts.at(-1).continuation.kind, 'redrive');
+  const failingEnv = { ...env, HAM_PR_NUMBER: '43', HQ_WORKER_RUN_ID: 'wrun_failure' };
+  assert.equal(f.run(`${publish}\nham_git push origin HEAD`, {}, failingEnv).status, 77);
+  recordHammerEarlyFailure('required-checks-failed', { env: failingEnv, final: true });
+  assert.equal(readAmaAuditEntry(f.dir, 'fixture/repo', 43, head).attempts.at(-1).reason, 'required-checks-failed');
+});
+
+test('ham_git refuses command-execution options before Git or credential preparation', t => {
+  const f = fixture(t);
+  for (const args of [
+    ['grep', '-O', 'pattern'], ['grep', '--open-files-in-pager', 'pattern'],
+    ['--paginate', 'status'], ['remote', '-v', 'show', 'origin'],
+    ['rebase', '--exec', 'true'], ['rebase', '--exec=true'], ['rebase', '-x', 'true'],
+    ['rebase', '-xtrue'], ['ls-remote', '--upload-pack=true', '.'],
+    ['fetch', '--upload-pack', 'true', '.'], ['fetch', '--receive-pack=true', '.'],
+    ['ls-remote', '--upload-p=true', '.'],
+  ]) {
+    const result = f.run(`${publish}\nham_git ${args.map(quote).join(' ')}`);
+    assert.equal(result.status, 77, args.join(' '));
+  }
+  assert.equal(f.count(), 0);
+  assert.equal(existsSync(join(f.dir, 'remote.log')), false);
 });
 
 test('HAMGITTOKEN-01: rebase reads preserve a failed mint and stop before another attempt', t => {

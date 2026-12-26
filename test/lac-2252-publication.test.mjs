@@ -508,7 +508,7 @@ for (const conflict of [false, true]) {
     const candidate = f.commit(f.closer, 'follow-up-remediation');
     for (const result of [output(f.api()), output(f.direct(candidate, f.start))]) {
       assert.equal(result.route, 'refused');
-      assert.equal(result.phaseOutcome, 'source-publication-refused');
+      assert.equal(result.phaseOutcome, 'rewrite-requires-native-publication');
     }
     assert.equal(f.remoteHead(), f.start);
     assert.equal(f.git(f.closer, 'rev-parse', 'HEAD'), candidate);

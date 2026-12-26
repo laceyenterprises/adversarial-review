@@ -64,19 +64,33 @@ function readHammerProgressReceipt({ hqRoot, launchRequestId, runId }, milestone
   return null;
 }
 
-export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, inferSingleRun = false }) {
-  // Older no-delivery rows identify only the launch; multiple runs require the launch row.
+export function hammerNoMergeDetails({ hqRoot, launchRequestId, runId, raw, inferSingleRun = false, preferLatestPhase = false }) {
+  const milestones = preferLatestPhase ? ['last-phase', 'terminal-stop'] : ['terminal-stop', 'last-phase'];
+  const phaseFor = runId => {
+    const identity = { hqRoot, launchRequestId, runId };
+    const first = readHammerProgressReceipt(identity, milestones[0]);
+    return first?.reason ? first : readHammerProgressReceipt(identity, milestones[1]);
+  };
+  let phase;
+  // Callers without a run ID can opt into a launch-wide diagnostic. The
+  // default still requires unambiguous run identity for outcome attribution.
   if (inferSingleRun && !runId && /^lrq_[A-Za-z0-9-]+$/.test(launchRequestId || '')) {
     try {
       const runs = readdirSync(join(hqRoot, 'dispatch', launchRequestId, 'hammer-progress'), { withFileTypes: true })
         .filter(entry => entry.isDirectory());
       if (runs.length === 1) runId = runs[0].name;
-      if (runs.length > 1) return { phaseOutcome: classifyHammerExit(), lastPhase: raw || 'unknown', ambiguousRun: true };
+      if (runs.length > 1) {
+        if (preferLatestPhase) {
+          phase = runs.map(run => phaseFor(run.name)).filter(receipt => receipt?.reason && Number.isFinite(Date.parse(receipt.at)))
+            .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.runId.localeCompare(b.runId))[0];
+        }
+        if (!phase) return { phaseOutcome: classifyHammerExit(), lastPhase: raw || 'unknown', ambiguousRun: true };
+        runId = phase.runId;
+      }
     } catch { /* No readable run evidence. */ }
   }
   const identity = { hqRoot, launchRequestId, runId };
-  const lastPhase = String(readHammerProgressReceipt(identity, 'terminal-stop')?.reason
-    || readHammerProgressReceipt(identity, 'last-phase')?.reason || raw || 'unknown').slice(0, 512);
+  const lastPhase = String((phase || phaseFor(runId))?.reason || raw || 'unknown').slice(0, 512);
   let phaseOutcome = classifyHammerExit(lastPhase);
   const headSha = readHammerProgressReceipt(identity, 'remediation-pushed')?.headSha;
   if (phaseOutcome === 'unclassified' && /^[a-f0-9]{40}$/.test(headSha || '')) phaseOutcome = 'remediated-and-pushed';

@@ -42,6 +42,12 @@ and the merge lease. A blocking exact-head review returns to normal findings
 remediation. Archived preservation refusals use the existing bounded closer
 retry. The old audit rows remain readable.
 
+Only the controller records an unproven rewrite as a stop. An unsuccessful raw
+helper command leaves the existing phase and audit available for later repair
+or failure handling. Posted-review diagnostics look for the rewrite reason in
+the newest run phase for each closer launch and in audits for the observed and
+reviewed heads, including after lease cleanup.
+
 Hammer exact-head review uses a PR-wide handoff budget. The first publication
 that would exceed the existing remediation-round budget parks review and closer
 admission across subsequent heads. The watcher pages once for that park with

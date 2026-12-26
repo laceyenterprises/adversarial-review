@@ -3,10 +3,11 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { meteredExecFile } from '../src/metered-gh.mjs';
+import { REWRITE_REQUIRES_NATIVE_PUBLICATION } from '../src/ama/hammer-stop-origin.mjs';
 import { reportHammerProgress } from '../src/ama/hammer-progress.mjs';
 import { awaitThrottleIfNeeded, recordResponseRateLimit, recordRateLimitedCall, withGitHubBudgetScope, isGitHubRateLimitError, rateLimitErrorObservation, RATE_LIMIT_LOCK_TIMEOUT, RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS } from '../src/rate-limit-throttle.mjs';
 
-function prOperation(argv) {
+function ghCommand(argv) {
   // Skip repository options without mistaking option values or another
   // command's positional arguments for a PR subcommand.
   let index = 0;
@@ -16,9 +17,95 @@ function prOperation(argv) {
     else if (arg.startsWith('--repo=') || (arg.startsWith('-R') && arg.length > 2)) index += 1;
     else break;
   }
-  return argv[index] === 'pr' ? argv[index + 1] : undefined;
+  return argv.slice(index);
+}
+function prOperation(argv) {
+  const [command, operation] = ghCommand(argv);
+  return command === 'pr' ? operation : undefined;
 }
 const isPrMerge = argv => prOperation(argv) === 'merge';
+
+// These helpers carry writer credentials. Head mutations belong to the native
+// publisher, which binds the source and records the run's publication receipt.
+const localOrReadGit = new Set([
+  'add', 'apply', 'blame', 'branch', 'cat-file', 'check-attr', 'check-ignore', 'check-ref-format',
+  'checkout', 'cherry', 'cherry-pick', 'clean', 'commit', 'describe', 'diff', 'diff-files', 'diff-index', 'diff-tree',
+  'fetch', 'for-each-ref', 'grep', 'init', 'log', 'ls-files', 'ls-remote', 'ls-tree', 'merge', 'merge-base',
+  'mv', 'pull', 'rebase', 'reflog', 'reset', 'restore', 'rev-list', 'rev-parse', 'revert', 'rm', 'shortlog', 'show',
+  'show-ref', 'stash', 'status', 'switch', 'symbolic-ref', 'tag', 'update-index', 'worktree',
+]);
+const gitValueOptions = new Set(['-C', '--git-dir', '--work-tree', '--namespace']);
+const gitPresentationConfig = /^(?:core\.quotepath|color\.[a-z]+|diff\.colorMoved)=/i;
+const gitCommandOptions = ['--exec', '--upload-pack', '--receive-pack', '--open-files-in-pager'];
+function allowedHammerGit(argv) {
+  let index = 0;
+  while (index < argv.length) {
+    const arg = argv[index];
+    if (gitValueOptions.has(arg) || (arg === '-c' && gitPresentationConfig.test(argv[index + 1] || ''))) index += 2;
+    else if (/^--(?:(?:git-dir|work-tree|namespace)=|(?:no-replace-objects|no-optional-locks|no-pager|bare|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs)$)/.test(arg)) index++;
+    else break;
+  }
+  const [command, ...args] = argv.slice(index);
+  for (const arg of args) {
+    if (arg === '--') break;
+    const option = arg.split('=')[0];
+    if ((option.startsWith('--') && option.length > 2 && gitCommandOptions.some(name => name.startsWith(option)))
+      || (command === 'rebase' && /^-[^-]*x/.test(arg))
+      || (command === 'grep' && /^-[^-]*O/.test(arg))) return false;
+  }
+  return localOrReadGit.has(command)
+    || (command === 'submodule' && ['status', 'update'].includes(args[0]))
+    || (command === 'remote' && (args.length === 0 || ['get-url', 'show'].includes(args[0])
+      || (args.length === 1 && ['-v', '--verbose'].includes(args[0]))));
+}
+
+const ghOperations = {
+  run: ['view', 'list', 'download'],
+  workflow: ['view', 'list'],
+  repo: ['view', 'list'],
+  issue: ['view', 'list', 'status'],
+  release: ['view', 'list', 'download'],
+  search: ['code', 'commits', 'issues', 'prs', 'repos'],
+  pr: ['view', 'list', 'checks', 'diff', 'status', 'comment', 'merge'],
+};
+const apiReadFlags = /^(?:--(?:paginate|slurp|include|silent|verbose)|-i+)(?:=[^=]*)?$/;
+const apiValueFlags = new Set(['--cache', '--header', '--hostname', '--jq', '--template', '--preview', '-H', '-q', '-t', '-p']);
+const apiBodyFlags = new Set(['--field', '--raw-field', '--input', '-F', '-f']);
+function allowedHammerGh(argv) {
+  const [command, ...args] = ghCommand(argv);
+  if (command !== 'api') return Object.hasOwn(ghOperations, command) && ghOperations[command].includes(args[0]);
+  if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return true;
+  if (args.length === 5 && args[0] === '--method' && args[1] === 'PATCH'
+    && /^repos\/[\w.-]+\/[\w.-]+\/issues\/comments\/\d+$/.test(args[2])) {
+    return args[3] === '-f' && args[4].startsWith('body=');
+  }
+  let endpoint;
+  let hasBody = false;
+  let explicitGet = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--') {
+      if (endpoint === undefined && index === args.length - 2) endpoint = args[index + 1];
+      else if (index !== args.length - 1) return false;
+      break;
+    }
+    if (apiReadFlags.test(arg)) continue;
+    const match = /^(--[^=]+)(?:=(.*))?$|^-i*([HqtpXFf])(.*)$/s.exec(arg);
+    const flag = match?.[3] ? `-${match[3]}` : match?.[1];
+    if (apiValueFlags.has(flag) || apiBodyFlags.has(flag) || ['--method', '-X'].includes(flag)) {
+      if (match[4]?.startsWith('=')) return false;
+      const value = match[2] ?? (match[4] || args[++index]);
+      if (value === undefined) return false;
+      if (apiBodyFlags.has(flag)) hasBody = true;
+      if (['--method', '-X'].includes(flag)) {
+        if (value.toUpperCase() !== 'GET') return false;
+        explicitGet = true;
+      }
+    } else if (arg.startsWith('-') || endpoint !== undefined) return false;
+    else endpoint = arg;
+  }
+  return Boolean(endpoint) && endpoint.replace(/^\//, '').split('?')[0] !== 'graphql' && (explicitGet || !hasBody);
+}
 
 const [action, ...args] = process.argv.slice(2);
 if (action === 'wait' || action === 'record' || action === 'limited' || action === 'admit') {
@@ -51,6 +138,12 @@ if (action === 'wait' || action === 'record' || action === 'limited' || action =
     process.stderr.write(`${error.message}\n`);
     process.exitCode = RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS;
   }
+} else if ((action === 'exec-git' && !allowedHammerGit(args)) || (action === 'exec-hammer' && !allowedHammerGh(args))) {
+  const reason = REWRITE_REQUIRES_NATIVE_PUBLICATION;
+  // The caller can recover by using the publisher. A helper refusal is not a
+  // controller decision and must leave its phase and terminal audit alone.
+  process.stderr.write(`${reason}: use hammer-close.sh to publish a source-proven head.\n`);
+  process.exitCode = 77;
 } else if (['exec', 'exec-hammer', 'exec-git', 'exec-collector-read'].includes(action)) {
   const collectorRead = action === 'exec-collector-read';
   const hammerMerge = action === 'exec-hammer' && isPrMerge(args);

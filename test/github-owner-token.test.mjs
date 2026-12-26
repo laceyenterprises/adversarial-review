@@ -2,6 +2,9 @@ import { fixtureAdapterBin, legacyMint, tokenFixture } from './helpers/github-ad
 import './helpers/rate-limit-state-isolation.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Octokit } from '@octokit/rest';
 import { createGithubOwnerTokenSelector, githubOwnerTokens, githubTargetOwner, githubTargetRepo,
   githubTokenForTarget, githubTokenRole, githubEnvForTarget, recordGithubToken } from '../src/github-owner-token.mjs';
@@ -18,6 +21,8 @@ import { __test__ as githubApi, fetchPullRequestHeadAndState, fetchPullRequestRe
 import { __test__ as reviewer } from '../src/reviewer.mjs';
 import { githubCredential } from '../src/rate-limit-throttle.mjs';
 import { postExactHeadReview } from '../src/reviewer-exact-head-post.mjs';
+import { fetchLatestLabelEvent } from '../src/github-label-events.mjs';
+import { reportRetriggerReviewFailure } from '../src/retrigger-review-failure.mjs';
 
 const quiet = { log() {}, warn() {} };
 const reviewerEnv = 'GH_CODEX_REVIEWER_TOKEN';
@@ -52,6 +57,70 @@ function serviceEnv() {
   return { GH_TOKEN: 'home-service', GITHUB_TOKEN: 'home-service',
     GHO_API_CALL_LOG_DISABLE: '1', GHO_RATE_LIMIT_SHARED_STATE_PATH: process.env.GHO_RATE_LIMIT_SHARED_STATE_PATH };
 }
+
+test('retrigger timeline uses the repository installation and preserves the home credential', async () => {
+  const { calls } = install();
+  const env = serviceEnv();
+  const head = 'a'.repeat(40);
+  for (const [owner, token] of [['other-org', 'merge-agent@other-org-1'], ['home-org', 'home-service']]) {
+    const event = await fetchLatestLabelEvent(`${owner}/fixture`, 42, 'retrigger-review', {
+      env,
+      execFileImpl: async (bin, args, options) => {
+        if (bin !== 'gh') throw new Error('fixture adapter unavailable');
+        assert.deepEqual(args.slice(0, 2), ['api', 'graphql']);
+        assert.ok(args.includes(`owner=${owner}`));
+        assert.ok(args.includes('name=fixture'));
+        assert.equal(options.env.GH_TOKEN, token);
+        assert.equal(options.env.GITHUB_TOKEN, token);
+        return { stdout: JSON.stringify({ data: { repository: { pullRequest: {
+          headRefOid: head,
+          timelineItems: { nodes: [
+            { __typename: 'PullRequestCommit', commit: { oid: head } },
+            { __typename: 'LabeledEvent', id: 'fixture-event', label: { name: 'retrigger-review' }, actor: { login: 'fixture-operator' } },
+          ] },
+        } } } }) };
+      },
+    });
+    assert.equal(event.id, 'fixture-event');
+  }
+  assert.deepEqual(calls.map(({ repo, role }) => ({ repo, role })), [{ repo: 'other-org/fixture', role: 'merge-agent' }]);
+  assert.equal(env.GH_TOKEN, 'home-service');
+});
+
+test('an inaccessible retrigger timeline is retried and pages and logs once per PR head', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'retrigger-label-failure-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const repo = 'other-org/fixture';
+  const prNumber = 42;
+  const env = serviceEnv();
+  const pages = [], logs = [];
+  let reads = 0;
+  for (const headSha of ['a', 'a', 'b', 'a'].map(char => char.repeat(40))) {
+    let readError;
+    await assert.rejects(fetchLatestLabelEvent(repo, prNumber, 'retrigger-review', {
+      env,
+      execFileImpl: async (bin, _args, options) => {
+        if (bin !== 'gh') throw new Error('fixture adapter unavailable');
+        assert.equal(options.env.GH_TOKEN, 'merge-agent@other-org-1');
+        reads++;
+        throw new Error('Could not resolve to a Repository');
+      },
+    }), error => {
+      assert.match(error.message, /Could not resolve to a Repository/);
+      readError = error;
+      return true;
+    });
+    await reportRetriggerReviewFailure({
+      rootDir, repo, prNumber, headSha, error: readError,
+      deliverAlert: async message => { pages.push(message); },
+      logger: { error: message => logs.push(message) },
+    });
+  }
+  assert.equal(reads, 4);
+  assert.equal(pages.length, 2);
+  assert.equal(logs.length, 2);
+  for (const page of pages) assert.match(page, /other-org\/fixture#42@[ab]{40} \(repository-inaccessible\)/);
+});
 
 test('adapter token request requires the repository and role and preserves force refresh', async () => {
   const requests = [];

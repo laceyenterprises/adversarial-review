@@ -10,6 +10,7 @@ import { WATCHER_POLL_INTERVAL_MS } from '../watcher-poll-interval.mjs';
 
 export const CLOSURE_WAIT_BOUND_MS = 30 * 60 * 1000;
 export const CLOSURE_WAIT_RETRY_MS = 30_000;
+export const RETRIGGER_REVIEW_FAILURE_ALERT = 'retrigger-review-processing-failed';
 const CI_WAIT_FRESHNESS_MS = WATCHER_POLL_INTERVAL_MS + 120_000;
 const CI_WAIT_REASON = /^action=wait-for-CI actor=ci reason=(\S+) head=(\S+)(?: |$)/;
 
@@ -215,7 +216,7 @@ async function observeClosureWaitWithinRepositoryCycle({ rootDir, repo, prNumber
       `).run(reason, headSha, reasonClass);
       // CI ownership is an observation, separate from the durable page budget.
       // Another wait on this head supersedes it without resetting that budget.
-      if (!hostOverload) {
+      if (!hostOverload && reasonClass !== RETRIGGER_REVIEW_FAILURE_ALERT) {
         const ciObservedAt = reasonClass === 'bounded-wait' && !anchorOnly
           && CI_WAIT_REASON.exec(reason)?.[2] === headSha ? now : null;
         db.prepare("UPDATE waits_by_class SET ci_observed_at=? WHERE head=? AND class='bounded-wait'")

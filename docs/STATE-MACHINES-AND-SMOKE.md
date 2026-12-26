@@ -401,6 +401,13 @@ fixtures cover paused conflict continuation, clean publication and refusal
 of an unconfigured author. Every published hammer head requires independent
 review and green required CI at the exact SHA.
 
+For a PR parked by the hammer review-cycle cap, the watcher processes
+`retrigger-review` using the destination repository's GitHub installation.
+Processing failures retry on the ordinary poll cadence. The watcher logs
+the first failure and queues one operator page per PR head with the
+repository and error class. After normal deployment, SRE checks that
+outstanding operator release labels are consumed and the parked reviews queue.
+
 Public replay cleanup preserves existing lifecycle states and merge authority.
 The replay deadline is capped by remaining rebase/CI time; a local replay timeout
 stops update-branch retries. Settled kills allow a one-second TERM grace and

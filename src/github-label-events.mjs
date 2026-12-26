@@ -208,9 +208,11 @@ async function fetchLatestLabelEventUncached(repo, prNumber, labelName, {
       `name=${name}`,
       '-F',
       `number=${Number(prNumber)}`,
-    ], { maxBuffer: 5 * 1024 * 1024, env, ...(requireLiveTimeline ? { timeout: 15_000 } : {}) });
+    ], { maxBuffer: 5 * 1024 * 1024, env, credentialTarget: repo, ...(requireLiveTimeline ? { timeout: 15_000 } : {}) });
     const parsed = JSON.parse(String(stdout || '{}'));
-    if (requireLiveTimeline && parsed.errors?.length) throw new Error('Label timeline query failed');
+    if (parsed.errors?.length) {
+      throw new Error(`Label timeline query failed: ${parsed.errors[0]?.message || 'unknown GraphQL error'}`);
+    }
     return parsed?.data?.repository?.pullRequest || null;
   };
   const pullRequest = requireLiveTimeline ? await readTimeline() : await readPostedReviewResource(

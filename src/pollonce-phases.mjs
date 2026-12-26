@@ -147,6 +147,7 @@ import {
   RETRIGGER_REVIEW_LABEL,
   tryRetriggerReviewFromLabel,
 } from './follow-up-retrigger-review-label.mjs';
+import { reportRetriggerReviewFailure } from './retrigger-review-failure.mjs';
 import { fetchPullRequestHeadAndState } from './github-api.mjs';
 import {
   createHeadCloserCommitSuppressionResolver,
@@ -908,6 +909,11 @@ async function runReviewSubjectPhases(entry, ctx) {
       const observeLabelControl = createLabelControlObservationCache(operatorSurface);
       // Consume attributable label requests through the review-row CAS.
       const consumeReviewRetrigger = async () => {
+        const reportFailure = failure => reportRetriggerReviewFailure({
+          rootDir: ROOT, repo: repoPath, prNumber, headSha: subject.headSha || 'unknown-head',
+          deliverAlert: deliverAlertFn, ...failure,
+        });
+        let result;
         try {
           const labelControl = await observeLabelControl(
             subject.ref,
@@ -922,7 +928,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           const operatorLabelAppliedAt = actor && !actor.endsWith('[bot]') && !actor.includes('/')
             && loadConfigCached().getMergeAuthorityConfig().operatorLogins.some(login => login.toLowerCase() === actor)
             ? labelEvent.createdAt : null;
-          const result = await tryRetriggerReviewFromLabel({
+          result = await tryRetriggerReviewFromLabel({
             rootDir: ROOT,
             repo: repoPath,
             prNumber,
@@ -934,16 +940,15 @@ async function runReviewSubjectPhases(entry, ctx) {
             revisionRef: subject.ref.revisionRef,
             execFileImpl: execFileAsync,
           });
-          console.log(
-            `[watcher] retrigger-review label on ${repoPath}#${prNumber}: ${result.outcome}` +
-              (result.detail ? ` (${result.detail})` : '')
-          );
         } catch (err) {
-          console.error(
-            `[watcher] retrigger-review label processing failed for ${repoPath}#${prNumber}:`,
-            err?.message || err
-          );
+          await reportFailure({ error: err });
+          return;
         }
+        if (await reportFailure({ result })) return;
+        console.log(
+          `[watcher] retrigger-review label on ${repoPath}#${prNumber}: ${result.outcome}` +
+            (result.detail ? ` (${result.detail})` : '')
+        );
       };
       const readReviewPark = () => readHammerReviewPark({ db, repo: repoPath, prNumber });
       let hammerReviewPark = !subject.terminal && readReviewPark();
@@ -1602,7 +1607,11 @@ async function runReviewSubjectPhases(entry, ctx) {
         await observeOperatorLabelWakes({
           rootDir: ROOT, repo: repoPath, prNumber, subjectRef: subject.ref,
           headSha: subject.headSha, labelNames: prLabelNames, operatorSurface,
-          observeLabelControlImpl: observeLabelControl,
+          observeLabelControlImpl: async (ref, head, label) => {
+            const observation = observeLabelControl(ref, head, label);
+            // The consumer reports the cached read failure for this label.
+            return label === RETRIGGER_REVIEW_LABEL ? observation.catch(() => null) : observation;
+          },
         });
       } catch (err) {
         console.warn(`[watcher] operator label wake failed for ${repoPath}#${prNumber}: ${err?.message || err}`);

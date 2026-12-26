@@ -47,6 +47,11 @@ const expected = {
 function inventory(source, name) {
   const writes = [];
   visit(parse(source, { ecmaVersion: 'latest', sourceType: 'module' }), [], (node, ancestors) => {
+    const parent = ancestors.at(-1);
+    // A prefix check classifies an incoming CLI argument.
+    if (node.type === 'Literal' && node.value === 'body='
+      && parent?.type === 'CallExpression' && parent.arguments[0] === node
+      && parent.callee.type === 'MemberExpression' && parent.callee.property.name === 'startsWith') return;
     let sink = false;
     if (node.type === 'Literal' && (['--body', '--body-file'].includes(node.value) || /^body=/.test(String(node.value)))) sink = true;
     if (node.type === 'TemplateLiteral' && /^body=/.test(node.quasis[0]?.value.raw || '')) sink = true;
@@ -74,7 +79,6 @@ function inventory(source, name) {
     // unrelated text in the same function) reaches the shared transform.
     let bodyArg = null;
     if (node.type === 'Literal' && ['--body', '--body-file'].includes(node.value)) {
-      const parent = ancestors.at(-1);
       const args = parent.type === 'ArrayExpression' ? parent.elements : parent.arguments;
       bodyArg = args?.[args.indexOf(node) + 1];
     }
@@ -121,6 +125,7 @@ test('inventory detects newly added review and inline comment writes', () => {
     'async function send(exec, body) { await exec("gh", ["pr", "comment", "1", "--body", body]); }',
     'async function send(exec, body) { await exec("gh", ["api", "--method", "POST", "repos/acme/widgets/issues/1/comments"], {input: JSON.stringify({body})}); }',
     'async function send(exec, body) { await exec("gh", ["api", "-f", `body=${body}`]); }',
+    'async function clear(exec) { await exec("gh", ["api", "-f", "body="]); }',
     'async function send(o, body) { await o.rest.pulls.update({body}); }',
     'async function send(o, body) { await o.rest.pulls.createReviewComment({body}); }',
     'async function send(exec, file) { await exec("gh", ["pr", "comment", "--body-file", file]); }',
@@ -132,6 +137,11 @@ test('inventory detects newly added review and inline comment writes', () => {
     assert.equal(writes.length, 1);
     assert.equal(writes[0].filtered, false);
   }
+});
+
+test('inventory ignores incoming CLI body prefix checks', () => {
+  const code = 'function isBodyArgument(arg) { return arg.startsWith("body="); }';
+  assert.deepEqual(inventory(code, 'classifier.mjs'), []);
 });
 
 test('inventory follows a filtered value into a gh API body field', () => {

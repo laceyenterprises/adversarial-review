@@ -223,7 +223,7 @@ export function corroboratedLoadAwareMultiplier(
  * @returns {number} Effective timeout (policy caps never shrink the nominal).
  * @throws {Error} when baseSeconds is not a positive finite number.
  */
-function scaledTimeout(baseValue, opts, maxValue) {
+function scaledTimeout(baseValue, opts, maxValue, round = Math.ceil) {
   const {
     loadAvg1m,
     cpuCount,
@@ -241,10 +241,11 @@ function scaledTimeout(baseValue, opts, maxValue) {
   const load = Number.isFinite(loadAvg1m) ? loadAvg1m : (os.loadavg()?.[0] ?? 0);
   // At or below capacity every policy returns the nominal timeout. Defer
   // the config cascade until the policy can affect the result.
-  if (load <= cores) return Math.ceil(base);
+  const nominal = round(base);
+  if (load <= cores) return nominal;
   const policy = opts.enabled !== undefined && opts.maxMultiplier !== undefined
     ? opts : { ...timeoutPolicy(), ...opts };
-  if (policy.enabled === false) return Math.ceil(base);
+  if (policy.enabled === false) return nominal;
   const hasBusyOverride = Object.prototype.hasOwnProperty.call(opts, 'cpuBusyPercent');
   const busy = hasBusyOverride ? cpuBusyPercent : hostCpuBusyPercent();
   const loadPerCore = load / cores;
@@ -270,11 +271,10 @@ function scaledTimeout(baseValue, opts, maxValue) {
   const multiplier = corroboratedLoadAwareMultiplier(
     loadPerCore, busy, policy.maxMultiplier, policy.enabled,
   );
-  const effective = Math.ceil(base * multiplier);
+  const effective = round(base * multiplier);
   // Never below the nominal. The max cap limits load inflation, not the
   // caller's explicit nominal timeout.
-  const nominal = Math.ceil(base);
-  const cap = Math.max(nominal, maxValue);
+  const cap = Number.isNaN(maxValue) ? nominal : Math.max(nominal, maxValue);
   return Math.min(cap, Math.max(nominal, effective));
 }
 
@@ -288,6 +288,13 @@ function scaledTimeout(baseValue, opts, maxValue) {
 export function loadAwareTimeoutSeconds(baseSeconds, opts = {}) {
   return Math.min(Math.floor(MAX_TIMER_DELAY_MS / 1000),
     scaledTimeout(baseSeconds, opts, opts.maxSeconds ?? DEFAULT_MAX_TIMEOUT_SECONDS));
+}
+
+/** Return the whole-second alarm and the effective multiplier before rounding. */
+export function loadAwareTimeoutBudget(baseSeconds, opts = {}) {
+  const scaled = Math.min(Math.floor(MAX_TIMER_DELAY_MS / 1000),
+    scaledTimeout(baseSeconds, opts, opts.maxSeconds ?? DEFAULT_MAX_TIMEOUT_SECONDS, value => value));
+  return { seconds: Math.ceil(scaled), loadMultiplier: scaled / baseSeconds };
 }
 
 /** Same scale-once/platform-bound contract, rounded up to whole milliseconds. */

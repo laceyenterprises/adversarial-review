@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractSimplicityNote } from '../src/kernel/verdict.mjs';
 import { CLOSURE_GATE_BUDGET_MS, closureGateClock, readClosureGateSync } from '../src/ama/closure-gate-read.mjs';
+import { loadRoleConfig } from '../src/role-config.mjs';
 
 const [repo, number, flag, statePath] = process.argv.slice(2);
 if (!/^[^/\s]+\/[^/\s]+$/.test(repo || '') || !/^[1-9]\d*$/.test(number || '') || (flag && (flag !== '--state-file' || !statePath))) {
@@ -58,36 +59,45 @@ try {
     if (batch.length < 100) break;
     if (page === 10) throw new Error('review pagination exceeded ten pages');
   }
-  const checks = await fetchHammerPr(repo, number, {
-    read: path => path === `repos/${repo}/pulls/${number}` ? pr : get(['api', path]),
-  });
-  const infrastructureStop = await recordHammerCiStop({ pr: checks, repo, prNumber: Number(number),
-    execFileImpl: promisify(execFile) });
-  if (infrastructureStop) {
-    process.stdout.write(`${JSON.stringify({ head: checks.headRefOid, noMerge: true, ...infrastructureStop })}\n`);
-    process.exit(20);
-  }
-  // "Branch not protected" and a plan without protection are real answers with
-  // no required checks. Any other failure is unknown, never "no protection": a
-  // 404 is retried while a branch read contradicts it.
-  let protection;
-  const base = typeof pr.base?.ref === 'string' && pr.base.ref ? pr.base.ref : null;
+  let checksNotApplicable = false;
   try {
-    if (!base) throw new Error('PR base ref unavailable');
-    const branch = encodeURIComponent(base);
-    protection = readGate(() => {
-      try { return getOnce(['api', `repos/${repo}/branches/${branch}/protection`]); }
-      catch (error) {
-        if (/branch not protected|upgrade to github pro|make this repository public/i.test(error.message)) {
-          return { required_status_checks: null };
+    checksNotApplicable = loadRoleConfig().getMergeAuthorityConfig().noCiRepositories
+      .some(entry => entry.toLowerCase() === repo.toLowerCase());
+  } catch {
+    process.stderr.write('HAM no-CI configuration unavailable; reading CI context\n');
+  }
+  let rollup = [];
+  let protection = {};
+  if (!checksNotApplicable) {
+    const checks = await fetchHammerPr(repo, number, {
+      read: path => path === `repos/${repo}/pulls/${number}` ? pr : get(['api', path]),
+    });
+    rollup = checks.statusCheckRollup || [];
+    const infrastructureStop = await recordHammerCiStop({ pr: checks, repo, prNumber: Number(number),
+      execFileImpl: promisify(execFile) });
+    if (infrastructureStop) {
+      process.stdout.write(`${JSON.stringify({ head: checks.headRefOid, noMerge: true, ...infrastructureStop })}\n`);
+      process.exit(20);
+    }
+    // A protection 404 is retried while a branch read contradicts it.
+    const base = typeof pr.base?.ref === 'string' && pr.base.ref ? pr.base.ref : null;
+    try {
+      if (!base) throw new Error('PR base ref unavailable');
+      const branch = encodeURIComponent(base);
+      protection = readGate(() => {
+        try { return getOnce(['api', `repos/${repo}/branches/${branch}/protection`]); }
+        catch (error) {
+          if (/branch not protected|upgrade to github pro|make this repository public/i.test(error.message)) {
+            return { required_status_checks: null };
+          }
+          throw error;
         }
-        throw error;
-      }
-    }, { confirmNotFound: () => {
-      try { getOnce(['api', `repos/${repo}/branches/${branch}`]); return false; }
-      catch (error) { if (/\b404\b/.test(error.message)) return true; throw error; }
-    } });
-  } catch { protection = { required_status_checks: null, unavailable: true }; }
+      }, { confirmNotFound: () => {
+        try { getOnce(['api', `repos/${repo}/branches/${branch}`]); return false; }
+        catch (error) { if (/\b404\b/.test(error.message)) return true; throw error; }
+      } });
+    } catch { protection = { required_status_checks: null, unavailable: true }; }
+  }
   const head = pr.head?.sha || null;
   const currentReviews = Array.isArray(reviews) ? reviews.filter((r) => r.commit_id === head) : [];
   const verdict = currentReviews.filter((r) => /^## Adversarial Review\b/m.test(r.body || '')).at(-1);
@@ -125,7 +135,8 @@ try {
     requiredChecks: protection.unavailable ? null
       : protection.required_status_checks?.contexts || protection.required_status_checks?.checks?.map((c) => c.context) || [],
     ...(protection.unavailable ? { requiredChecksUnavailable: true } : {}),
-    checks: (checks.statusCheckRollup || []).slice(0, 40).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion || c.state || c.status })),
+    ...(checksNotApplicable ? { checksNotApplicable: true } : {}),
+    checks: rollup.slice(0, 40).map((c) => ({ name: c.name || c.context, conclusion: c.conclusion || c.state || c.status })),
     diffStat: { files: pr.changed_files ?? null, additions: pr.additions ?? null, deletions: pr.deletions ?? null },
     conflictsVersusBase: pr.mergeable == null ? null : pr.mergeable === false || pr.mergeable_state === 'dirty',
     activeRemediation: state.activeRemediation || null,

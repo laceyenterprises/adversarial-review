@@ -2689,7 +2689,10 @@ SIGKILL to the recorded active rescue group. A companion rejection of
 after companion deployment. Only PR identity goes to retry-only rescue; fresh
 intent and launch custody are re-evaluated there. At helper exhaustion the AMA pass emits
 one PR/head alert, archives overload debt and releases its hold to normal capped
-closer selection. Sustained overload can spend the ordinary attempt budget within
+closer selection. Hammer context timeouts below the configured overload multiplier
+record `context-timeout` with the alarm budget. Context snapshots for explicitly
+configured no-CI repositories omit CI reads and mark `checksNotApplicable`.
+Sustained overload can spend the ordinary attempt budget within
 minutes during inherited releases. Before deployment, warn on-call that the first
 AMA pass can emit one SEV1 page for every already-exhausted PR/head. Existing
 smoke steps and merge predicates are unchanged. After

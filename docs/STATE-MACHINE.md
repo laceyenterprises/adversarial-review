@@ -273,6 +273,9 @@ until watcher restart after companion deployment. Retry-only rescue rechecks cur
 PR head/review/holds/writers and reconciles the original key before replay or
 release. Head/review changes retire stale intent to normal selection. The AMA
 pass releases exhausted helper holds after one structured PR/head alert;
+A context timeout below the configured overload multiplier records
+`context-timeout` with the alarm budget. The context helper compares the
+multiplier before rounding the alarm to whole seconds.
 `lastOverloadDeferral` survives replacements for audit; its job key and original
 exhaustion timestamp scope refund suppression to the same job within a fixed 30
 minutes; repeated releases do not extend that window. Within the same job and

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { runHelperStep, helperBudget } from '../bin/hammer-helper-step.mjs';
-import { loadAwareTimeoutBudget, loadAwareTimeoutSeconds } from '../src/load-aware-timeout.mjs';
+import { loadAwareTimeoutBudget, loadAwareTimeoutSeconds, MAX_TIMER_DELAY_MS } from '../src/load-aware-timeout.mjs';
 import { reportHammerEarlyFailure } from '../src/ama/hammer-terminal-audit.mjs';
 import { readAmaAuditEntry } from '../src/ama/audit.mjs';
 import { recordHammerPhase } from '../src/ama/hammer-outcome.mjs';
@@ -70,13 +70,25 @@ test('two timeouts record step, effective seconds, multiplier and attempts', asy
   assert.deepEqual(result.reports, ['base-head-timeout:budget-1s:load-1000-milli:attempts-2']);
 });
 
+test('timeout budgets preserve the nominal floor and respect the platform limit', () => {
+  const busy = { loadAvg1m: 6, cpuCount: 1, cpuBusyPercent: 100, enabled: true, maxMultiplier: 6 };
+  for (const [base, maxSeconds] of [[4000, undefined], [120, 60], [10, 0], [10, NaN], [1.5, 1]]) {
+    assert.deepEqual(loadAwareTimeoutBudget(base, { ...busy, maxSeconds }), {
+      seconds: Math.ceil(base), loadMultiplier: 1,
+    });
+  }
+  const platformLimit = Math.floor(MAX_TIMER_DELAY_MS / 1000);
+  assert.equal(loadAwareTimeoutBudget(platformLimit * 2, busy).seconds, platformLimit);
+  for (const opts of [{ ...busy, loadAvg1m: 0 }, { ...busy, enabled: false }]) {
+    assert.deepEqual(loadAwareTimeoutBudget(1.5, opts), { seconds: 2, loadMultiplier: 1 });
+  }
+});
+
 test('context timeout uses measured load before rounding the alarm', async t => {
-  writeFileSync(process.env.AGENT_OS_CONFIG_PATH,
-    'version: 1\nworker_pool:\n  overload_deferral:\n    minimum_multiplier: 3\n');
   const dir = mkdtempSync(join(tmpdir(), 'context-timeout-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [loadAvg1m, expectedCode, expectedReason] of [
-    [1.7, 124, 'context-timeout:budget-3s:load-2750-milli:attempts-2'],
+    [1.3, 124, 'context-timeout:budget-2s:load-1750-milli:attempts-2'],
     [2, 75, 'overload-deferred'],
   ]) {
     const reports = [];
@@ -102,6 +114,21 @@ test('context timeout uses measured load before rounding the alarm', async t => 
       assert.equal(overloadEvidence.load_multiplier, 3.5);
       assert.equal(overloadEvidence.deadline_seconds, 4);
     }
+  }
+});
+
+test('context uses an injected budget and falls back to nominal if context sizing throws', async () => {
+  for (const [sizing, expectedSeconds] of [
+    [{ budget: () => 3 }, 3],
+    [{ contextBudget: () => { throw new Error('sizing unavailable'); } }, 2],
+  ]) {
+    let errors = '';
+    const code = await runHelperStep({ mode: 'read', step: 'context', nominal: 2, ceiling: 4,
+      command: process.execPath, args: ['-e', ''] }, {
+      ...sizing, stdout: () => {}, stderr: text => { errors += text; },
+    });
+    assert.equal(code, 0, errors);
+    assert.match(errors, new RegExp(`budget=${expectedSeconds}s loadMultiplier=${expectedSeconds / 2}\n`));
   }
 });
 

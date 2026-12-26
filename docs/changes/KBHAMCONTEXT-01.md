@@ -13,6 +13,7 @@ The snapshot reports `checksNotApplicable: true` and empty `checks` and
 `requiredChecks` arrays for an explicitly configured no-CI repository. Below the
 configured overload threshold, the helper reports `context-timeout` with the
 step budget and retry count. Load is compared before rounding the alarm duration.
+If context timeout sizing throws, the helper uses the nominal alarm.
 
 ## Verification
 

@@ -73,8 +73,10 @@ async function execute(command, args, { seconds, env, directory }) {
 }
 
 export async function runHelperStep({ mode, step, nominal, ceiling, command, args = [], env = process.env }, {
-  budget = helperBudget,
-  contextBudget = (nominal, ceiling) => loadAwareTimeoutBudget(nominal, { maxSeconds: ceiling }),
+  budget,
+  contextBudget = budget === undefined
+    ? (nominal, ceiling) => loadAwareTimeoutBudget(nominal, { maxSeconds: ceiling })
+    : undefined,
   report = reportFailure,
   stdout = text => process.stdout.write(text),
   stderr = text => process.stderr.write(text),
@@ -93,8 +95,15 @@ export async function runHelperStep({ mode, step, nominal, ceiling, command, arg
   if (env.HAM_RUN_DIR) rmSync(join(env.HAM_RUN_DIR, 'helper-overload.json'), { force: true });
   const attempts = mode.startsWith('read') ? 2 : 1;
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    const sizing = step === 'context' ? contextBudget(nominal, ceiling) : null;
-    const seconds = sizing?.seconds ?? budget(nominal, ceiling);
+    let sizing;
+    if (step === 'context' && contextBudget) {
+      try {
+        sizing = contextBudget(nominal, ceiling);
+      } catch {
+        sizing = { seconds: nominal, loadMultiplier: 1 };
+      }
+    }
+    const seconds = sizing?.seconds ?? (budget ?? helperBudget)(nominal, ceiling);
     const loadMultiplier = sizing?.loadMultiplier ?? seconds / nominal;
     if (!Number.isFinite(seconds) || seconds < nominal || seconds > ceiling) {
       throw new TypeError('invalid hammer helper budget');

@@ -109,6 +109,7 @@ A `hammer-review-cycle-cap` receipt uses state `parked` and remains active while
 `settled_at` is null. Its head identifies the refused publication for paging.
 Its scope is the PR, including later heads. The `reason` stores the prior handoff
 count, the applied cap and recorded reviewer tokens. An accepted operator
-retrigger writes the release time to `settled_at` and carries exact-head review
+retrigger with a GitHub label event dated in the park’s UTC second or later
+writes the release time to `settled_at` and carries exact-head review
 context in its own pending receipt. Subsequent counts include
 only hammer handoff receipts accepted on or after that time.

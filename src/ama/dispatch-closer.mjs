@@ -3,7 +3,7 @@ import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
 import { factoryCustodyHold } from '../factory-custody.mjs';
 import { priorValidationFailureContext } from './validation-failure.mjs';
 import { hammerCandidateSaved } from './hammer-candidate-handoff.mjs';
-import { readPrTenure } from '../pr-tenure.mjs';
+import { readPrTenure, tenureReadRefusal } from '../pr-tenure.mjs';
 import { isLivePackDeferralText } from '../kernel/remediation-reply.mjs';
 import { isGitHubRateLimitError } from '../rate-limit-throttle.mjs';
 import { samePrHammerHolderWorktreePaths } from './branch-holder-paths.mjs';
@@ -60,7 +60,7 @@ import { AMA_CLOSER_TERMINAL_LAUNCH_REQUEST_STATUSES, isTerminalLaunchRequestSta
 import { missingPhaseInputsOutcome } from './phase-inputs-recovery.mjs';
 import { probeOrphanOwnership, ownerlessBoundMs } from './orphan-watchdog.mjs';
 import { isOperatorHeld } from '../operator-hold-labels.mjs';
-import { HAMMER_REVIEW_CYCLE_PARKED, readHammerReviewPark } from '../hammer-review-cycle-cap.mjs';
+import { HAMMER_REVIEW_CYCLE_PARKED, openHammerReviewParkDb, readHammerReviewPark } from '../hammer-review-cycle-cap.mjs';
 import { observeCloserBacklog } from './closure-lag.mjs';
 import { effectiveCloserCap, launchHoldsCloserCapacity, warnCloserFloor } from './closure-capacity.mjs';
 import {
@@ -4874,13 +4874,25 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
   const decisionSink = { value: args.sharedNextAction };
   let admissionCompleted = false;
   let preservePredecessor = false;
+  const parkRoot = dispatchContext?.rootDir || args.rootDir || SUBMODULE_ROOT;
+  let parkDb;
+  const checkReviewPark = () => {
+    if (!targetRepo || !targetPrNumber) return null;
+    try {
+      parkDb ||= openHammerReviewParkDb(parkRoot);
+      if (!parkDb || !readHammerReviewPark({ db: parkDb, repo: targetRepo, prNumber: targetPrNumber })) return null;
+      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: HAMMER_REVIEW_CYCLE_PARKED });
+    } catch (error) {
+      args.logger?.warn?.(`[watcher] hammer review park unreadable for ${targetRepo}#${targetPrNumber}: ${error.message}`);
+      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
+        retryable: true, preservePredecessorArtifacts: true, reason: 'hammer-review-park-unreadable' });
+    }
+  };
   try {
     throwIfAborted(args.signal);
     const terminalPr = isTerminalCloserPullRequest(args.prMetadata);
-    if (!terminalPr && readHammerReviewPark({ rootDir: dispatchContext?.rootDir || args.rootDir || SUBMODULE_ROOT,
-      repo: targetRepo, prNumber: targetPrNumber })) {
-      return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: HAMMER_REVIEW_CYCLE_PARKED });
-    }
+    const reviewPark = !terminalPr && checkReviewPark();
+    if (reviewPark) return reviewPark;
     const targetHead = args.prMetadata?.headSha || args.reviewState?.headSha
       || dispatchContext?.headSha || dispatchContext?.reviewedSha || args.headSha;
     if (args.cfg?.enabled && (!Number.isInteger(Number(targetPrNumber)) || Number(targetPrNumber) <= 0)) {
@@ -5000,7 +5012,7 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
       : { shared: args.sharedNextAction };
     decisionSink.value = recovery.shared;
     const alertAudit = {};
-    const result = await maybeDispatchAmaCloserAttempt({ ...args, dispatchContext, sharedNextAction: recovery.shared, alertAudit,
+    const result = await maybeDispatchAmaCloserAttempt({ ...args, dispatchContext, sharedNextAction: recovery.shared, alertAudit, checkReviewPark,
       observeSharedDecision: shared => { decisionSink.value = shared; },
       prMetadata: { ...args.prMetadata, prNumber: targetPrNumber,
         ...(mergeabilityUnknown ? { mergeableState: 'UNKNOWN' } : {}) },
@@ -5034,6 +5046,7 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
     }
     return bindClosureNextAction(result, decisionSink.value);
   } finally {
+    parkDb?.close();
     // Interrupted admission cannot prove that predecessor ownership ended.
     for (const { record, logger } of admissionCompleted ? pendingCleanup.values() : []) {
       const predecessor = record.repo === targetRepo
@@ -5046,6 +5059,7 @@ async function maybeDispatchAmaCloserWithinRepositoryCycle(args) {
 
 async function maybeDispatchAmaCloserAttempt({
   alertAudit,
+  checkReviewPark,
   sharedNextAction = null,
   observeSharedDecision = () => {},
   cleanupScratchImpl,
@@ -5761,9 +5775,9 @@ async function maybeDispatchAmaCloserAttempt({
   let prTenure;
   try {
     prTenure = await readPrTenure({ repo, prNumber, rootDir, env, signal });
-  } catch {
+  } catch (error) {
     return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
-      retryable: true, preservePredecessorArtifacts: true, reason: 'tenure-evidence-unavailable' });
+      retryable: true, preservePredecessorArtifacts: true, reason: tenureReadRefusal(error) });
   }
   const promptInputs = {
     tenureId: prTenure?.tenureId,
@@ -8290,9 +8304,8 @@ async function maybeDispatchAmaCloserAttempt({
   if (finalFixAllQueueOwner(rootDir, { repo, prNumber })) return noAmaDispatch({
     dispatched: false, skipMergeAgent: true, reason: 'final-fix-all-builder-owner',
   });
-  if (readHammerReviewPark({ rootDir, repo, prNumber })) {
-    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: HAMMER_REVIEW_CYCLE_PARKED });
-  }
+  const reviewPark = checkReviewPark();
+  if (reviewPark) return reviewPark;
   const dispatchIdempotencyKey = `ama-closer-${randomUUID()}`;
   if (queueCloser) {
     // Re-read after asynchronous eligibility/status work and under the existing

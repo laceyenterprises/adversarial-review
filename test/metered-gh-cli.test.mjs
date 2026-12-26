@@ -38,6 +38,7 @@ test('ham_gh allows reads but refuses head writers before spawning gh', t => {
   const invoke = argv => spawnSync(process.execPath, [helper, 'exec-hammer', ...argv],
     { env, encoding: 'utf8', timeout: 5000 });
   for (const argv of [
+    ['api', '--method', 'PATCH', 'repos/example/repo.name/issues/comments/1', '-f', 'body=fixture'],
     ['api', '--paginate', '--slurp', 'repos/example/repo/issues/1/comments'],
     ['api', 'repos/example/repo/pulls/1', '--jq', '.head.sha'],
     ['api', '/repos/example/repo/pulls/1', '-q.head.sha', '-H', 'Accept: application/json', '--cache=5m'],
@@ -52,6 +53,8 @@ test('ham_gh allows reads but refuses head writers before spawning gh', t => {
   }
   for (const argv of [['pr', 'update-branch', '1'], ['pr', 'create'],
     ['api', 'user', '-t=', '--silent'],
+    ...['./repo', '../repo', 'example/.', 'example/..'].map(path =>
+      ['api', '--method', 'PATCH', `repos/${path}/issues/comments/1`, '-f', 'body=fixture']),
     ['api', '--method=PATCH', 'repos/example/repo/git/refs/heads/feature', '-f', 'sha=new'],
     ['api', 'repos/example/repo/pulls/1/update-branch', '-f', 'expected_head_sha=old'],
     ['api', '-XPUT', '/repos/example/repo/pulls/1/update-branch'],

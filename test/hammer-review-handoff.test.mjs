@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handoffExactHead, handoffHammerReview } from '../bin/hammer-review-handoff.mjs';
@@ -97,7 +98,7 @@ test('new hammer publications spend one PR budget until an operator re-arms it',
     review_status, reviewer_head_sha, revision_ref) VALUES (?,?,?,'2026-01-01','open','posted',?,?)`)
     .run(identity.repo, identity.prNumber, 'codex', oldHead, oldHead);
 
-  const publish = sha => queuePrimaryReversalReview({ ...identity, headSha: sha,
+  const publish = sha => queuePrimaryReversalReview({ ...identity, db, headSha: sha,
     context: { headSha: sha, unavailable: true } });
   const recordVerdict = (sha, attempt) => {
     db.prepare("UPDATE reviewed_prs SET review_status = 'posted', reviewer_head_sha = ?").run(sha);
@@ -106,7 +107,23 @@ test('new hammer publications spend one PR budget until an operator re-arms it',
       VALUES (?, ?, ?, 'codex', 'rereview', '2026-01-01', 'completed', 'request-changes', ?, 1800000)`)
       .run(identity.repo, identity.prNumber, attempt, sha);
   };
-  assert.equal(publish(headSha).triggered, true);
+  const completedDir = join(rootDir, 'data', 'follow-up-jobs', 'completed');
+  mkdirSync(completedDir, { recursive: true });
+  const scanTransactions = [];
+  const readdir = fs.readdirSync;
+  const scan = t.mock.method(fs, 'readdirSync', (path, ...options) => {
+    if (path === completedDir) scanTransactions.push(db.inTransaction);
+    return readdir(path, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(publish(headSha).triggered, true);
+  } finally {
+    scan.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.ok(scanTransactions.length > 0, 'the handoff reads the remediation ledger');
+  assert.ok(scanTransactions.every(inTransaction => !inTransaction), 'the ledger scan runs outside the SQLite write transaction');
   assert.equal(publish(headSha).reason, 'explicit-review-request-pending');
   recordVerdict(headSha, 1);
   const second = 'c'.repeat(40);
@@ -134,15 +151,33 @@ test('new hammer publications spend one PR budget until an operator re-arms it',
 
   const retrigger = operatorLabelAppliedAt => requestReviewRereview({ ...identity, targetRevisionRef: fourth,
     explicitReviewRequest: { requestId: 'operator-label-fixture', actor: 'fixture-operator', operatorLabelAppliedAt } });
+  const parkSecond = Math.floor(Date.parse(park.requested_at) / 1000) * 1000;
+  db.prepare('UPDATE explicit_review_intents SET requested_at = ? WHERE request_id = ?')
+    .run(new Date(parkSecond + 500).toISOString(), park.request_id);
   assert.equal(retrigger(null).reason, HAMMER_REVIEW_CYCLE_PARKED);
-  assert.equal(retrigger(park.requested_at).reason, HAMMER_REVIEW_CYCLE_PARKED);
-  const releaseAt = new Date(Date.parse(park.requested_at) + 1).toISOString();
-  assert.equal(retrigger(releaseAt).triggered, true);
+  assert.equal(retrigger(new Date(parkSecond - 1000).toISOString()).reason, HAMMER_REVIEW_CYCLE_PARKED);
+  assert.equal(retrigger(new Date(parkSecond).toISOString()).triggered, true);
   assert.equal(readHammerReviewPark(identity), undefined);
   assert.equal(primaryReversalReviewContext(
     pendingPrimaryReversalReviewIntent(db, { ...identity, headSha: fourth }), fourth).reviewedHead, second);
   recordVerdict(fourth, 3);
   assert.equal(publish('f'.repeat(40)).triggered, true);
+});
+
+test('closer admission defers when the hammer review park cannot be read', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'hammer-park-unreadable-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  mkdirSync(join(rootDir, 'data'));
+  writeFileSync(join(rootDir, 'data', 'reviews.db'), 'not a SQLite database');
+  const { maybeDispatchAmaCloser } = await import('../src/ama/dispatch-closer.mjs');
+  const result = await maybeDispatchAmaCloser({
+    dispatchContext: { rootDir, repo: 'fixture/repo', prNumber: 218 }, cfg: { enabled: true },
+    execFileImpl: () => assert.fail('unreadable park evidence must stop before GitHub reads'),
+    logger: { warn() {} },
+  });
+  assert.equal(result.reason, 'hammer-review-park-unreadable');
+  assert.equal(result.recoveryWait, true);
+  assert.equal(result.retryable, true);
 });
 
 for (const contextJson of [null, '{', JSON.stringify({ headSha, reviewedHead: null, unavailable: true })]) {

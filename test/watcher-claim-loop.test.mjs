@@ -206,6 +206,12 @@ test(`TENUREGATE-01: ${mode} tenure routing preserves review dispatch and closur
         await pollOnce(octokit, pollOptions);
         assert.equal(tenureWarnings.length, ${mode === 'unavailable' ? 2 : 0}, 'same-head failures do not repeat warnings');
         if (${JSON.stringify(mode)} === 'unavailable') {
+          const { maybeDispatchAmaClosureFor } = await import(${JSON.stringify(fileUrl('src', 'ama-closure-orchestration.mjs'))});
+          const closure = await maybeDispatchAmaClosureFor({ rootDir: ${JSON.stringify(tmp)}, reviewStateDb: db, repoPath: 'example/widget',
+            prNumber: 101, domainId: 'code-pr', candidate: { headSha: '${head}', prState: 'open' },
+            reviewStateRow: { reviewer_head_sha: '${previous}' }, logger: { warn() {} } });
+          assert.equal(closure.reason, 'tenure-evidence-unavailable:tenure-build-launch-unavailable');
+          assert.equal(closure.recoveryWait, true);
           const gate = globalThis.__tenureRoutingWarnings;
           for (let i = 0; i < 4096; i++) gate.note('eviction-fixture-' + i, 'unavailable');
           assert.equal(gate.size(), 4096, 'warning history is bounded after overflow');
@@ -3647,15 +3653,25 @@ for (const mergeOwnsHead of [false, true]) test(
 for (const scenario of [
   'builder-push', 'already-queued', 'queued-head-moved', 'force-rereview',
   'builder-push-unpolled', 'queued-head-moved-unpolled', 'queued-head-moved-unheld',
-  'unknown-labels', 'mixed-case-queued-head', 'reapplied-after-claim',
+  'unknown-labels', 'mixed-case-queued-head', 'reapplied-before-claim', 'reapplied-after-claim',
 ]) test(
   `held exhausted builder head: ${scenario}`, () => {
     const head = 'b'.repeat(40);
     runHoldReleaseRegression({
       liveHead: head,
       followUpJobsSource: DEFAULT_FOLLOW_UP_JOBS_SOURCE.replace('completedRoundsForPR: 0', 'completedRoundsForPR: 16'),
-      transformLoader: source => source.replaceAll('sha-happy-101', head).replace('headRefOid, labels: []',
-        "headRefOid, labels: prNumber === 101 && globalThis.__reapplyExhaustedHold ? ['no-merge-hold'] : []"),
+      transformLoader: source => {
+        const loader = source.replaceAll('sha-happy-101', head).replace('headRefOid, labels: []',
+          "headRefOid, get labels() { return prNumber === 101 && globalThis.__reapplyExhaustedHold ? ['no-merge-hold'] : []; }");
+        if (scenario !== 'reapplied-before-claim') return loader;
+        return loader.replace('export async function load(url, context, nextLoad) {', `
+          export async function load(url, context, nextLoad) {
+            if (url === ${JSON.stringify(fileUrl('src', 'pollonce-phases.mjs'))}) {
+              const loaded = await nextLoad(url, context);
+              return { ...loaded, source: String(loaded.source).replace('if (checkExhaustedHold) {',
+                'if (checkExhaustedHold) { if (globalThis.__reapplyBeforeClaim && prNumber === 101) globalThis.__reapplyExhaustedHold = true;') };
+            }`);
+      },
       transformRunner: source => source.replace('claims.push(payload);', `
         claims.push(payload);
         if (payload.prNumber === 101 && '${scenario}' === 'reapplied-after-claim'
@@ -3666,11 +3682,12 @@ for (const scenario of [
         const old = 'a'.repeat(40), now = new Date().toISOString();
         const scenario = '${scenario}';
         const moved = scenario.startsWith('queued-head-moved');
-        const unpolled = scenario.endsWith('-unpolled') || scenario.endsWith('-unheld') || scenario === 'reapplied-after-claim';
+        const unpolled = scenario.endsWith('-unpolled') || scenario.endsWith('-unheld') || scenario.startsWith('reapplied-');
         const queuedHead = moved ? 'c'.repeat(40) : scenario === 'mixed-case-queued-head' ? head.toUpperCase() : head;
         const reason = 'system-exhausted-head-verdict:' + queuedHead;
         const queued = moved || ['already-queued', 'mixed-case-queued-head'].includes(scenario);
         globalThis.__holdReleaseLabels = unpolled || scenario === 'unknown-labels' ? [] : ['no-merge-hold'];
+        globalThis.__reapplyBeforeClaim = scenario === 'reapplied-before-claim';
         globalThis.__holdReleaseLabelsKnown = scenario !== 'unknown-labels';
         db.exec(\`CREATE TEMP TABLE suppression_writes (head TEXT);
           CREATE TEMP TRIGGER count_suppression_writes BEFORE INSERT ON review_latency_events
@@ -3706,7 +3723,7 @@ for (const scenario of [
             globalThis.__holdReleaseLabelsKnown = true;
           }
           await pollOnce(octokit, pollOptions);
-        } else if (scenario === 'reapplied-after-claim') {
+        } else if (scenario.startsWith('reapplied-')) {
           assert.equal(spawns().length, 0);
           assert.equal(row().review_status, 'pending');
           assert.equal(row().rereview_reason, 'system-exhausted-head-verdict:' + head);
@@ -3715,9 +3732,10 @@ for (const scenario of [
           assert.ok(db.prepare('SELECT cancelled_at FROM operator_hold_releases WHERE pr_number=101').get().cancelled_at);
           assert.equal(db.prepare('SELECT review_reason FROM ttm_owner_state WHERE pr_number=101').get().review_reason,
             'exhausted-head-operator-hold');
+          globalThis.__reapplyBeforeClaim = false;
           globalThis.__reapplyExhaustedHold = false;
           await pollOnce(octokit, pollOptions);
-          assert.equal(claims.filter(claim => claim.prNumber === 101).length, 2);
+          assert.equal(claims.filter(claim => claim.prNumber === 101).length, scenario === 'reapplied-before-claim' ? 1 : 2);
         } else {
           assert.equal(db.prepare('SELECT count(*) AS n FROM suppression_writes').get().n, 0);
         }
@@ -3911,6 +3929,52 @@ fi
     assert.equal(result.status, 0, `${result.stdout || ''}${result.stderr || ''}`);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 }
+
+for (const releases of [true, false]) test(`hammer review park checks for a release before paging (${releases})`, () => {
+  const head = 'b'.repeat(40);
+  runHoldReleaseRegression({
+    liveHead: head,
+    transformLoader: source => {
+      const fixtures = [
+        [fileUrl('src', 'follow-up-retrigger-review-label.mjs'), `
+          export * from ${JSON.stringify(fileUrl('src', 'follow-up-retrigger-review-label.mjs') + '?actual')};
+          export async function tryRetriggerReviewFromLabel({ prNumber }) {
+            if (prNumber === 101) globalThis.__consumeParkRelease();
+            return { outcome: 'fixture' };
+          }`],
+        [fileUrl('src', 'ama', 'closure-wait.mjs'), `
+          export * from ${JSON.stringify(fileUrl('src', 'ama', 'closure-wait.mjs') + '?actual')};
+          export async function observeClosureWait({ prNumber, waitClass }) {
+            if (prNumber === 101 && waitClass === 'hammer-review-cycle-parked') globalThis.__parkEvents.push('page');
+            return { exhausted: false };
+          }`],
+      ];
+      return source.replace('export async function load(url, context, nextLoad) {', `
+        export async function load(url, context, nextLoad) {
+          const fixtures = new Map(${JSON.stringify(fixtures)});
+          if (fixtures.has(url)) return { format: 'module', shortCircuit: true, source: fixtures.get(url) };`);
+    },
+    setup: `
+      const repo = 'laceyenterprises/adversarial-review';
+      const now = new Date().toISOString();
+      globalThis.__holdReleaseLabels = ['retrigger-review'];
+      globalThis.__holdReleaseLabelsKnown = true;
+      globalThis.__parkEvents = [];
+      db.prepare(\`INSERT INTO explicit_review_intents
+        (repo, pr_number, request_id, head_sha, actor, requested_at, expires_at, state, reason)
+        VALUES (?,101,'fixture-park',?,'hammer-review-cycle-cap',?,?,'parked','fixture')\`)
+        .run(repo, '${head}', now, now);
+      globalThis.__consumeParkRelease = () => {
+        globalThis.__parkEvents.push('consume');
+        if (${releases}) db.prepare("UPDATE explicit_review_intents SET settled_at=? WHERE request_id='fixture-park'").run(now);
+      };
+    `,
+    verify: `
+      assert.deepEqual(globalThis.__parkEvents, ${JSON.stringify(releases ? ['consume'] : ['consume', 'page'])});
+      assert.equal(claims.filter(claim => claim.prNumber === 101).length, 0);
+    `,
+  });
+});
 
 for (const [name, message, status, infraAttempts] of [
   ['nonrecoverable failure', '[forbidden-fallback] denied', 'failed', 0],
@@ -4901,7 +4965,8 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
                   const reviewerSessionUuid = randomUUID();
                   args.onGeminiQuotaFallback({ reviewerModel: args.reviewerModel, reviewerSessionUuid, modelRefused: true });
                   ${mode === 'spawn-model-fallback-throw' ? "throw new Error('synthetic replacement launch exception');" : ''}
-                  const hold = { ok: false, failureClass: 'reviewer-account-held', reviewerSessionUuid };
+                  const hold = { ok: false, failureClass: 'reviewer-account-held',
+                    error: ['startup blocked', 'synthetic account detail'].join(String.fromCharCode(10)), reviewerSessionUuid };
                   args.onPostOperationSettled?.(hold);
                   return hold;
                 }\`);
@@ -5027,7 +5092,7 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
           ...env, ...(['spawn-held-split', 'spawn-model-fallback-held'].includes(mode) ? { ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: 'true' } : {}),
         }), timeout: 30_000 });
       assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
-      if (mode === 'spawn-model-fallback-held') assert.match(result.stderr, /Replacement reviewer.*reviewer-account-held/);
+      if (mode === 'spawn-model-fallback-held') assert.match(result.stderr, /Replacement reviewer.*reviewer-account-held: startup blocked synthetic account detail/);
       if (mode === 'spawn-model-fallback-throw') assert.match(result.stderr, /Replacement reviewer.*synthetic replacement launch exception/);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   });

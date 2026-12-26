@@ -238,11 +238,15 @@ test('the pending failure claim leaves a parked PR untouched', () => {
   }
 });
 
-test('the watcher pages and handles retrigger before running reviewer recovery for a parked PR', async () => {
+test('the watcher processes retrigger before paging or running reviewer recovery for a parked PR', async () => {
   const parkGate = between('      const readReviewPark = () => readHammerReviewPark(',
     '      if (!subject.terminal && isDaemonBounceFailure(existing))');
   const label = 'retrigger-review';
-  for (const [labels, release] of [[[], false], [[label], false], [[label], true]]) {
+  for (const [labels, release, expectedCalls] of [
+    [[], false, ['page']],
+    [[label], false, ['retrigger', 'page']],
+    [[label], true, ['retrigger']],
+  ]) {
     let park = { head_sha: HEAD, reason: 'cap reached' };
     const calls = [];
     const outcome = await execute(`return (async () => { ${parkGate}\nreturn 'reviewer-recovery'; })();`, {
@@ -255,7 +259,7 @@ test('the watcher pages and handles retrigger before running reviewer recovery f
       },
       prLabelNames: labels, RETRIGGER_REVIEW_LABEL: label, HAMMER_REVIEW_CYCLE_PARKED,
     });
-    assert.deepEqual(calls, labels.length ? ['page', 'retrigger'] : ['page']);
+    assert.deepEqual(calls, expectedCalls);
     assert.deepEqual(outcome, release ? undefined : [HAMMER_REVIEW_CYCLE_PARKED, 'operator']);
   }
 });

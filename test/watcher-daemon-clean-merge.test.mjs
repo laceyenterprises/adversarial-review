@@ -559,6 +559,7 @@ test('a trailer-only hammer head goes to independent review after its live check
     assert.equal(result.reason, 'handed-to-review');
     assert.equal(result.nextAction.action, 'review');
     assert.equal(result.nextAction.head, currentHead);
+    assert.deepEqual(result.ownerProofFacts.checks, checks);
     assert.equal(seenOptions, null);
     assert.ok(!result.closerAuthoredStale.reasons.includes('ci-pending'));
     assert.equal(result.closerAuthoredStale.carryForward, false, 'ownership does not certify the stale verdict');
@@ -791,13 +792,13 @@ test('transient daemon gate-read failure without manual-close requirement does n
   }
 });
 
-for (const scenario of ['settled', 'pending', 'moved', 'empty-proven', 'empty-unknown', 'disabled']) {
+for (const scenario of ['settled', 'failed', 'pending', 'moved', 'empty-proven', 'empty-unknown', 'disabled']) {
   test(`closure samples pending checks once before deferral (${scenario})`, async t => {
     const rootDir = tempRoot();
     t.after(() => rmSync(rootDir, { recursive: true, force: true }));
     const args = findingsArgs(rootDir);
     const pending = [{ name: 'unit', status: 'IN_PROGRESS', startedAt: '2026-12-24T22:15:00Z' }];
-    const settled = [{ ...pending[0], status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-24T22:21:56Z' }];
+    const settled = [{ ...pending[0], status: 'COMPLETED', conclusion: scenario === 'failed' ? 'FAILURE' : 'SUCCESS', completedAt: '2026-12-24T22:21:56Z' }];
     args.candidate.statusCheckRollup = pending;
     const empty = scenario.startsWith('empty-');
     if (empty) args.candidate.branchProtection.requiredContexts = [];
@@ -822,7 +823,10 @@ for (const scenario of ['settled', 'pending', 'moved', 'empty-proven', 'empty-un
     });
     assert.equal(reads, scenario === 'disabled' ? 0 : 1);
     assert.equal(proofReads, empty ? 1 : 0);
-    if (scenario === 'settled' || scenario === 'empty-proven') {
+    assert.deepEqual(result.ownerProofFacts.checks, empty ? []
+      : ['pending', 'moved', 'disabled'].includes(scenario) ? pending : settled);
+    if (scenario === 'failed') assert.equal(result.ownerProofFacts.reviewCycleExhausted, true);
+    if (['settled', 'failed', 'empty-proven'].includes(scenario)) {
       assert.equal(result.nextAction.action, 'hammer');
     } else if (scenario === 'disabled') {
       assert.equal(result.nextAction.reason, 'merge-execution-disabled');

@@ -114,7 +114,8 @@ export async function runHelperStep({ mode, step, nominal, ceiling, command, arg
     try {
       const reasonFile = join(directory, 'failure-reason');
       let result = await execute(command, args, { seconds, directory,
-        env: { ...env, HAM_HELPER_FAILURE_FILE: reasonFile } });
+        env: { ...env, HAM_HELPER_FAILURE_FILE: reasonFile,
+          ...(step === 'context' && { HAM_CONTEXT_DEADLINE_MS: String(Date.now() + seconds * 1000) }) } });
       let output = readFileSync(join(directory, 'stdout'), 'utf8');
       let errors = readFileSync(join(directory, 'stderr'), 'utf8')
         + (result.spawnError ? `${result.spawnError}\n` : '');

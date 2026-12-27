@@ -1,5 +1,6 @@
 import { observeClosureWait, RETRIGGER_REVIEW_FAILURE_ALERT } from './ama/closure-wait.mjs';
 import { RETRIGGER_REVIEW_LABEL } from './follow-up-retrigger-review-label.mjs';
+import { redactPublicSafeText } from './adapters/comms/github-pr-comments/redaction.mjs';
 
 export async function reportRetriggerReviewFailure({
   rootDir, repo, prNumber, headSha, error, result, deliverAlert, logger = console,
@@ -19,17 +20,19 @@ export async function reportRetriggerReviewFailure({
   if (!errorClass) return false;
 
   const message = `${RETRIGGER_REVIEW_LABEL} label processing failed for ${repo}#${prNumber}@${headSha} (${errorClass})`;
-  let pageFailed = false;
+  let pageFailure = null;
   const observation = await observeClosureWait({
     rootDir, repo, prNumber, headSha, waitClass: RETRIGGER_REVIEW_FAILURE_ALERT,
     reason: errorClass, immediate: true,
     pageImpl: (_text, { dedupKey }) => deliverAlert(message, {
       source: 'adversarial-watcher', severity: 'SEV2', dedupKey,
     }),
-    onAlertFailure: () => { pageFailed = true; },
+    onAlertFailure: error => {
+      pageFailure = redactPublicSafeText(error?.message || String(error), 200).replace(/\s+/g, ' ') || 'unknown error';
+    },
   });
   if (observation.firstObserved) {
-    logger.error(`[watcher] ${message}${pageFailed ? ' (page handoff failed, will retry)' : ''}`);
+    logger.error(`[watcher] ${message}${pageFailure ? ` (page handoff failed, will retry: ${pageFailure})` : ''}`);
   }
   return true;
 }

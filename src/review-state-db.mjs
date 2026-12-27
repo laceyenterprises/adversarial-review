@@ -12,7 +12,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ensureReviewStateSchema, openReviewStateDb } from './review-state.mjs';
-import { CODE_PR_DOMAIN_ID } from './identity-shapes.mjs';
 import {
   parseReviewerPassTimestampMs,
   REVIEWER_PASS_GENUINE_POSTED_REVIEW_WHERE_SQL,
@@ -113,7 +112,7 @@ export const stmtObserveReviewDraft = db.prepare(
   `UPDATE reviewed_prs SET is_draft = @draft,
      failure_message = CASE WHEN @draft = 0 AND failure_message = '${DRAFT_DISCOVERY_WAIT}'
                             THEN NULL ELSE failure_message END
-   WHERE repo = @repo AND pr_number = @prNumber AND COALESCE(domain_id, '${CODE_PR_DOMAIN_ID}') = @domainId
+   WHERE repo = @repo AND pr_number = @prNumber AND COALESCE(NULLIF(domain_id, ''), @primaryDomainId) = @domainId
      AND (is_draft IS NOT @draft OR (@draft = 0 AND failure_message = '${DRAFT_DISCOVERY_WAIT}'))`
 );
 export const stmtAssignDiscoveredReviewer = db.prepare(

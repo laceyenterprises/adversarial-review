@@ -1237,7 +1237,7 @@ function requestReviewRereview({
         allowFastMergeSkipped, db, logger, expectedFailedHead, expectedPostedAt, automaticMalformedRecovery, automaticWithheldHeadRecovery, preserveBudgets, ownerlessRecovery, reviewerFamily, explicitReviewRequest, conflictResolved,
         inTransaction: true, hammerBudget: budget,
       }));
-      while (true) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         let budget = null;
         if (hammerHandoff) {
           const ticket = getReviewRow(db, { repo, prNumber })?.linear_ticket;
@@ -1250,6 +1250,7 @@ function requestReviewRereview({
         const result = requestLocked.immediate(budget);
         if (result !== HAMMER_BUDGET_TICKET_CHANGED) return result;
       }
+      return buildBlockedRereviewResult('hammer-budget-ticket-changed', getReviewRow(db, { repo, prNumber }), { retryable: true });
     }
 
     // A settled Comment only verdict owns this head even if a different

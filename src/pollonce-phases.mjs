@@ -775,7 +775,8 @@ export async function processReviewSubject(entry, ctx) {
         const draft = reason === 'draft' || (subject.isDraft ?? subject.draft) === true;
         // A live probe can find a draft after discovery reported it ready.
         if (reason === 'draft' && (subject.isDraft ?? subject.draft) !== true) {
-          stmtObserveReviewDraft.run({ repo: repoPath, prNumber, domainId, draft: 1 });
+          stmtObserveReviewDraft.run({ repo: repoPath, prNumber, domainId, draft: 1,
+            primaryDomainId: ctx.WATCHER_PRIMARY_DOMAIN_ID || CODE_PR_DOMAIN_ID });
         }
         const recorded = stmtRecordReviewDiscoveryWait.run({
           repo: repoPath, prNumber, domainId, subjectId: ref?.subjectExternalId ?? null,
@@ -904,7 +905,8 @@ async function runReviewSubjectPhases(entry, ctx) {
       // Refresh draft evidence before any discovery deferral can return.
       const draft = subject.isDraft ?? subject.draft;
       if (typeof draft === 'boolean') {
-        stmtObserveReviewDraft.run({ repo: repoPath, prNumber, domainId: effectiveDomainId, draft: Number(draft) });
+        stmtObserveReviewDraft.run({ repo: repoPath, prNumber, domainId: effectiveDomainId, draft: Number(draft),
+          primaryDomainId: WATCHER_PRIMARY_DOMAIN_ID || CODE_PR_DOMAIN_ID });
       }
       const observeLabelControl = createLabelControlObservationCache(operatorSurface);
       // Consume attributable label requests through the review-row CAS.

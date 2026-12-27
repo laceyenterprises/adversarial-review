@@ -273,9 +273,6 @@ until watcher restart after companion deployment. Retry-only rescue rechecks cur
 PR head/review/holds/writers and reconciles the original key before replay or
 release. Head/review changes retire stale intent to normal selection. The AMA
 pass releases exhausted helper holds after one structured PR/head alert;
-A context timeout below the configured overload multiplier records
-`context-timeout` with the alarm budget. The context helper compares the
-multiplier before rounding the alarm to whole seconds.
 `lastOverloadDeferral` survives replacements for audit; its job key and original
 exhaustion timestamp scope refund suppression to the same job within a fixed 30
 minutes; repeated releases do not extend that window. Within the same job and
@@ -285,6 +282,11 @@ budgets, leases and merge predicates remain authoritative. Existing automated
 smoke steps are unchanged. SRE verifies loaded revisions, watcher PID/start time
 and natural receipt progress after ordinary deployment; see [the change
 note](../changes/OVERLOADDEFER-01b.md).
+
+A context timeout below the configured overload multiplier records
+`context-timeout` with the alarm budget. The context helper compares the
+multiplier before rounding the alarm to whole seconds. Optional protection
+reads have a shorter budget and can return `requiredChecksUnavailable`.
 
 ## Explicit same-head re-review intent (RETRIGGERDEDUP-01)
 
@@ -3124,8 +3126,11 @@ These routes
 confer dispatch ownership only; every merge predicate and retry cap still applies.
 For a new publication, `hammer-review-handoff.mjs --exact-head` records
 `handed-to-review` on the closer dispatch lease for the published SHA and
-requests independent review. The reviewer receives the delta from the prior
-reviewed head when the review policy allows delta review, the merge base is
+requests independent review. If the PR's ticket changes while preparing its
+budget, the handoff retries the read and write check up to three attempts.
+Persistent ticket changes return `hammer-budget-ticket-changed` as retryable
+without writing an independent review request. The reviewer receives the delta
+from the prior reviewed head when the review policy allows delta review, the merge base is
 unchanged and the range is available. Otherwise the reviewer uses the full PR
 diff. The controller releases any held merge lease before the normal exact-head
 handoff. The confirmed handoff records `published-awaiting-exact-head-review`

@@ -387,7 +387,9 @@ is exact and case-insensitive. Entries authorize the daemon to corroborate an
 operator declaration of no CI. Only live proof authorizes substituting CI and
 waiving required adversarial-gate protection for that repository's daemon call.
 The domain-wide `branchProtection.required` remains enabled for other repos
-and all calls without proof.
+and all calls without proof. Dispatch also passes the declaration to the hammer
+context, which skips check and protection reads without live corroboration and
+marks checks inapplicable in its advisory bootstrap snapshot.
 See `docs/RUNBOOK-ama-closure.md` for the live probes and retry/audit contract.
 Until the parent Agent OS Python schema and shell loader register this key,
 **only the watcher environment override is safe**. Do not add it to shared

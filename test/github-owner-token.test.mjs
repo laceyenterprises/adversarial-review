@@ -680,3 +680,46 @@ test('home owner is read once for all known targets in a selector', async () => 
   assert.equal(await selector.select({ ...args, target: 'other-org/x' }), 'codex-reviewer@other-org-1');
   assert.equal(reads, 1);
 });
+
+test('the non-live timeline preserves repository errors after other GraphQL errors', async () => {
+  const env = serviceEnv();
+  await assert.rejects(fetchLatestLabelEvent('other-org/fixture', 43, 'retrigger-review', {
+    env,
+    execFileImpl: async bin => {
+      if (bin !== 'gh') throw new Error('fixture adapter unavailable');
+      return { stdout: JSON.stringify({ errors: [{ message: 'Generic GraphQL error' },
+        { message: 'Could not resolve to a Repository' }] }) };
+    },
+  }), /Generic GraphQL error.*Could not resolve to a Repository/);
+});
+
+test('retrigger result failures page by class and retry failed alert delivery', async t => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'retrigger-result-failure-'));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const logs = [], pages = [];
+  const scenarios = [
+    [{ outcome: 'rereview-request-failed' }, 'rereview-request-failed'],
+    [{ outcome: 'missing-revision-ref' }, 'missing-revision-ref'],
+    [{ outcome: 'retriggered', labelRemoved: false, rereviewResult: {} }, 'label-removal-failed'],
+    [{ outcome: 'retriggered', ackComment: { posted: false } }, 'label-acknowledgement-failed'],
+    [{ outcome: 'review-in-flight', labelRemoved: false, rereviewResult: {} }, null],
+  ];
+  for (const [index, [result, errorClass]] of scenarios.entries()) {
+    const input = { rootDir, repo: 'other-org/fixture', prNumber: index + 1,
+      headSha: 'a'.repeat(40), result, logger: { error: message => logs.push(message) },
+      deliverAlert: async (message, { dedupKey }) => {
+        pages.push({ message, dedupKey });
+        if (pages.length === 1) throw new Error('fixture alert sink unavailable');
+      } };
+    assert.equal(await reportRetriggerReviewFailure(input), Boolean(errorClass));
+    if (errorClass) assert.ok(pages.at(-1).message.endsWith(`(${errorClass})`));
+    if (index === 0) {
+      assert.match(logs[0], /page handoff failed, will retry: fixture alert sink unavailable/);
+      assert.equal(await reportRetriggerReviewFailure(input), true);
+      assert.equal(await reportRetriggerReviewFailure(input), true);
+      assert.deepEqual(pages, [pages[0], pages[0]]);
+    }
+  }
+  assert.equal(pages.length, 5);
+  assert.equal(logs.length, 4);
+});

@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { extractSimplicityNote } from '../src/kernel/verdict.mjs';
 import { CLOSURE_GATE_BUDGET_MS, closureGateClock, readClosureGateSync } from '../src/ama/closure-gate-read.mjs';
 import { loadRoleConfig } from '../src/role-config.mjs';
+import { isKbRepository } from '../src/kb-repository.mjs';
+import { withGitHubBudgetScope } from '../src/rate-limit-throttle.mjs';
 
 const [repo, number, flag, statePath] = process.argv.slice(2);
 if (!/^[^/\s]+\/[^/\s]+$/.test(repo || '') || !/^[1-9]\d*$/.test(number || '') || (flag && (flag !== '--state-file' || !statePath))) {
@@ -22,8 +24,14 @@ if (!/^[^/\s]+\/[^/\s]+$/.test(repo || '') || !/^[1-9]\d*$/.test(number || '') |
   process.stderr.write('usage: hammer-context.mjs owner/repo pr [--state-file local-state.json]\n');
   process.exit(64);
 }
-function getOnce(args) {
-  const result = meteredExecFileSync(spawnSync, 'gh', args, { hammerToken: true, encoding: 'utf8', timeout: loadAwareTimeoutMs(15000), maxBuffer: GH_LOOKUP_MAX_BUFFER });
+function getOnce(args, deadline = Infinity) {
+  const timeout = loadAwareTimeoutMs(15_000);
+  const result = meteredExecFileSync((command, argv, options) => {
+    const remaining = Math.floor(deadline - closureGateClock.now());
+    if (remaining < 1) throw new Error('protection read budget elapsed');
+    return spawnSync(command, argv, { ...options, timeout: Math.min(timeout, remaining) });
+  }, 'gh', args, { hammerToken: true, encoding: 'utf8', maxBuffer: GH_LOOKUP_MAX_BUFFER,
+    ...(Number.isFinite(deadline) && { credentialDeadlineMs: Date.now() + deadline - closureGateClock.now() }) });
   if (result.error || result.status !== 0) throw new Error(`${args[0]} ${args[1]} failed: ${(result.stderr || result.error?.message || '').slice(-500)}`);
   return JSON.parse(result.stdout);
 }
@@ -59,12 +67,16 @@ try {
     if (batch.length < 100) break;
     if (page === 10) throw new Error('review pagination exceeded ten pages');
   }
-  let checksNotApplicable = false;
-  try {
-    checksNotApplicable = loadRoleConfig().getMergeAuthorityConfig().noCiRepositories
-      .some(entry => entry.toLowerCase() === repo.toLowerCase());
-  } catch {
-    process.stderr.write('HAM no-CI configuration unavailable; reading CI context\n');
+  const noCi = process.env.HAM_REPO?.toLowerCase() === repo.toLowerCase()
+    ? process.env.HAM_CONTEXT_NO_CI : undefined;
+  let checksNotApplicable = noCi === '1';
+  if (noCi !== '0' && !checksNotApplicable) {
+    try {
+      checksNotApplicable = isKbRepository(repo) || loadRoleConfig().getMergeAuthorityConfig().noCiRepositories
+        .some(entry => entry.toLowerCase() === repo.toLowerCase());
+    } catch {
+      process.stderr.write('HAM no-CI configuration unavailable; reading CI context\n');
+    }
   }
   let rollup = [];
   let protection = {};
@@ -84,18 +96,28 @@ try {
     try {
       if (!base) throw new Error('PR base ref unavailable');
       const branch = encodeURIComponent(base);
-      protection = readGate(() => {
-        try { return getOnce(['api', `repos/${repo}/branches/${branch}/protection`]); }
+      // Leave time to emit the snapshot even when optional protection reads fail.
+      const alarm = Number(process.env.HAM_CONTEXT_DEADLINE_MS);
+      const now = closureGateClock.now();
+      const deadline = Math.min(contextDeadline, now + loadAwareTimeoutMs(30_000),
+        Number.isFinite(alarm) ? now + alarm - Date.now() - 5_000 : Infinity);
+      const readProtection = suffix => {
+        if (deadline <= closureGateClock.now()) throw new Error('protection read budget elapsed');
+        return getOnce(['api', `repos/${repo}/branches/${branch}${suffix}`], deadline);
+      };
+      const result = withGitHubBudgetScope({}, () => readClosureGateSync(() => {
+        try { return readProtection('/protection'); }
         catch (error) {
           if (/branch not protected|upgrade to github pro|make this repository public/i.test(error.message)) {
             return { required_status_checks: null };
           }
           throw error;
         }
-      }, { confirmNotFound: () => {
-        try { getOnce(['api', `repos/${repo}/branches/${branch}`]); return false; }
+      }, { budgetMs: deadline - now, confirmNotFound: () => {
+        try { readProtection(''); return false; }
         catch (error) { if (/\b404\b/.test(error.message)) return true; throw error; }
-      } });
+      } }));
+      protection = result.ok ? result.value : { required_status_checks: null, unavailable: true };
     } catch { protection = { required_status_checks: null, unavailable: true }; }
   }
   const head = pr.head?.sha || null;

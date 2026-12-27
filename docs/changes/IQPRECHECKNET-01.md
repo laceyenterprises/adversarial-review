@@ -3,8 +3,8 @@
 ## Summary
 
 Retry the exact review read through the closer's metered `gh api` route when
-the direct connection is refused and the launch provides an HTTPS proxy.
-Successful direct reads keep the existing Octokit path.
+the direct connection is refused and the launch provides an HTTPS proxy
+for a restricted worker. Full-network workers keep the existing Octokit path.
 
 ## Interface changes
 

@@ -6335,9 +6335,10 @@ Two distinct launches reporting the same original code on one PR head park it
 as `unregistered-stop-code-repeated`. Diagnostic suffixes do not change the
 code. A new head permits a fresh retry. For the hammer edit pre-check, a
 direct review connection refusal falls back to the closer's metered `gh api`
-route when the launcher supplied an HTTPS proxy. If the review read still
-ends in a connect refusal, the helper reports `closure-gate-read-unavailable`
-with infrastructure origin. A registered `live-pack-operator-edit`
+route when the launcher supplied an HTTPS proxy and the profile is not `full`.
+If the review read still ends in a connect refusal, the helper reports
+`closure-gate-read-unavailable` with infrastructure origin.
+A registered `live-pack-operator-edit`
 parks the current head on the first stop. The operator supplies the live-pack edit.
 The record keeps the PR owned with its deadline. The former
 `closer-self-error-budget-exhausted` park is gone. When a correction-required

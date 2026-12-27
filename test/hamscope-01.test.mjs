@@ -118,7 +118,7 @@ test('the default Hammer review read preserves literal escapes when recording a 
   let reads = 0;
   const result = await main(args, {
     ...options,
-    env: { ...options.env, HTTPS_PROXY: proxy },
+    env: { ...options.env, HQ_WORKER_NETWORK_PROFILE: 'full', HTTPS_PROXY: proxy },
     execFileImpl: () => assert.fail('a successful direct read must not use gh'),
     fetchImpl: async (url, request) => {
       reads += 1;
@@ -137,7 +137,8 @@ test('a restricted Hammer edit pre-check reads the exact review through metered 
   const { rootDir, planFile } = fixture(t);
   let cliCalls = 0;
   const result = await main([repo, '7', '1', planFile], {
-    rootDir, env: { HAM_REVIEWED_SHA: head, HTTPS_PROXY: proxy, HAMMER_LACEY_GH_TOKEN: 'entitled-fixture' },
+    rootDir, env: { HAM_REVIEWED_SHA: head, HQ_WORKER_NETWORK_PROFILE: 'restricted',
+      HTTPS_PROXY: proxy, HAMMER_LACEY_GH_TOKEN: 'entitled-fixture' },
     loadPolicy: () => ({ strictNonBlockingRemediation: false }),
     fetchImpl: refuseDirectConnect,
     execFileImpl: async (command, args, options) => {
@@ -155,13 +156,17 @@ test('a restricted Hammer edit pre-check reads the exact review through metered 
 
 test('connect refusals on either review route stop with a registered infrastructure reason', async t => {
   const { rootDir, planFile } = fixture(t);
-  for (const proxyEnv of [{}, { HTTPS_PROXY: proxy }]) {
+  for (const routeEnv of [
+    {},
+    { HQ_WORKER_NETWORK_PROFILE: 'full', HTTPS_PROXY: proxy },
+    { HQ_WORKER_NETWORK_PROFILE: 'restricted', HTTPS_PROXY: proxy },
+  ]) {
     const result = await main([repo, '7', '1', planFile], {
-      rootDir, env: { HAM_REVIEWED_SHA: head, GH_TOKEN: 'fixture-token', ...proxyEnv },
+      rootDir, env: { HAM_REVIEWED_SHA: head, GH_TOKEN: 'fixture-token', ...routeEnv },
       loadPolicy: () => assert.fail('the pre-check must stop before evaluating the plan'),
       fetchImpl: refuseDirectConnect,
       execFileImpl: async () => {
-        assert.ok(proxyEnv.HTTPS_PROXY);
+        assert.equal(routeEnv.HQ_WORKER_NETWORK_PROFILE, 'restricted');
         throw Object.assign(new Error('gh failed'), { code: 1,
           stderr: 'Get "https://api.github.com/example": proxyconnect tcp: dial tcp 127.0.0.1:12345: connect: connection refused',
         });

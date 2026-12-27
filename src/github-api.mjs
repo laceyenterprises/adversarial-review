@@ -872,7 +872,8 @@ async function fetchHammerReview(repo, prNumber, reviewId, {
       env: active.env, fetchImpl, timeout, repoCredentialResolved: session.managed,
     }), { env, hammerToken: true });
   } catch (error) {
-    if (!(env.HTTPS_PROXY || env.https_proxy) || !isHammerReviewConnectRefusal(error)) throw error;
+    if (env.HQ_WORKER_NETWORK_PROFILE === 'full'
+      || !(env.HTTPS_PROXY || env.https_proxy) || !isHammerReviewConnectRefusal(error)) throw error;
     // Use the same metered gh route as the other closer reads. The direct
     // request never reached GitHub, and gh inherits the launch's proxy env.
     const { stdout } = await meteredExecFile(execFileImpl, 'gh', ['api', path], {

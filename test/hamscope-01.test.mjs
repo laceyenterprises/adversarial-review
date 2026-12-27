@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { main } from '../bin/hammer-edit-plan.mjs';
+import { editPlanExitCode, main } from '../bin/hammer-edit-plan.mjs';
 import { fetchHammerReview } from '../src/github-api.mjs';
 import { checkHammerEditPlan } from '../src/ama/hammer-edit-plan.mjs';
+import { HAMMER_INFRASTRUCTURE_OUTCOMES } from '../src/ama/hammer-stop-origin.mjs';
 import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
 import { amaAllAuthoritativeReviewerLogins } from '../src/ama/reviewer-authority.mjs';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
@@ -32,6 +33,12 @@ const plan = { reviewedHead: head, kind: 'non-blocking', findingNumber: 1,
   editKind: 'author-lines', path: 'src/router.mjs', startLine: 2, endLine: 2 };
 const deferPlan = { reviewedHead: head, kind: 'non-blocking', findingNumber: 1,
   editKind: 'defer', reason: 'The routing table cannot be simplified safely in this commit.' };
+const proxy = 'http://127.0.0.1:12345';
+function refuseDirectConnect() {
+  throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect EPERM'), {
+    code: 'EPERM', syscall: 'connect',
+  }) });
+}
 
 function fixture(t) {
   const rootDir = mkdtempSync(join(tmpdir(), 'hamscope-'));
@@ -111,6 +118,8 @@ test('the default Hammer review read preserves literal escapes when recording a 
   let reads = 0;
   const result = await main(args, {
     ...options,
+    env: { ...options.env, HQ_WORKER_NETWORK_PROFILE: 'full', HTTPS_PROXY: proxy },
+    execFileImpl: () => assert.fail('a successful direct read must not use gh'),
     fetchImpl: async (url, request) => {
       reads += 1;
       assert.equal(url, `https://api.github.com/repos/${repo}/pulls/7/reviews/1`);
@@ -122,6 +131,51 @@ test('the default Hammer review read preserves literal escapes when recording a 
   assert.equal(reads, 1);
   assert.equal(result.backlogRecorded, true);
   assert.equal(db.prepare('SELECT count(*) n FROM finding_backlog').get().n, 1);
+});
+
+test('a restricted Hammer edit pre-check reads the exact review through metered gh', async t => {
+  const { rootDir, planFile } = fixture(t);
+  let cliCalls = 0;
+  const result = await main([repo, '7', '1', planFile], {
+    rootDir, env: { HAM_REVIEWED_SHA: head, HQ_WORKER_NETWORK_PROFILE: 'restricted',
+      HTTPS_PROXY: proxy, HAMMER_LACEY_GH_TOKEN: 'entitled-fixture' },
+    loadPolicy: () => ({ strictNonBlockingRemediation: false }),
+    fetchImpl: refuseDirectConnect,
+    execFileImpl: async (command, args, options) => {
+      cliCalls += 1;
+      assert.equal(command, 'gh');
+      assert.deepEqual(args, ['api', `repos/${repo}/pulls/7/reviews/1`]);
+      assert.equal(options.env.HTTPS_PROXY, proxy);
+      assert.equal(options.env.GH_TOKEN, 'entitled-fixture');
+      return { stdout: JSON.stringify(review), stderr: '' };
+    },
+  });
+  assert.equal(cliCalls, 1);
+  assert.equal(result.backlogRecorded, true);
+});
+
+test('connect refusals on either review route stop with a registered infrastructure reason', async t => {
+  const { rootDir, planFile } = fixture(t);
+  for (const routeEnv of [
+    {},
+    { HQ_WORKER_NETWORK_PROFILE: 'full', HTTPS_PROXY: proxy },
+    { HQ_WORKER_NETWORK_PROFILE: 'restricted', HTTPS_PROXY: proxy },
+  ]) {
+    const result = await main([repo, '7', '1', planFile], {
+      rootDir, env: { HAM_REVIEWED_SHA: head, GH_TOKEN: 'fixture-token', ...routeEnv },
+      loadPolicy: () => assert.fail('the pre-check must stop before evaluating the plan'),
+      fetchImpl: refuseDirectConnect,
+      execFileImpl: async () => {
+        assert.equal(routeEnv.HQ_WORKER_NETWORK_PROFILE, 'restricted');
+        throw Object.assign(new Error('gh failed'), { code: 1,
+          stderr: 'Get "https://api.github.com/example": proxyconnect tcp: dial tcp 127.0.0.1:12345: connect: connection refused',
+        });
+      },
+    });
+    assert.deepEqual(result, { action: 'stop', reason: 'closure-gate-read-unavailable' });
+    assert.equal(HAMMER_INFRASTRUCTURE_OUTCOMES.has(result.reason), true);
+    assert.equal(editPlanExitCode(result), 1);
+  }
 });
 
 test('a managed Hammer review read retries a 401 with the launch refresh credential', async () => {

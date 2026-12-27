@@ -1083,12 +1083,15 @@ async function checkCanonicalStops(t, modes) {
   // Exercise each real census separately so fixture load does not consume
   // another controller's validation budget before its check has started.
   for (const mode of modes) {
+    // Leave time for both Python processes to start on a busy runner. The
+    // fixture's six-second sleep still exceeds the inner check's deadline.
+    const checkTimeout = mode === 'inner' ? 3 : 8;
     const f = fixture(t, `
       cd "$HAM_RUN_DIR/checkout"
       export HAM_CLOSE_VALIDATION_HEAD="$(git rev-parse HEAD)" HAM_CLOSE_VALIDATION_RECEIPT="$HAM_RUN_DIR/validation.json"
       export HAM_CLOSE_VALIDATION_REMOTE_HEAD="$HAM_CLOSE_VALIDATION_HEAD"
       export HAM_LOCAL_VALIDATION_CI_DEDUP=0 TMPDIR="$HAM_RUN_DIR/scratch"
-      export FIXTURE_CHECK_TIMEOUT=${mode === 'inner' ? 1 : 8}
+      export FIXTURE_CHECK_TIMEOUT=${checkTimeout}
       "${process.execPath}" --import "$HAM_RUN_DIR/load.mjs" "${root}/bin/hammer-validate.mjs" --canonical --nominal-timeout ${mode === 'outer' ? 3 : 10} -- check.py
       printf forbidden > "$HAM_RUN_DIR/audit"
     `, { realCensus: true, timeoutMs: 12000 });

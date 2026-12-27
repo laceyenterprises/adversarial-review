@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { fetchHammerReview } from '../src/github-api.mjs';
+import { fetchHammerReview, isHammerReviewConnectRefusal } from '../src/github-api.mjs';
 import { checkHammerEditPlan, refuseHammerReviewEvidence } from '../src/ama/hammer-edit-plan.mjs';
 import { loadEffectiveMergeAuthorityConfig } from '../src/ama/effective-policy.mjs';
 import { assertFindingDisputeOwner } from '../src/ama/finding-dispute-owner.mjs';
@@ -59,7 +59,7 @@ export function editPlanExitCode(result) {
 export async function main(argv = process.argv.slice(2), {
   readReviewImpl = fetchHammerReview, captureImpl = captureReadyFindings,
   loadPolicy = loadEffectiveMergeAuthorityConfig, assertOwner = assertFindingDisputeOwner,
-  rootDir, env = process.env, fetchImpl,
+  rootDir, env = process.env, fetchImpl, execFileImpl,
 } = {}) {
   const [repo, pr, reviewId, planFile, ...extra] = argv;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '') || !/^[1-9]\d*$/.test(pr || '')
@@ -86,7 +86,13 @@ export async function main(argv = process.argv.slice(2), {
       ? plan.reviewedHead.toLowerCase() : reviewedHead;
   }
   rootDir ??= env.HAM_ROOT_DIR || publicationRoot;
-  const review = await readReviewImpl(repo, pr, reviewId, { env, fetchImpl });
+  let review;
+  try {
+    review = await readReviewImpl(repo, pr, reviewId, { env, fetchImpl, execFileImpl });
+  } catch (error) {
+    if (!isHammerReviewConnectRefusal(error)) throw error;
+    return { action: 'stop', reason: 'closure-gate-read-unavailable' };
+  }
   const policy = loadPolicy({ rootDir, repo, prNumber: Number(pr) });
   if (!policy) throw Error('merge-policy-unavailable');
   const result = checkHammerEditPlan(review, plan, {

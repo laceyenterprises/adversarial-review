@@ -850,14 +850,36 @@ async function readExactReviewRest(execFileImpl, path, {
   }
 }
 
-async function fetchHammerReview(repo, prNumber, reviewId, { env = process.env, fetchImpl } = {}) {
+export function isHammerReviewConnectRefusal(error) {
+  // Octokit wraps fetch's socket error in an HttpError with a synthetic 500.
+  for (let cause = error; cause; cause = cause.cause) {
+    if (cause.syscall === 'connect' && ['EPERM', 'EACCES', 'ECONNREFUSED'].includes(cause.code)) return true;
+    if (cause instanceof AggregateError && cause.errors.some(isHammerReviewConnectRefusal)) return true;
+  }
+  // gh reports Go's dial error on stderr, including failed proxy connections.
+  return /^Get "[^"\r\n]+": (?:proxyconnect tcp: )?dial tcp [^\r\n]+: connect: (?:operation not permitted|permission denied|connection refused)\s*$/im
+    .test(error?.stderr || '');
+}
+
+async function fetchHammerReview(repo, prNumber, reviewId, {
+  env = process.env, fetchImpl, execFileImpl = execFileAsync,
+} = {}) {
   const path = `repos/${repo}/pulls/${prNumber}/reviews/${reviewId}`;
-  const data = await withHammerToken((active, session) => readExactReviewRest(execFileAsync, path, {
-    env: active.env,
-    fetchImpl,
-    timeout: loadAwareTimeoutMs(15_000),
-    repoCredentialResolved: session.managed,
-  }), { env, hammerToken: true });
+  const timeout = loadAwareTimeoutMs(15_000);
+  let data;
+  try {
+    data = await withHammerToken((active, session) => readExactReviewRest(execFileImpl, path, {
+      env: active.env, fetchImpl, timeout, repoCredentialResolved: session.managed,
+    }), { env, hammerToken: true });
+  } catch (error) {
+    if (!(env.HTTPS_PROXY || env.https_proxy) || !isHammerReviewConnectRefusal(error)) throw error;
+    // Use the same metered gh route as the other closer reads. The direct
+    // request never reached GitHub, and gh inherits the launch's proxy env.
+    const { stdout } = await meteredExecFile(execFileImpl, 'gh', ['api', path], {
+      env, hammerToken: true, timeout, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER,
+    });
+    data = JSON.parse(stdout);
+  }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Invalid GitHub response: expected a review object');
   }

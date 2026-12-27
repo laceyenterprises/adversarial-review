@@ -626,7 +626,10 @@ test('draft first passes stay quiet and a ready first pass can page on the next 
 
       db.prepare("UPDATE reviewed_prs SET failure_message = '[draft] owner=pr-author' WHERE repo = ? AND pr_number = ?")
         .run(repo, draft);
-      db.prepare(stmtObserveReviewDraft.source).run({ repo, prNumber: draft, domainId: 'code-pr', draft: 0 });
+      const observeDraft = db.prepare(stmtObserveReviewDraft.source);
+      const observation = { repo, prNumber: draft, primaryDomainId: 'fixture-primary', draft: 0 };
+      assert.equal(observeDraft.run({ ...observation, domainId: 'code-pr' }).changes, 0);
+      assert.equal(observeDraft.run({ ...observation, domainId: 'fixture-primary' }).changes, 1);
       assert.equal((await tick(now + 1000)).fired, true);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].event, 'adversarial_review.reviewer_stalled');

@@ -72,6 +72,7 @@ export HAM_REVIEWED_SHA="<<REVIEWED_SHA>>" HAM_TARGET_REMEDIATION_SHA="<<TARGET_
 export HAM_RISK_CLASS="<<RISK_CLASS>>" HAM_MERGE_METHOD="<<MERGE_METHOD>>"
 export HAM_ROOT_DIR="<<ROOT_DIR>>" HAM_HQ_ROOT="<<HQ_ROOT>>" HAM_HQ_OWNER="<<HQ_OWNER>>"
 export HAM_AUDIT_PATH="<<AUDIT_PATH>>" HAM_REVIEWER="<<REVIEWER>>"
+export HAM_CONTEXT_NO_CI="<<CONTEXT_NO_CI>>"
 export HAM_AMA_TRAILERS=<<AMA_TRAILERS_SHELL>>
 <<TENURE_INPUTS>><<QUEUE_INPUTS>>source "<<ROOT_DIR>>"/bin/hammer-shell-helpers.sh || { return 1 2>/dev/null || exit 1; }
 ham_step() { /usr/bin/perl -e 'my $n = shift or exit 1; exec $n, @ARGV; die $!' "$HAM_NODE_BIN" "<<ROOT_DIR>>"/bin/hammer-helper-step.mjs "$@"; }

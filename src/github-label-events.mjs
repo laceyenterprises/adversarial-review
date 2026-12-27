@@ -211,7 +211,8 @@ async function fetchLatestLabelEventUncached(repo, prNumber, labelName, {
     ], { maxBuffer: 5 * 1024 * 1024, env, credentialTarget: repo, ...(requireLiveTimeline ? { timeout: 15_000 } : {}) });
     const parsed = JSON.parse(String(stdout || '{}'));
     if (parsed.errors?.length) {
-      throw new Error(`Label timeline query failed: ${parsed.errors[0]?.message || 'unknown GraphQL error'}`);
+      const detail = parsed.errors.map(error => error?.message).filter(Boolean).join('; ');
+      throw new Error(`Label timeline query failed: ${detail || 'unknown GraphQL error'}`);
     }
     return parsed?.data?.repository?.pullRequest || null;
   };

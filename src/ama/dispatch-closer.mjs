@@ -8882,7 +8882,8 @@ async function maybeDispatchAmaCloserAttempt({
     dispatchEnv = await hammerScratchEnvironmentImpl(scratchDir,
       withProvisionTimeoutCappedAtDispatch(process.env, dispatchTimeoutMs), scratchBase);
     writeFileSync(join(scratchDir, 'hammer-bootstrap.sh'),
-      renderHammerBootstrap({ ...procedureValues, CLOSER_TMPDIR: dispatchEnv.TMPDIR }),
+      renderHammerBootstrap({ ...procedureValues, CLOSER_TMPDIR: dispatchEnv.TMPDIR,
+        CONTEXT_NO_CI: kbRoute.kb || cfg.noCiRepositories?.some(entry => entry.toLowerCase() === repo.toLowerCase()) ? '1' : '0' }),
       { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   } catch (error) {
     if (!restorePredecessorCloserLease()) deleteAmaCloserLease(rootDir, leaseIdentity);

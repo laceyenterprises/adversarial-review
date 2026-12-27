@@ -110,20 +110,30 @@ test('new hammer publications spend one PR budget until an operator re-arms it',
   const completedDir = join(rootDir, 'data', 'follow-up-jobs', 'completed');
   mkdirSync(completedDir, { recursive: true });
   const scanTransactions = [];
+  let ticketChanges = 0;
+  const changeTicket = db.prepare('UPDATE reviewed_prs SET linear_ticket = ? WHERE repo = ? AND pr_number = ?');
   const readdir = fs.readdirSync;
   const scan = t.mock.method(fs, 'readdirSync', (path, ...options) => {
-    if (path === completedDir) scanTransactions.push(db.inTransaction);
+    if (path === completedDir) {
+      scanTransactions.push(db.inTransaction);
+      changeTicket.run(`FIXTURE-${++ticketChanges}`, identity.repo, identity.prNumber);
+    }
     return readdir(path, ...options);
   });
   syncBuiltinESMExports();
   try {
-    assert.equal(publish(headSha).triggered, true);
+    const blocked = publish(headSha);
+    assert.equal(blocked.reason, 'hammer-budget-ticket-changed');
+    assert.equal(blocked.retryable, true);
+    assert.equal(blocked.triggered, false);
+    assert.equal(blocked.reviewRow.revision_ref, oldHead);
   } finally {
     scan.mock.restore();
     syncBuiltinESMExports();
   }
-  assert.ok(scanTransactions.length > 0, 'the handoff reads the remediation ledger');
+  assert.equal(scanTransactions.length, 3, 'ticket churn limits the handoff to three scans');
   assert.ok(scanTransactions.every(inTransaction => !inTransaction), 'the ledger scan runs outside the SQLite write transaction');
+  assert.equal(publish(headSha).triggered, true);
   assert.equal(publish(headSha).reason, 'explicit-review-request-pending');
   recordVerdict(headSha, 1);
   const second = 'c'.repeat(40);

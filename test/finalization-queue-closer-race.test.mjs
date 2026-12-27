@@ -1,7 +1,7 @@
 import './helpers/load-aware-timeout-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { resolveQueueOwnerAdapter } from '../src/finalization/queue-owner.mjs';
 import { readAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { createQueueHandoffService } from '../src/finalization/queue-handoff-store.mjs';
 import { queueHandoffFixture } from './helpers/queue-handoff-fixture.mjs';
+import { loadRoleConfig } from '../src/role-config.mjs';
 import { hammerQueueInputs } from '../src/finalization/hammer-queue-command.mjs';
 
 const CURRENT_USER = userInfo().username || process.env.USER || process.env.LOGNAME || 'unknown';
@@ -125,7 +126,12 @@ test('MRQ-21: migrated dispatch renders the ordinary hammer whose controller end
     const deps = testDeps(); let prompt;
     deps.guardStackedBaseImpl = async () => null;
     deps.writeFileImpl = (_dir, _path, body) => { prompt = body; };
-    const args = findingsRemediationArgs(rootDir, { cfg: { laneRoutes }, prMetadata: { baseBranch: lane.base },
+    const topPath = join(rootDir, 'config.yaml');
+    writeFileSync(topPath, 'version: 1\n');
+    const { noCiRepositories } = loadRoleConfig({ topPath, env: {
+      AGENT_OS_ROLES_ADVERSARIAL_MERGE_AUTHORITY_NO_CI_REPOSITORIES: 'Example/Review',
+    } }).getMergeAuthorityConfig();
+    const args = findingsRemediationArgs(rootDir, { cfg: { laneRoutes, noCiRepositories }, prMetadata: { baseBranch: lane.base },
       dispatchContext: { repo: lane.repository, baseBranch: lane.base,
         queueCloser: { hammerHandoffCommand: ['/fixture/installed handoff', '--lane', "it's"] } } });
     const result = await maybeDispatchAmaCloser({ ...args, ...deps });
@@ -142,6 +148,7 @@ test('MRQ-21: migrated dispatch renders the ordinary hammer whose controller end
       assert.ok(files.includes(name), `${name} missing: ${files.join(', ')}`);
     }
     const bootstrap = readFileSync(join(record.scratchDir, 'hammer-bootstrap.sh'), 'utf8');
+    assert.match(bootstrap, /^export HAM_CONTEXT_NO_CI='1'$/m);
     const line = bootstrap.split('\n').find(l => l.startsWith('export HAM_FINALIZATION_EXECUTOR='));
     assert.ok(line, bootstrap);
     // The rendered inputs line round-trips through the shell unchanged.

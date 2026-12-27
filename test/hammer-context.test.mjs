@@ -1,7 +1,7 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const context = new URL('../bin/hammer-context.mjs', import.meta.url);
 const gate = new URL('../src/ama/closure-gate-read.mjs', import.meta.url);
 
-function snapshot(t, { noCi, protection404 = false, emptyChecks = noCi }) {
+function snapshot(t, { noCi, kb = false, launchNoCi, expiredAlarm = false, protection404 = false, emptyChecks = noCi }) {
   const dir = mkdtempSync(join(tmpdir(), 'hammer-context-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = join(dir, 'config.yaml');
@@ -28,6 +28,11 @@ roles:
     merge_authority:
       no_ci_repositories: [Example-Org/No-CI-KB]
 `);
+  if (kb) {
+    const policyDir = join(dir, 'modules', 'worker-pool');
+    mkdirSync(policyDir, { recursive: true });
+    writeFileSync(join(policyDir, 'kb-repos.json'), JSON.stringify({ repos: { 'with-ci': {} }, sourceAgents: {} }));
+  }
   writeFileSync(preload, `import { appendFileSync } from 'node:fs';
 import { closureGateClock } from ${JSON.stringify(gate.href)};
 let now = 0;
@@ -51,7 +56,9 @@ esac
     '--import', preload, fileURLToPath(context), repo, '1'], {
     encoding: 'utf8', timeout: 10_000,
     env: { HOME: dir, TMPDIR: dir, PATH: dir, HQ_ROOT: dir, HAM_ROOT_DIR: dir,
-      AGENT_OS_CONFIG_PATH: config, CALLS: calls, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer' },
+      AGENT_OS_CONFIG_PATH: config, CALLS: calls, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer',
+      HQ_REPO_ROOT: dir, HAM_REPO: repo, ...(launchNoCi !== undefined && { HAM_CONTEXT_NO_CI: launchNoCi }),
+      ...(expiredAlarm && { HAM_CONTEXT_DEADLINE_MS: String(Date.now()) }) },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
@@ -82,4 +89,35 @@ test('CI context retains green current-head checks and required contexts', t => 
   assert.deepEqual(value.checks, [{ name: 'CI', conclusion: 'SUCCESS' }]);
   assert.deepEqual(value.requiredChecks, ['CI']);
   assert.equal(value.checksNotApplicable, undefined);
+});
+
+test('KB policy and explicit launch input skip advisory CI reads without a list match', t => {
+  for (const options of [{ kb: true }, { launchNoCi: '1' }]) {
+    const { value, calls, waitedMs } = snapshot(t, { ...options, protection404: true });
+    assert.equal(value.checksNotApplicable, true);
+    assert.equal(calls.length, 2);
+    assert.equal(waitedMs, 0);
+  }
+});
+
+test('an explicit CI launch decision takes precedence over local no-CI configuration', t => {
+  const { value, calls } = snapshot(t, { noCi: true, launchNoCi: '0' });
+  assert.equal(value.checksNotApplicable, undefined);
+  assert.equal(calls.length, 5);
+});
+
+test('contradicted protection 404 returns an unavailable field within the context alarm', t => {
+  const { value, calls, waitedMs } = snapshot(t, { noCi: false, protection404: true });
+  assert.equal(value.requiredChecksUnavailable, true);
+  assert.equal(value.requiredChecks, null);
+  assert.equal(waitedMs, 30_000);
+  assert.equal(calls.filter(path => path.endsWith('/protection')).length, 4);
+  assert.equal(calls.filter(path => path.endsWith('/branches/main')).length, 4);
+});
+
+test('protection reads are skipped when the helper alarm leaves no optional read time', t => {
+  const { value, calls, waitedMs } = snapshot(t, { noCi: false, expiredAlarm: true });
+  assert.equal(value.requiredChecksUnavailable, true);
+  assert.equal(calls.length, 4);
+  assert.equal(waitedMs, 0);
 });

@@ -53,7 +53,7 @@ test('ham_gh allows reads but refuses head writers before spawning gh', t => {
   }
   for (const argv of [['pr', 'update-branch', '1'], ['pr', 'create'],
     ['api', 'user', '-t=', '--silent'],
-    ...['./repo', '../repo', 'example/.', 'example/..'].map(path =>
+    ...['./repo', '../repo', 'example/.', 'example/..', '.../repo', 'example/....'].map(path =>
       ['api', '--method', 'PATCH', `repos/${path}/issues/comments/1`, '-f', 'body=fixture']),
     ['api', '--method=PATCH', 'repos/example/repo/git/refs/heads/feature', '-f', 'sha=new'],
     ['api', 'repos/example/repo/pulls/1/update-branch', '-f', 'expected_head_sha=old'],

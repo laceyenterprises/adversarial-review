@@ -722,4 +722,12 @@ test('retrigger result failures page by class and retry failed alert delivery', 
   }
   assert.equal(pages.length, 5);
   assert.equal(logs.length, 4);
+
+  await reportRetriggerReviewFailure({
+    rootDir, repo: 'other-org/fixture', prNumber: scenarios.length + 1,
+    headSha: 'a'.repeat(40), result: { outcome: 'rereview-request-failed' },
+    logger: { error: message => logs.push(message) },
+    deliverAlert: async () => { throw new Error(' \n\t '); },
+  });
+  assert.match(logs.at(-1), /page handoff failed, will retry: unknown error/);
 });

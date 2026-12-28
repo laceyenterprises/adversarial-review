@@ -717,13 +717,15 @@ function buildGhEnv(env = process.env) {
   return ghEnv;
 }
 
-function execReviewGh(execFileImpl, args, env = process.env) {
+function execReviewGh(execFileImpl, args, env = process.env, {
+  hammerToken = false, timeoutMs = loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS),
+} = {}) {
   return execGhWithRetry({
-    execFileImpl, args, env,
-    childEnv: buildGhEnv,
-    timeoutMs: loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS),
+    execFileImpl, args, env, hammerToken, timeoutMs,
+    childEnv: hammerToken ? activeEnv => activeEnv : buildGhEnv,
     retries: GH_EXEC_RETRIES,
-    retryDelayMs: (err, attempt) => !err.rateLimited && isTransientGhError(err)
+    retryDelayMs: (err, attempt) => !err.rateLimited
+      && !(hammerToken && isHammerReviewConnectRefusal(err)) && isTransientGhError(err)
       ? GH_EXEC_RETRY_BACKOFF_MS * (2 ** attempt) : null,
     maxBuffer: GH_MAX_BUFFER,
     killSignal: 'SIGKILL',
@@ -811,6 +813,7 @@ async function paginateRest(execFileImpl, basePath, mapPage, env,
 
 async function readExactReviewRest(execFileImpl, path, {
   env, fetchImpl, signal, timeout = loadAwareTimeoutMs(GH_EXEC_TIMEOUT_MS), repoCredentialResolved = false,
+  stopOnConnectRefusal = false,
 }) {
   let reminted = false;
   for (let attempt = 0; ;) {
@@ -837,6 +840,7 @@ async function readExactReviewRest(execFileImpl, path, {
       });
       return response.data;
     } catch (err) {
+      if (stopOnConnectRefusal && isHammerReviewConnectRefusal(err)) throw err;
       if (err.status === 401 && auth && credentialEnv !== env && !reminted) {
         // The Octokit hook invalidates the rejected owner token.
         reminted = true;
@@ -869,15 +873,15 @@ async function fetchHammerReview(repo, prNumber, reviewId, {
   let data;
   try {
     data = await withHammerToken((active, session) => readExactReviewRest(execFileImpl, path, {
-      env: active.env, fetchImpl, timeout, repoCredentialResolved: session.managed,
+      env: active.env, fetchImpl, timeout, repoCredentialResolved: session.managed, stopOnConnectRefusal: true,
     }), { env, hammerToken: true });
   } catch (error) {
     if (env.HQ_WORKER_NETWORK_PROFILE === 'full'
       || !(env.HTTPS_PROXY || env.https_proxy) || !isHammerReviewConnectRefusal(error)) throw error;
     // Use the same metered gh route as the other closer reads. The direct
     // request never reached GitHub, and gh inherits the launch's proxy env.
-    const { stdout } = await meteredExecFile(execFileImpl, 'gh', ['api', path], {
-      env, hammerToken: true, timeout, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER,
+    const { stdout } = await execReviewGh(execFileImpl, ['api', path], env, {
+      hammerToken: true, timeoutMs: timeout,
     });
     data = JSON.parse(stdout);
   }

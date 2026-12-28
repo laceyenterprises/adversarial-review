@@ -135,12 +135,16 @@ test('the default Hammer review read preserves literal escapes when recording a 
 
 test('a restricted Hammer edit pre-check reads the exact review through metered gh', async t => {
   const { rootDir, planFile } = fixture(t);
+  let directCalls = 0;
   let cliCalls = 0;
   const result = await main([repo, '7', '1', planFile], {
     rootDir, env: { HAM_REVIEWED_SHA: head, HQ_WORKER_NETWORK_PROFILE: 'restricted',
       HTTPS_PROXY: proxy, HAMMER_LACEY_GH_TOKEN: 'entitled-fixture' },
     loadPolicy: () => ({ strictNonBlockingRemediation: false }),
-    fetchImpl: refuseDirectConnect,
+    fetchImpl: () => {
+      directCalls += 1;
+      refuseDirectConnect();
+    },
     execFileImpl: async (command, args, options) => {
       cliCalls += 1;
       assert.equal(command, 'gh');
@@ -150,8 +154,53 @@ test('a restricted Hammer edit pre-check reads the exact review through metered 
       return { stdout: JSON.stringify(review), stderr: '' };
     },
   });
+  assert.equal(directCalls, 1);
   assert.equal(cliCalls, 1);
   assert.equal(result.backlogRecorded, true);
+});
+
+test('a dual-stack refusal uses lowercase proxy settings and recovers from TLS and token failures', async () => {
+  const tokens = [];
+  const result = await fetchHammerReview(repo, 7, 1, {
+    env: {
+      HQ_WORKER_NETWORK_PROFILE: 'restricted',
+      https_proxy: proxy,
+      HAMMER_LACEY_GH_TOKEN: 'rejected-fixture',
+      HAMMER_LACEY_GH_TOKEN_EXPIRES_AT: '2099-01-01T00:00:00Z',
+      HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND: "printf 'refreshed-fixture\\n'",
+    },
+    fetchImpl: () => {
+      const errors = ['EACCES', 'ECONNREFUSED'].map(code => Object.assign(new Error(`connect ${code}`), {
+        code, syscall: 'connect',
+      }));
+      throw new TypeError('fetch failed', { cause: new AggregateError(errors) });
+    },
+    execFileImpl: async (_command, _args, options) => {
+      assert.equal(options.env.https_proxy, proxy);
+      tokens.push(options.env.GH_TOKEN);
+      if (tokens.length <= 2) {
+        const stderr = tokens.length === 1 ? 'net/http: TLS handshake timeout' : 'gh: Bad credentials (HTTP 401)';
+        throw Object.assign(new Error('gh failed'), { code: 1, stderr });
+      }
+      return { stdout: JSON.stringify(review), stderr: '' };
+    },
+  });
+  assert.deepEqual(tokens, ['rejected-fixture', 'rejected-fixture', 'refreshed-fixture']);
+  assert.deepEqual(result, review);
+});
+
+test('HTTP 403 and 404 propagate through the edit pre-check without proxy fallback', async t => {
+  const { rootDir, planFile } = fixture(t);
+  for (const status of [403, 404]) {
+    await assert.rejects(main([repo, '7', '1', planFile], {
+      rootDir,
+      env: { HAM_REVIEWED_SHA: head, GH_TOKEN: 'fixture-token',
+        HQ_WORKER_NETWORK_PROFILE: 'restricted', HTTPS_PROXY: proxy },
+      loadPolicy: () => assert.fail('the pre-check must stop before evaluating the plan'),
+      fetchImpl: async () => Response.json({ message: 'Review unavailable' }, { status }),
+      execFileImpl: async () => assert.fail('the proxy route must not be used'),
+    }), { status });
+  }
 });
 
 test('connect refusals on either review route stop with a registered infrastructure reason', async t => {

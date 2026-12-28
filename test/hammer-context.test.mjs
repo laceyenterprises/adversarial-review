@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const context = new URL('../bin/hammer-context.mjs', import.meta.url);
 const gate = new URL('../src/ama/closure-gate-read.mjs', import.meta.url);
 
-function snapshot(t, { noCi, kb = false, launchNoCi, expiredAlarm = false, protection404 = false, emptyChecks = noCi }) {
+function snapshot(t, { noCi, kb = false, launchNoCi, alarm, protection404 = false, emptyChecks = noCi }) {
   const dir = mkdtempSync(join(tmpdir(), 'hammer-context-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = join(dir, 'config.yaml');
@@ -58,7 +58,7 @@ esac
     env: { HOME: dir, TMPDIR: dir, PATH: dir, HQ_ROOT: dir, HAM_ROOT_DIR: dir,
       AGENT_OS_CONFIG_PATH: config, CALLS: calls, HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer',
       HQ_REPO_ROOT: dir, HAM_REPO: repo, ...(launchNoCi !== undefined && { HAM_CONTEXT_NO_CI: launchNoCi }),
-      ...(expiredAlarm && { HAM_CONTEXT_DEADLINE_MS: String(Date.now()) }) },
+      ...(alarm !== undefined && { HAM_CONTEXT_DEADLINE_MS: alarm }) },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
@@ -116,8 +116,17 @@ test('contradicted protection 404 returns an unavailable field within the contex
 });
 
 test('protection reads are skipped when the helper alarm leaves no optional read time', t => {
-  const { value, calls, waitedMs } = snapshot(t, { noCi: false, expiredAlarm: true });
+  const { value, calls, waitedMs } = snapshot(t, { noCi: false, alarm: String(Date.now()) });
   assert.equal(value.requiredChecksUnavailable, true);
   assert.equal(calls.length, 4);
   assert.equal(waitedMs, 0);
+});
+
+test('a blank helper alarm retains the optional protection read', t => {
+  for (const alarm of ['', ' \t ']) {
+    const { value, calls } = snapshot(t, { noCi: false, alarm });
+    assert.ok(calls.some(path => path.endsWith('/protection')));
+    assert.deepEqual(value.requiredChecks, ['CI']);
+    assert.equal(value.requiredChecksUnavailable, undefined);
+  }
 });

@@ -16,3 +16,7 @@ review.
 
 `npm test -- test/hamscope-01.test.mjs` passed all 18 tests in one worker,
 including the restricted route, full-network direct read, and refusal cases.
+
+The canonical controller process-census test in the same PR gives its inner
+check three seconds for both Python processes to start on busy runners. The
+fixture still sleeps for six seconds, so it continues to exercise the timeout.

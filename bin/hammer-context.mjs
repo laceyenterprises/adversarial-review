@@ -100,7 +100,7 @@ try {
       const alarm = Number(process.env.HAM_CONTEXT_DEADLINE_MS);
       const now = closureGateClock.now();
       const deadline = Math.min(contextDeadline, now + loadAwareTimeoutMs(30_000),
-        Number.isFinite(alarm) ? now + alarm - Date.now() - 5_000 : Infinity);
+        Number.isFinite(alarm) && alarm > 0 ? now + alarm - Date.now() - 5_000 : Infinity);
       const readProtection = suffix => {
         if (deadline <= closureGateClock.now()) throw new Error('protection read budget elapsed');
         return getOnce(['api', `repos/${repo}/branches/${branch}${suffix}`], deadline);

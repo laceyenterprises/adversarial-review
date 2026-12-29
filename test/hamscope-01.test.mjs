@@ -165,6 +165,8 @@ test('a dual-stack refusal uses lowercase proxy settings and recovers from TLS a
     env: {
       HQ_WORKER_NETWORK_PROFILE: 'restricted',
       https_proxy: proxy,
+      SSL_CERT_FILE: '/fixture/ca.pem',
+      UNRELATED_LAUNCH_VALUE: 'fixture-only',
       HAMMER_LACEY_GH_TOKEN: 'rejected-fixture',
       HAMMER_LACEY_GH_TOKEN_EXPIRES_AT: '2099-01-01T00:00:00Z',
       HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND: "printf 'refreshed-fixture\\n'",
@@ -177,6 +179,12 @@ test('a dual-stack refusal uses lowercase proxy settings and recovers from TLS a
     },
     execFileImpl: async (_command, _args, options) => {
       assert.equal(options.env.https_proxy, proxy);
+      assert.equal(options.env.SSL_CERT_FILE, '/fixture/ca.pem');
+      assert.equal(options.env.GITHUB_TOKEN, options.env.GH_TOKEN);
+      for (const key of ['UNRELATED_LAUNCH_VALUE', 'HAMMER_LACEY_GH_TOKEN',
+        'HAMMER_LACEY_GH_TOKEN_EXPIRES_AT', 'HAMMER_LACEY_GH_TOKEN_REFRESH_COMMAND']) {
+        assert.equal(Object.hasOwn(options.env, key), false, `${key} leaked to gh`);
+      }
       tokens.push(options.env.GH_TOKEN);
       if (tokens.length <= 2) {
         const stderr = tokens.length === 1 ? 'net/http: TLS handshake timeout' : 'gh: Bad credentials (HTTP 401)';

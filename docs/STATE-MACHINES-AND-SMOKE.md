@@ -2937,6 +2937,10 @@ stateDiagram-v2
 
 ### closer-lease
 
+The closer records its dispatch key under the per-PR flock before spawning HQ.
+Repair reservation can use that fence when its HQ ancestor and the pending lease
+identify the same attempt. Unproven owners still receive `closer-submission-owned`.
+
 CLOSERLEASEDEAD-01 records `abandoned-holder-dead` or `abandoned-timeout` for
 launch-less pending leases with a confirmed absent/reused same-host watcher PID
 or an elapsed dispatch timeout on a foreign host. Unknown same-host identity retains custody. Closer and merge-lane leases share one host/PID/start-time liveness predicate (LEASEORPHAN-01). Local leases record

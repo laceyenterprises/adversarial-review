@@ -2940,6 +2940,10 @@ stateDiagram-v2
 The closer records its dispatch key under the per-PR flock before spawning HQ.
 Repair reservation can use that fence when its HQ ancestor and the pending lease
 identify the same attempt. Unproven owners still receive `closer-submission-owned`.
+If a receipt appears before reservation can confirm custody, the caller needs
+its own flock before looking up or settling a receipted alias. A caller
+without the flock returns `closer-submission-owned`. Existing lease transitions
+and smoke checks apply.
 
 CLOSERLEASEDEAD-01 records `abandoned-holder-dead` or `abandoned-timeout` for
 launch-less pending leases with a confirmed absent/reused same-host watcher PID

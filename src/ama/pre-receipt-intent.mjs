@@ -48,7 +48,9 @@ export function tryAcquireCloserIntentLock(rootDir, identity) {
 }
 
 export function markCloserIntentSubmission(token, key) {
-  const { fd } = heldLocks.get(token);
+  const held = heldLocks.get(token);
+  if (!held) throw new Error('closer intent lock not held');
+  const { fd } = held;
   ftruncateSync(fd, 0);
   writeFileSync(fd, key);
 }
@@ -57,8 +59,9 @@ export function ownsCloserIntentSubmission(rootDir, identity, lease, key, { requ
   processExecFileSyncImpl = (_file, args, options) => execFileSync('/bin/ps', args, options),
 } = {}) {
   if (!/^ama-closer-[\w-]+$/.test(key) || lease?.status !== 'pending' || lease.lrqId
-    || lease.holderHost !== hostname() || lease.headSha !== identity.headSha) return false;
-  const record = readAmaCloserDispatchRecord(rootDir, identity);
+    || lease.holderHost !== hostname() || typeof lease.headSha !== 'string' || typeof identity.headSha !== 'string'
+    || lease.headSha.toLowerCase() !== identity.headSha.toLowerCase()) return false;
+  const record = readAmaCloserDispatchRecord(rootDir, { ...identity, headSha: lease.headSha });
   const watcher = record?.dispatchWatcher;
   if (record?.state !== 'dispatching' || record.dispatchPhase !== 'submitting'
     || record.dispatchIdempotencyKey !== key || record.lastAttemptedAt !== lease.acquiredAt

@@ -126,7 +126,10 @@ export async function main(args, {
   if (!cause && !recoveryEpochId) return { ok: true, epoch: null, reason: 'budget-available', finalFixAll: facts.finalFixAll };
   let release = tryAcquireCloserIntentLock(rootDir, identity);
   const leaseIdentity = { ...identity, headSha };
-  const submissionOwned = (lease = readAmaCloserLease(rootDir, leaseIdentity)) =>
+  const normalizedHead = headSha.toLowerCase();
+  const readHeadLease = () => readAmaCloserLease(rootDir, leaseIdentity)
+    ?? (headSha !== normalizedHead ? readAmaCloserLease(rootDir, { ...identity, headSha: normalizedHead }) : null);
+  const submissionOwned = (lease = readHeadLease()) =>
     !recoveryEpochId && !supersede && ownsCloserIntentSubmission(rootDir, leaseIdentity, lease, ownerKey,
       { requireFence: !release, processExecFileSyncImpl });
   if (!release && !submissionOwned()) return { ok: false, reason: 'closer-submission-owned' };
@@ -160,7 +163,7 @@ export async function main(args, {
       || (prLease.lease.status === 'dispatched' && !prLease.lease.lrqId))) {
       return { ok: false, reason: 'closer-owned-or-unknown' };
     }
-    const lease = prLease?.lease ?? readAmaCloserLease(rootDir, { repo, prNumber, headSha });
+    const lease = prLease?.lease ?? readHeadLease();
     if (lease?.status === 'pending' && !abandonedAmaCloserLeaseOutcome(lease) && !submissionOwned(lease)) {
       return { ok: false, reason: 'closer-submission-owned' };
     }
@@ -179,6 +182,7 @@ export async function main(args, {
     }
     let aliasReleased = false;
     if (lease?.lrqId && ['pending', 'dispatched'].includes(lease.status)) {
+      if (!release) return { ok: false, reason: 'closer-submission-owned' };
       const alias = findReceiptedCloserAlias(rootDir, lease);
       if (alias && retainedReplay) return { ok: false, reason: 'closer-owned-or-unknown' };
       if (alias) release();

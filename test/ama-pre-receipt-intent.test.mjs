@@ -17,6 +17,7 @@ import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.
 import { pairedDispatchAbsence } from './helpers/repair-dispatch-scope.mjs';
 import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
 import { main as reserveRepair } from '../bin/repair-in-place.mjs';
+import { reserveRepairEpoch } from '../src/repair-epochs.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease, amaCloserLeaseFilePath, isReclaimableTerminalAmaCloserLease, deleteAmaCloserLeaseIfCurrent } from '../src/ama/closer-lease.mjs';
 import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { amaCloserDispatchFilePath, readAmaCloserDispatchRecord, updateAmaCloserDispatchRecord,
@@ -36,7 +37,8 @@ const receipt = { launch_request_id: 'lrq_fixture', idempotency_key: key,
   worker_class: 'hammer',
   ticket_ref: 'AMA-PR-8', target_repo: 'repo', status: 'running', requested_at: started };
 
-for (const scenario of ['own fence', 'foreign fence', 'own lease', 'foreign lease']) {
+for (const scenario of ['own fence', 'own fence with pending epoch', 'own fence with uppercase head',
+  'own fence with concurrent receipt', 'foreign fence', 'own lease', 'foreign lease']) {
   test(`repair reservation checks ${scenario} before submitter PID persistence`, async t => {
     const { rootDir } = fixture(t, { dispatchWatcher: { pid: process.pid, startedAt: new Date(now).toISOString() } }, false);
     const db = openReviewStateDb(rootDir);
@@ -47,6 +49,16 @@ for (const scenario of ['own fence', 'foreign fence', 'own lease', 'foreign leas
     db.close();
     acquireAmaCloserLease({ rootDir, ...identity, watcherPid: process.pid, captureProcessImpl: () => null,
       now: scenario === 'foreign lease' ? now : started });
+    const pending = scenario === 'own fence with pending epoch' ? reserveRepairEpoch({
+      rootDir, ...identity, ownerKey: key, dispatchProjectRef: 'fixture-project', cause: 'closure-retry-exhausted',
+    }).epoch : null;
+    const aliasHead = 'b'.repeat(40);
+    const concurrentReceipt = scenario === 'own fence with concurrent receipt';
+    if (concurrentReceipt) {
+      updateAmaCloserDispatchRecord(rootDir, { ...identity, headSha: aliasHead }, () => ({
+        ...identity, headSha: aliasHead, launchRequestId: receipt.launch_request_id, state: 'launch-terminal',
+      }));
+    }
     if (scenario === 'foreign fence') {
       const holder = spawn(process.execPath, ['--input-type=module', '-e', `
         import { tryAcquireCloserIntentLock } from ${JSON.stringify(new URL('../src/ama/pre-receipt-intent.mjs', import.meta.url))};
@@ -59,25 +71,54 @@ for (const scenario of ['own fence', 'foreign fence', 'own lease', 'foreign leas
       t.after(async () => { holder.stdin.end(); await exited; });
       assert.equal(String((await once(holder.stdout, 'data'))[0]).trim(), 'held');
     }
-    const release = scenario === 'own fence' && tryAcquireCloserIntentLock(rootDir, identity);
+    const release = scenario.startsWith('own fence') && tryAcquireCloserIntentLock(rootDir, identity);
     assert.notEqual(release, null);
     if (release) markCloserIntentSubmission(release, key);
     try {
-      t.mock.method(dispatchReadTransport, 'lookup', async selector => pairedDispatchAbsence(selector));
-      const result = await reserveRepair([rootDir, identity.repo, String(identity.prNumber), identity.headSha,
+      const lookup = t.mock.method(dispatchReadTransport, 'lookup', async selector => pairedDispatchAbsence(selector));
+      const headSha = scenario === 'own fence with uppercase head' ? identity.headSha.toUpperCase() : identity.headSha;
+      const result = await reserveRepair([rootDir, identity.repo, String(identity.prNumber), headSha,
         key, 'false', '', '', 'fixture-project'], { env: { ADVERSARIAL_DISPATCH_READS_ENABLED: '1' },
         prepareDispatchReadContextImpl: async () => ({ ok: true }),
         processExecFileSyncImpl: (_file, args) => {
-          if (!args.includes('ppid=')) return 'Thu Oct 22 14:00:00 2026\n';
+          if (!args.includes('ppid=')) {
+            if (concurrentReceipt) {
+              // Advance the on-disk lease after the initial pending snapshot.
+              const lease = readAmaCloserLease(rootDir, identity);
+              writeFileSync(amaCloserLeaseFilePath(rootDir, identity), JSON.stringify({
+                ...lease, status: 'dispatched', lrqId: receipt.launch_request_id, rekeyedFromHeadSha: aliasHead,
+              }));
+            }
+            return 'Thu Oct 22 14:00:00 2026\n';
+          }
           return args.at(-1) === '123456' ? `${process.pid} hq dispatch --idempotency-key ${key}\n`
             : '123456 process-group-watchdog\n';
         },
       });
-      if (scenario.startsWith('own')) assert.equal(result.epoch?.ownerKey, key, JSON.stringify(result));
-      else assert.equal(result.reason, 'closer-submission-owned');
+      if (concurrentReceipt) {
+        assert.deepEqual(result, { ok: false, reason: 'closer-submission-owned' });
+        assert.equal(lookup.mock.callCount(), 0);
+        assert.equal(readAmaCloserLease(rootDir, identity).lrqId, receipt.launch_request_id);
+      } else if (scenario.startsWith('own')) {
+        assert.equal(result.epoch?.ownerKey, key, JSON.stringify(result));
+        if (pending) {
+          assert.equal(result.replayed, true);
+          assert.equal(result.epoch.id, pending.id);
+          assert.equal(lookup.mock.callCount(), 1);
+          assert.equal(lookup.mock.calls[0].arguments[0].idempotency_key, key);
+        }
+      } else assert.equal(result.reason, 'closer-submission-owned');
     } finally { if (release) release(); }
   });
 }
+
+test('marking a closer submission requires a held intent token', t => {
+  const { rootDir } = fixture(t);
+  const release = tryAcquireCloserIntentLock(rootDir, identity);
+  assert.ok(release);
+  release();
+  assert.throws(() => markCloserIntentSubmission(release, key), /closer intent lock not held/);
+});
 
 function fixture(t, patch = {}, lease = true) {
   const rootDir = mkdtempSync(join(tmpdir(), 'intent-'));

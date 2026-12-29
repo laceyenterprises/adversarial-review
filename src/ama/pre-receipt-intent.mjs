@@ -3,7 +3,8 @@ import fsExt from 'fs-ext';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolveHqRoot } from '../hq-root.mjs';
 import { loadAwareTimeoutMs } from '../load-aware-timeout.mjs';
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname } from 'node:path';
 import { hostname } from 'node:os';
 import { writeFileAtomic } from '../atomic-write.mjs';
@@ -13,7 +14,7 @@ import { abandonedAmaCloserLeaseOutcome, readAmaCloserLease, isAmaCloserPidAlive
 import { recordHammerRetryDispatch } from './hammer-retry-cap.mjs';
 import { deliverAlert } from '../alert-delivery.mjs';
 import { execGhWithRetry } from '../gh-cli.mjs';
-import { probeCloserSubmitter } from './dispatch-submitter.mjs';
+import { captureCloserProcessSync, probeCloserSubmitter } from './dispatch-submitter.mjs';
 import { isHammerWorkerClass } from './hammer-worker-class.mjs';
 import { isTerminalLaunchRequestStatus } from './launch-request-status.mjs';
 import { releaseMergedPrMergeLeases } from './merge-lease.mjs';
@@ -30,22 +31,62 @@ export function tryAcquireCloserIntentLock(rootDir, identity) {
   const path = lockPath(rootDir, identity);
   mkdirSync(dirname(path), { recursive: true });
   const fd = openSync(path, 'a', 0o640);
-  try { fsExt.flockSync(fd, 'exnb'); }
-  catch (error) {
+  try {
+    fsExt.flockSync(fd, 'exnb');
+    ftruncateSync(fd, 0);
+  } catch (error) {
     closeSync(fd);
     if (['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return null;
     throw error;
   }
   const release = () => {
     if (!heldLocks.delete(release)) return;
-    closeSync(fd);
+    try { ftruncateSync(fd, 0); } finally { closeSync(fd); }
   };
-  heldLocks.set(release, path);
+  heldLocks.set(release, { path, fd });
   return release;
 }
 
+export function markCloserIntentSubmission(token, key) {
+  const held = heldLocks.get(token);
+  if (!held) throw new Error('closer intent lock not held');
+  const { fd } = held;
+  ftruncateSync(fd, 0);
+  writeFileSync(fd, key);
+}
+
+export function ownsCloserIntentSubmission(rootDir, identity, lease, key, { requireFence = false,
+  processExecFileSyncImpl = (_file, args, options) => execFileSync('/bin/ps', args, options),
+} = {}) {
+  if (!/^ama-closer-[\w-]+$/.test(key) || lease?.status !== 'pending' || lease.lrqId
+    || lease.holderHost !== hostname() || typeof lease.headSha !== 'string' || typeof identity.headSha !== 'string'
+    || lease.headSha.toLowerCase() !== identity.headSha.toLowerCase()) return false;
+  const record = readAmaCloserDispatchRecord(rootDir, { ...identity, headSha: lease.headSha });
+  const watcher = record?.dispatchWatcher;
+  if (record?.state !== 'dispatching' || record.dispatchPhase !== 'submitting'
+    || record.dispatchIdempotencyKey !== key || record.lastAttemptedAt !== lease.acquiredAt
+    || watcher?.pid !== lease.watcherPid || !watcher?.startedAt
+    || (lease.watcherStartedAt && lease.watcherStartedAt !== watcher.startedAt)) return false;
+  try {
+    // HQ may launch through its process-group watchdog. Find the keyed
+    // submission directly below the closer, even before its PID is persisted.
+    let pid = process.ppid;
+    for (let depth = 0; depth < 8 && pid > 1; depth++) {
+      const [ppid, ...args] = processExecFileSyncImpl('ps', ['-ww', '-o', 'ppid=', '-o', 'args=', '-p', String(pid)],
+        { encoding: 'utf8', timeout: loadAwareTimeoutMs(1000) }).trim().split(/\s+/);
+      pid = Number(ppid);
+      if (pid !== watcher.pid) continue;
+      const keyIndex = args.indexOf('--idempotency-key');
+      return keyIndex >= 0 && args[keyIndex + 1] === key
+        && captureCloserProcessSync(pid, { processExecFileSyncImpl })?.startedAt === watcher.startedAt
+        && (!requireFence || readFileSync(lockPath(rootDir, identity), 'utf8') === key);
+    }
+  } catch { return false; }
+  return false;
+}
+
 export function withCloserIntentWriteLock(rootDir, identity, token, write) {
-  if (token && heldLocks.get(token) === lockPath(rootDir, identity)) return write();
+  if (token && heldLocks.get(token)?.path === lockPath(rootDir, identity)) return write();
   let release = tryAcquireCloserIntentLock(rootDir, identity);
   // Let a concurrent watcher finish its synchronous custody scan before
   // refusing a write. Keep the synchronous writer's wait bounded.

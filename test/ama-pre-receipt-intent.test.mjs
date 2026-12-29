@@ -3,7 +3,8 @@ import { readPolicyDispatchRows } from './helpers/dispatch-read-fixture.mjs';
 import { seedCloserIntent, intentExpired } from './helpers/closer-intent-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { closeSync, openSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,12 @@ import Database from 'better-sqlite3';
 import fsExt from 'fs-ext';
 import { reapStaleCloserLeases } from '../src/recovery-reaper.mjs';
 import { reconcileRecoveryLaunches } from '../src/ama/recovery-launch-reconciliation.mjs';
-import { closerLaunchMatches, reconcilePreReceiptIntent, tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
+import { closerLaunchMatches, markCloserIntentSubmission, reconcilePreReceiptIntent, tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
+import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
+import { pairedDispatchAbsence } from './helpers/repair-dispatch-scope.mjs';
+import { dispatchReadTransport } from '../src/dispatch-read-client.mjs';
+import { main as reserveRepair } from '../bin/repair-in-place.mjs';
+import { reserveRepairEpoch } from '../src/repair-epochs.mjs';
 import { acquireAmaCloserLease, readAmaCloserLease, updateAmaCloserLease, amaCloserLeaseFilePath, isReclaimableTerminalAmaCloserLease, deleteAmaCloserLeaseIfCurrent } from '../src/ama/closer-lease.mjs';
 import { maybeDispatchAmaCloser } from './helpers/closer-dispatch-fixture.mjs';
 import { amaCloserDispatchFilePath, readAmaCloserDispatchRecord, updateAmaCloserDispatchRecord,
@@ -30,6 +36,90 @@ const dead = () => { throw Object.assign(new Error('gone'), { code: 'ESRCH' }); 
 const receipt = { launch_request_id: 'lrq_fixture', idempotency_key: key,
   worker_class: 'hammer',
   ticket_ref: 'AMA-PR-8', target_repo: 'repo', status: 'running', requested_at: started };
+
+for (const scenario of ['own fence', 'own fence with pending epoch', 'own fence with uppercase head',
+  'own fence with concurrent receipt', 'foreign fence', 'own lease', 'foreign lease']) {
+  test(`repair reservation checks ${scenario} before submitter PID persistence`, async t => {
+    const { rootDir } = fixture(t, { dispatchWatcher: { pid: process.pid, startedAt: new Date(now).toISOString() } }, false);
+    const db = openReviewStateDb(rootDir);
+    ensureReviewStateSchema(db);
+    db.prepare(`INSERT INTO reviewed_prs(repo,pr_number,reviewed_at,reviewer,pr_state,review_status,
+      reviewer_head_sha,rereview_reason) VALUES (?,?,?,'fixture','open','posted',?,'closure-retry-exhausted')`)
+      .run(identity.repo, identity.prNumber, started, identity.headSha);
+    db.close();
+    acquireAmaCloserLease({ rootDir, ...identity, watcherPid: process.pid, captureProcessImpl: () => null,
+      now: scenario === 'foreign lease' ? now : started });
+    const pending = scenario === 'own fence with pending epoch' ? reserveRepairEpoch({
+      rootDir, ...identity, ownerKey: key, dispatchProjectRef: 'fixture-project', cause: 'closure-retry-exhausted',
+    }).epoch : null;
+    const aliasHead = 'b'.repeat(40);
+    const concurrentReceipt = scenario === 'own fence with concurrent receipt';
+    if (concurrentReceipt) {
+      updateAmaCloserDispatchRecord(rootDir, { ...identity, headSha: aliasHead }, () => ({
+        ...identity, headSha: aliasHead, launchRequestId: receipt.launch_request_id, state: 'launch-terminal',
+      }));
+    }
+    if (scenario === 'foreign fence') {
+      const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+        import { tryAcquireCloserIntentLock } from ${JSON.stringify(new URL('../src/ama/pre-receipt-intent.mjs', import.meta.url))};
+        const release = tryAcquireCloserIntentLock(${JSON.stringify(rootDir)}, ${JSON.stringify(identity)});
+        if (!release) process.exit(1);
+        process.stdin.on('end', release).resume();
+        console.log('held');
+      `], { stdio: ['pipe', 'pipe', 'inherit'] });
+      const exited = once(holder, 'exit');
+      t.after(async () => { holder.stdin.end(); await exited; });
+      assert.equal(String((await once(holder.stdout, 'data'))[0]).trim(), 'held');
+    }
+    const release = scenario.startsWith('own fence') && tryAcquireCloserIntentLock(rootDir, identity);
+    assert.notEqual(release, null);
+    if (release) markCloserIntentSubmission(release, key);
+    try {
+      const lookup = t.mock.method(dispatchReadTransport, 'lookup', async selector => pairedDispatchAbsence(selector));
+      const headSha = scenario === 'own fence with uppercase head' ? identity.headSha.toUpperCase() : identity.headSha;
+      const result = await reserveRepair([rootDir, identity.repo, String(identity.prNumber), headSha,
+        key, 'false', '', '', 'fixture-project'], { env: { ADVERSARIAL_DISPATCH_READS_ENABLED: '1' },
+        prepareDispatchReadContextImpl: async () => ({ ok: true }),
+        processExecFileSyncImpl: (_file, args) => {
+          if (!args.includes('ppid=')) {
+            if (concurrentReceipt) {
+              // Advance the on-disk lease after the initial pending snapshot.
+              const lease = readAmaCloserLease(rootDir, identity);
+              writeFileSync(amaCloserLeaseFilePath(rootDir, identity), JSON.stringify({
+                ...lease, status: 'dispatched', lrqId: receipt.launch_request_id, rekeyedFromHeadSha: aliasHead,
+              }));
+            }
+            return 'Thu Oct 22 14:00:00 2026\n';
+          }
+          return args.at(-1) === '123456' ? `${process.pid} hq dispatch --idempotency-key ${key}\n`
+            : '123456 process-group-watchdog\n';
+        },
+      });
+      if (concurrentReceipt) {
+        assert.deepEqual(result, { ok: false, reason: 'closer-submission-owned' });
+        assert.equal(lookup.mock.callCount(), 0);
+        assert.equal(readAmaCloserLease(rootDir, identity).lrqId, receipt.launch_request_id);
+      } else if (scenario.startsWith('own')) {
+        assert.equal(result.epoch?.ownerKey, key, JSON.stringify(result));
+        if (pending) {
+          assert.equal(result.replayed, true);
+          assert.equal(result.epoch.id, pending.id);
+          assert.equal(lookup.mock.callCount(), 1);
+          assert.equal(lookup.mock.calls[0].arguments[0].idempotency_key, key);
+        }
+      } else assert.equal(result.reason, 'closer-submission-owned');
+    } finally { if (release) release(); }
+  });
+}
+
+test('marking a closer submission requires a held intent token', t => {
+  const { rootDir } = fixture(t);
+  const release = tryAcquireCloserIntentLock(rootDir, identity);
+  assert.ok(release);
+  release();
+  assert.throws(() => markCloserIntentSubmission(release, key), /closer intent lock not held/);
+});
+
 function fixture(t, patch = {}, lease = true) {
   const rootDir = mkdtempSync(join(tmpdir(), 'intent-'));
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));

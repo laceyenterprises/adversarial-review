@@ -10,7 +10,7 @@ import {
 } from '../src/repair-epochs.mjs';
 import { observeClosureWait } from '../src/ama/closure-wait.mjs';
 import { automaticRemediationBudgetExhausted, readRepairFacts } from '../src/repair-facts.mjs';
-import { tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
+import { ownsCloserIntentSubmission, tryAcquireCloserIntentLock } from '../src/ama/pre-receipt-intent.mjs';
 import { readAmaCloserLease, abandonedAmaCloserLeaseOutcome, findLiveAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { readLaunchRequestStatusFromLedgerAsync } from '../src/session-ledger-read-adapter.mjs';
 import { readRepairFollowUpClaim } from '../src/repair-follow-up-claim.mjs';
@@ -64,7 +64,7 @@ async function verifyRepairDispatchScope({ repo, dispatchProjectRef, readContext
 
 export async function main(args, {
   env = process.env, prepareDispatchReadContextImpl = prepareDispatchReadContext,
-  readLivePrImpl = readLivePullRequestIdentity, observeWait = observeClosureWait, logger = console,
+  readLivePrImpl = readLivePullRequestIdentity, observeWait = observeClosureWait, logger = console, processExecFileSyncImpl,
 } = {}) {
   if (args.length === 1 && args[0] === '--final-fix-recovery-protocol') {
     return { ok: true, protocol: 'final-fix-recovery-v1' };
@@ -125,7 +125,14 @@ export async function main(args, {
   const cause = facts.cause || (supersede ? 'remediation-round-budget-exhausted' : null);
   if (!cause && !recoveryEpochId) return { ok: true, epoch: null, reason: 'budget-available', finalFixAll: facts.finalFixAll };
   let release = tryAcquireCloserIntentLock(rootDir, identity);
-  if (!release) return { ok: false, reason: 'closer-submission-owned' };
+  const leaseIdentity = { ...identity, headSha };
+  const normalizedHead = headSha.toLowerCase();
+  const readHeadLease = () => readAmaCloserLease(rootDir, leaseIdentity)
+    ?? (headSha !== normalizedHead ? readAmaCloserLease(rootDir, { ...identity, headSha: normalizedHead }) : null);
+  const submissionOwned = (lease = readHeadLease()) =>
+    !recoveryEpochId && !supersede && ownsCloserIntentSubmission(rootDir, leaseIdentity, lease, ownerKey,
+      { requireFence: !release, processExecFileSyncImpl });
+  if (!release && !submissionOwned()) return { ok: false, reason: 'closer-submission-owned' };
   const readContext = dispatchReadContext(env, prepareDispatchReadContextImpl);
   const readImpl = (selector, readArgs) => readDispatchLaunches(selector, { ...readArgs, env });
   const ownerScope = { appId: 'adversarial-review', repo, projectRef: dispatchProjectRef };
@@ -156,8 +163,8 @@ export async function main(args, {
       || (prLease.lease.status === 'dispatched' && !prLease.lease.lrqId))) {
       return { ok: false, reason: 'closer-owned-or-unknown' };
     }
-    const lease = prLease?.lease ?? readAmaCloserLease(rootDir, { repo, prNumber, headSha });
-    if (lease?.status === 'pending' && !abandonedAmaCloserLeaseOutcome(lease)) {
+    const lease = prLease?.lease ?? readHeadLease();
+    if (lease?.status === 'pending' && !abandonedAmaCloserLeaseOutcome(lease) && !submissionOwned(lease)) {
       return { ok: false, reason: 'closer-submission-owned' };
     }
     const atReservationHead = typeof pending?.baseHead === 'string'
@@ -175,6 +182,7 @@ export async function main(args, {
     }
     let aliasReleased = false;
     if (lease?.lrqId && ['pending', 'dispatched'].includes(lease.status)) {
+      if (!release) return { ok: false, reason: 'closer-submission-owned' };
       const alias = findReceiptedCloserAlias(rootDir, lease);
       if (alias && retainedReplay) return { ok: false, reason: 'closer-owned-or-unknown' };
       if (alias) release();
@@ -202,6 +210,7 @@ export async function main(args, {
       if (!ready.ok) return contextUnavailable(ready, retainedReplay ? ownerScope : undefined);
     }
     const recheckCustody = () => {
+      if (!release && !submissionOwned()) return { ok: false, reason: 'closer-submission-owned' };
       const current = checkClaim();
       if (!current.ok) return current;
       if (current.claimedAt !== claim.claimedAt) return { ok: false, reason: 'remediation-ownership-unknown' };

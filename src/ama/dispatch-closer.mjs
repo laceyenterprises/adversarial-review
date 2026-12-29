@@ -39,7 +39,7 @@ import { validNoWorkVerdict } from '../execution-verdict.mjs';
 import { resolveOsgRemediatorRoute } from '../osg-remediator.mjs';
 import { randomUUID } from 'node:crypto';
 import { captureCloserProcess } from './dispatch-submitter.mjs';
-import { closerLaunchMatches, isPreReceiptIntent, isTerminalCloserPullRequest, reconcilePreReceiptIntent, tryAcquireCloserIntentLock, withCloserIntentWriteLock } from './pre-receipt-intent.mjs';
+import { closerLaunchMatches, isPreReceiptIntent, isTerminalCloserPullRequest, markCloserIntentSubmission, reconcilePreReceiptIntent, tryAcquireCloserIntentLock, withCloserIntentWriteLock } from './pre-receipt-intent.mjs';
 import { pendingRepairEpoch, repairEpochMatchesFinalPublication, repairOperatorHoldReason } from '../repair-epochs.mjs';
 import { refreshClosureRecoveryCustody } from './closure-recovery.mjs';
 import { loadAwareTimeoutMs, timerDelayMs, progressingOperationTimeoutMs } from '../load-aware-timeout.mjs';
@@ -8538,7 +8538,7 @@ async function maybeDispatchAmaCloserAttempt({
       hqRoot,
       dispatchTimeoutMs,
       hqProject,
-      lastAttemptedAt: dispatchContext.dispatchedAt,
+      lastAttemptedAt: leaseResult.lease.acquiredAt,
       dispatchedAt: null,
       dispatchId: null,
       launchRequestId: null,
@@ -9075,6 +9075,7 @@ async function maybeDispatchAmaCloserAttempt({
           new Error('closer dispatch intent changed before submission'), { code: 'CLOSER_INTENT_CHANGED' });
         return { ...current, dispatchPhase: 'submitting' };
       });
+      markCloserIntentSubmission(releaseIntentLock, dispatchIdempotencyKey);
       const submission = execFileImpl(hqPath, activeArgs, {
         env: dispatchEnv,
         cwd: AGENT_OS_ROOT,

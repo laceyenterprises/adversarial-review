@@ -722,7 +722,7 @@ function execReviewGh(execFileImpl, args, env = process.env, {
 } = {}) {
   return execGhWithRetry({
     execFileImpl, args, env, hammerToken, timeoutMs,
-    childEnv: hammerToken ? activeEnv => activeEnv : buildGhEnv,
+    childEnv: buildGhEnv,
     retries: GH_EXEC_RETRIES,
     retryDelayMs: (err, attempt) => !err.rateLimited
       && !(hammerToken && isHammerReviewConnectRefusal(err)) && isTransientGhError(err)
@@ -879,7 +879,7 @@ async function fetchHammerReview(repo, prNumber, reviewId, {
     if (env.HQ_WORKER_NETWORK_PROFILE === 'full'
       || !(env.HTTPS_PROXY || env.https_proxy) || !isHammerReviewConnectRefusal(error)) throw error;
     // Use the same metered gh route as the other closer reads. The direct
-    // request never reached GitHub, and gh inherits the launch's proxy env.
+    // request never reached GitHub, and gh receives the launch's proxy settings.
     const { stdout } = await execReviewGh(execFileImpl, ['api', path], env, {
       hammerToken: true, timeoutMs: timeout,
     });

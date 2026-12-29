@@ -2937,14 +2937,6 @@ stateDiagram-v2
 
 ### closer-lease
 
-The closer records its dispatch key under the per-PR flock before spawning HQ.
-Repair reservation can use that fence when its HQ ancestor and the pending lease
-identify the same attempt. Unproven owners still receive `closer-submission-owned`.
-If a receipt appears before reservation can confirm custody, the caller needs
-its own flock before looking up or settling a receipted alias. A caller
-without the flock returns `closer-submission-owned`. Existing lease transitions
-and smoke checks apply.
-
 CLOSERLEASEDEAD-01 records `abandoned-holder-dead` or `abandoned-timeout` for
 launch-less pending leases with a confirmed absent/reused same-host watcher PID
 or an elapsed dispatch timeout on a foreign host. Unknown same-host identity retains custody. Closer and merge-lane leases share one host/PID/start-time liveness predicate (LEASEORPHAN-01). Local leases record
@@ -3085,6 +3077,16 @@ stateDiagram-v2
 ```
 
 <!-- smv:diagrams:end -->
+
+## Closer submission fence (FINALFIXFENCE-01)
+
+The closer records its dispatch key under the per-PR flock before spawning HQ.
+Repair reservation can use that fence when its HQ ancestor and the pending lease
+identify the same attempt. Unproven owners still receive `closer-submission-owned`.
+If a receipt appears before reservation can confirm custody, the caller needs
+its own flock before looking up or settling a receipted alias. A caller
+without the flock returns `closer-submission-owned`. Existing lease transitions
+and smoke checks apply.
 
 ## Closer-revision re-arm (CLOSERREARM-01)
 

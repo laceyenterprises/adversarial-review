@@ -42,6 +42,12 @@ existing readback path.
 
 ## Lease liveness and terminal closeout
 
+Before taking a lease, the close controller retries a live-head REST 404 once
+with the worker's plain `gh api` credential. This read is independent of the
+dispatch-read setting. `close-result.json` records `liveHeadReadRoute` and the
+helper failure line includes the route when the read fails. A 404 on both
+attempts stops as `starting-pr-state-unavailable`.
+
 Hammer and closer source publishers record ordinary paths outside the original
 PR diff on the published head for independent review. The reviewer sees paths
 that remain unexplained by final-review citations, exact-head failed required

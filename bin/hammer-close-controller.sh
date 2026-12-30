@@ -33,9 +33,10 @@ ham_close_finish() {
     if printf '%s\n' "$validation" | jq --argjson status "$status" --arg outcome "$outcome" --arg stage "$HAM_CLOSE_STAGE" \
       --arg head "${POST_REMEDIATION_SHA:-}" --arg leaseHeld "${HAM_MERGE_LEASE_HELD:-0}" \
       --arg note "${HAM_NO_MERGE_NOTE:-}" \
+      --arg liveHeadReadRoute "${ham_close_live_route:-}" \
       '{schemaVersion: 1, status: $status, outcome: $outcome, stage: $stage,
         postRemediationSha: $head, leaseHeld: ($leaseHeld == "1"), noMergeNote: $note,
-        localValidation: .}' \
+        localValidation: .} | if $liveHeadReadRoute == "" then . else . + {liveHeadReadRoute: $liveHeadReadRoute} end' \
       > "$result" 2>/dev/null; then
       mv -f "$result" "$HAM_RUN_DIR/close-result.json" || rm -f "$result"
     else
@@ -248,8 +249,12 @@ while :; do
 HAM_CLOSE_STAGE=live-head-read
 export HAM_PROCEDURE_STEP=live-head-read
 HAM_PHASE_OUTCOME=starting-pr-state-unavailable
+ham_close_live_status=0
 ham_close_read close-live-head "$HAM_CLOSE_ROOT/bin/hammer-pr-read.mjs" "$HAM_REPO" "$HAM_PR_NUMBER" \
-  --json headRefOid,baseRefName,mergeable > "$HAM_RUN_DIR/close-live-head.json" || ham_close_finish $? starting-pr-state-unavailable
+  --close-live-head > "$HAM_RUN_DIR/close-live-head.json" || ham_close_live_status=$?
+ham_close_live_route=$(jq -er '.liveHeadReadRoute // empty' "$HAM_RUN_DIR/close-live-head.json" 2>/dev/null) \
+  || ham_close_live_route=unavailable
+[ "$ham_close_live_status" -eq 0 ] || ham_close_finish "$ham_close_live_status" starting-pr-state-unavailable
 ham_close_live_head=$(jq -er '.headRefOid | select(type == "string") | select(test("^[0-9a-fA-F]{40}$"))' \
   "$HAM_RUN_DIR/close-live-head.json") || ham_close_finish 1 starting-pr-state-unavailable
 # CONFLICTCONVERGE-01: GitHub's own verdict on the head this pass starts from.

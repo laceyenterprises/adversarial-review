@@ -179,7 +179,10 @@ export async function runHelperStep({ mode, step, nominal, ceiling, command, arg
         if (reportsFailure) await report(reason, { env });
         return 75;
       }
-      stderr(`HAM helper failure reason=${reason}\n`);
+      const liveHeadRoute = step === 'close-live-head'
+        ? ` route=${output.match(/^\{"liveHeadReadRoute":"(github-rest-(?:hammer-reader|worker-credential))"\}\s*$/)?.[1] || 'unavailable'}`
+        : '';
+      stderr(`HAM helper failure reason=${reason}${liveHeadRoute}\n`);
       // 20 = semantic stop; 21 = repairable conflict or plan correction.
       // Their owners select the outcome; typed closer faults were handled above.
       if (reportsFailure && ![20, 21].includes(result.code)) await report(reason, { env });

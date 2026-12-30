@@ -155,6 +155,9 @@ log() { printf '%s\\n' "$*" >> "$FIXTURE_LOG"; }
 path="$1"; shift
 case "\${path##*/}" in
   hammer-helper-step.mjs)
+    if [ "$2" = close-live-head ] && [ -n "\${FIXTURE_CLOSE_READ:-}" ]; then
+      exec ${shellQuote(process.execPath)} "$path" "$@"
+    fi
     mode="$1"; step="$2"; shift 4
     if [ "$step" = submodule-sync ]; then
       log "submodule-sync $(git rev-parse HEAD)"
@@ -162,6 +165,9 @@ case "\${path##*/}" in
     "$@"; status=$?
     exit "$status" ;;
   hammer-pr-read.mjs)
+    if [ "\${3:-}" = --close-live-head ] && [ -n "\${FIXTURE_CLOSE_READ:-}" ]; then
+      exec ${shellQuote(process.execPath)} "$path" "$@"
+    fi
     log "pr-read $*"
     live="$FIXTURE_LIVE_HEAD"
     if [ -n "\${FIXTURE_REBASE_REMOTE:-}" ]; then live=$(git --git-dir="$FIXTURE_REBASE_REMOTE" rev-parse refs/heads/feature); fi
@@ -460,6 +466,44 @@ test('the shipped hammer close runs with no tty and closed stdin, holds the leas
   // The claim was bound to the exact merged head by the real helper.
   assert.equal(JSON.parse(readFileSync(join(f.run, 'terminal-remediation.json'), 'utf8')).commit.sha, f.shas.head);
 });
+
+for (const workerStatus of [200, 404]) {
+  test(`live-head read falls back after hammer 404 and worker REST returns ${workerStatus}`, async t => {
+    const f = hammerFixture(t, { repo: 'fixture/private' });
+    const calls = join(f.dir, 'live-head-calls');
+    writeFileSync(join(f.bin, 'gh'), `#!/bin/sh
+[ "$1 $2" = 'api repos/fixture/private/pulls/42' ] || exit 97
+case "$GH_TOKEN $#" in
+  'synthetic-hammer 3') echo hammer >> ${shellQuote(calls)} ;;
+  'synthetic-worker 2')
+    echo worker >> ${shellQuote(calls)}
+    if [ "$FIXTURE_CLOSE_READ" = 200 ]; then
+      printf '{"head":{"sha":"%s"},"base":{"ref":"main"},"mergeable":true}\\n' "$FIXTURE_LIVE_HEAD"
+      exit 0
+    fi ;;
+  *) exit 98 ;;
+esac
+printf 'HTTP/2 404 Not Found\\n\\n'
+echo 'gh: Not Found (HTTP 404)' >&2
+exit 1
+`, { mode: 0o755 });
+    const result = await f.close({
+      PATH: `${f.bin}:/usr/bin:/bin`, FIXTURE_CLOSE_READ: String(workerStatus),
+      ADVERSARIAL_DISPATCH_READS_ENABLED: '1', GH_TOKEN: 'synthetic-worker',
+      HAMMER_LACEY_GH_TOKEN: 'synthetic-hammer', HAMMER_LACEY_GH_TOKEN_EXPIRES_AT: '2099-01-01T00:00:00Z',
+      GHO_API_CALL_LOG_DISABLE: '1', GHO_RATE_LIMIT_SHARED_STATE_PATH: join(f.dir, 'budget.json'),
+    });
+    assert.equal(result.status, workerStatus === 200 ? 0 : 1, result.stderr);
+    assert.equal(result.closeResult.liveHeadReadRoute, 'github-rest-worker-credential');
+    assert.equal(result.closeResult.outcome, workerStatus === 200 ? 'merged' : 'starting-pr-state-unavailable');
+    assert.equal(readFileSync(calls, 'utf8'), 'hammer\nworker\n');
+    if (workerStatus === 404) {
+      assert.match(result.stderr, /HAM helper failure reason=close-live-head-failed route=github-rest-worker-credential/);
+      assert.equal(result.closeResult.stage, 'live-head-read');
+      assert.ok(!f.events().includes('acquire'));
+    }
+  });
+}
 
 test('a closer with only deferred findings merges the reviewed head without publishing a commit', async t => {
   const f = hammerFixture(t, { liveHead: 'reviewed' });

@@ -183,7 +183,7 @@ const capacityWaitReasons = new Set([
 ]);
 
 export async function reconcileExplicitReviewIntents(db, {
-  repo, prNumber, headSha, terminal = false, wait = null, waitHeadSha = headSha, now = new Date().toISOString(), notify, logger = console,
+  repo, prNumber, headSha = null, terminal = false, wait = null, waitHeadSha = headSha, now = new Date().toISOString(), notify, logger = console,
 }) {
   db.prepare(`UPDATE explicit_review_intents SET state = 'refused', settled_at = ?, notified_at = NULL,
     reason = CASE WHEN ? THEN 'pr-terminal' WHEN head_sha != ? THEN 'head-changed'
@@ -203,12 +203,14 @@ export async function reconcileExplicitReviewIntents(db, {
     AND (notified_at IS NULL OR (state = 'pending' AND wait_json IS NOT notified_wait_json))`).all(repo, prNumber, now, Number(Boolean(wait)), waitHeadSha);
   for (const intent of notices) {
     try {
-      const commentId = await notify(intent);
+      const unchanged = intent.state === 'pending' && intent.notified_at !== null
+        && explicitReviewRefusalBody(intent) === explicitReviewRefusalBody({ ...intent, wait_json: intent.notified_wait_json });
+      const commentId = unchanged ? null : await notify(intent);
       if (commentId === false) continue;
       db.prepare(`UPDATE explicit_review_intents SET notified_at = ?, notified_wait_json = ?,
         notice_comment_id = COALESCE(?, notice_comment_id)
         WHERE repo = ? AND pr_number = ? AND request_id = ? AND state = ? AND notified_wait_json IS ? AND notified_at IS ?`)
-        .run(now, intent.wait_json, Number.isSafeInteger(commentId) ? commentId : null, repo, prNumber,
+        .run(unchanged ? intent.notified_at : now, intent.wait_json, Number.isSafeInteger(commentId) ? commentId : null, repo, prNumber,
           intent.request_id, intent.state, intent.notified_wait_json, intent.notified_at);
     } catch (error) {
       logger.warn?.(`[watcher] explicit re-review notice deferred for ${repo}#${prNumber}: ${error.message}`);

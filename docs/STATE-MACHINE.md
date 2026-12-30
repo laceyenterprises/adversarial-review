@@ -304,7 +304,9 @@ same transaction that restores the delivered review identity.
 Credential, capacity and queue-depth holds retain pending intent regardless of age
 and retry each tick. The legacy `expires_at` is a load-scaled waiting-notice
 threshold (900-second nominal), never a refusal deadline. After that threshold
-the queued notice shows the observed wait and is edited when the wait changes. Head movement, terminal PR or exhausted ceilings
+the queued notice shows the observed wait. The watcher edits it when the rendered
+message changes and can replace a deleted comment on the next such update.
+Head movement, terminal PR or exhausted ceilings
 produce `refused` intent and a visible explanation. Notice failures remain durable
 delivery debt. A positively unstarted runtime launch returns its own consumed intent
 to pending under its session CAS without spending a review attempt. A model

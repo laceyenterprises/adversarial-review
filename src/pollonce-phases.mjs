@@ -772,7 +772,7 @@ function reconcileReviewNotices(octokit, { repo: repoPath, prNumber, ...options 
       return postReviewCycleCapEscalation(octokit, {
         repoPath, prNumber, body: explicitReviewRefusalBody(intent),
         ...(pending && { commentId: intent.notice_comment_id,
-          previousBody: explicitReviewRefusalBody({ ...intent, wait_json: null }) }),
+          previousBody: explicitReviewRefusalBody({ ...intent, wait_json: intent.notified_wait_json }) }),
       });
     },
   });
@@ -3969,11 +3969,6 @@ async function runReviewSubjectPhases(entry, ctx) {
         },
         observeExplicitWait,
         async run() {
-          const result = await this.runAdmission();
-          if (result?.dispatched === false && result.reason) await observeExplicitWait(result.reason);
-          return result;
-        },
-        async runAdmission() {
           preflightConsumed = true;
           const custodyHold = preparedCustodyHold || await checkAdmissionCustody();
           preparedCustodyHold = undefined;

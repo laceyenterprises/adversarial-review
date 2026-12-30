@@ -261,7 +261,13 @@ export async function postReviewCycleCapEscalation(octokit, {
     await octokit.rest.issues.updateComment({ owner, repo, comment_id: id, body });
     return id;
   };
-  if (commentId) return edit(commentId);
+  if (commentId) {
+    try {
+      return await edit(commentId);
+    } catch (error) {
+      if (error?.status !== 404) throw error;
+    }
+  }
   const preexisting = await findMatchingReviewCycleCapEscalationComment(octokit, {
     owner,
     repo,

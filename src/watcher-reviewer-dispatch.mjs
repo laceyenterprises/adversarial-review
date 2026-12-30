@@ -90,7 +90,7 @@ export function createReviewerDispatchDrain({
     }
   }
 
-  const drainOnce = async (reason, waitNotices) => {
+  const drainOnce = async (reason, waitNotices, queueRefusalNotice) => {
     if (readWatcherDrainState().active || !reviewerPoolConfig.enabled || reviewerDispatchCandidates.length === 0) {
       return { dispatched: 0, maxObservedConcurrency: 0 };
     }
@@ -146,7 +146,10 @@ export function createReviewerDispatchDrain({
             admissionResults.set(started.candidate, result);
             if (result?.dispatched === false) started.candidate.refundDepthSpill?.(result.reason || 'admission-refused');
           };
-          started.promise?.then(settleAdmission,
+          started.promise?.then(result => {
+            settleAdmission(result);
+            if (result?.dispatched === false && result.reason) queueRefusalNotice(started.candidate, result.reason);
+          },
             () => settleAdmission({ dispatched: false, reason: 'admission-error' }));
           const index = reviewerDispatchCandidates.indexOf(started.candidate);
           if (index >= 0) reviewerDispatchCandidates.splice(index, 1);
@@ -231,14 +234,30 @@ export function createReviewerDispatchDrain({
 
   return async (reason) => {
     const waitNotices = new Map();
-    let result = await withAdmissionReadCache(() => drainOnce(reason, waitNotices));
-    // A release from another watcher/runtime may become visible just after the
-    // ordered handoff. Re-probe briefly under the admission mutex; never clear
-    // reservations or relax the normal credential/process admission guards.
-    for (let attempt = 1; reason === 'capacity-freed' && attempt <= 3 && shouldRetry(result); attempt++) {
-      await capacityFreedRetryDelay(2000);
-      logger.log(`[watcher] capacity-freed drain retried: attempt=${attempt}`);
-      result = await withAdmissionReadCache(() => drainOnce(reason, waitNotices));
+    let draining = true;
+    const queueRefusalNotice = (candidate, waitReason) => {
+      if (draining) {
+        waitNotices.set(candidate, waitReason);
+        return;
+      }
+      // A detached admission can settle after the launch wave has returned.
+      void Promise.resolve().then(() => candidate.observeExplicitWait?.(waitReason)).catch(error => {
+        logger.warn?.(`[watcher] late review wait observation failed: ${error.message}`);
+      });
+    };
+    const drainWave = () => withAdmissionReadCache(() => drainOnce(reason, waitNotices, queueRefusalNotice));
+    let result;
+    try {
+      result = await drainWave();
+      // A release from another watcher/runtime may become visible just after the
+      // ordered handoff. Re-probe briefly under the admission mutex.
+      for (let attempt = 1; reason === 'capacity-freed' && attempt <= 3 && shouldRetry(result); attempt++) {
+        await capacityFreedRetryDelay(2000);
+        logger.log(`[watcher] capacity-freed drain retried: attempt=${attempt}`);
+        result = await drainWave();
+      }
+    } finally {
+      draining = false;
     }
     for (const [candidate, waitReason] of waitNotices) await candidate.observeExplicitWait?.(waitReason);
     return result;

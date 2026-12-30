@@ -1525,14 +1525,15 @@ if (scenario === 'clean') {
   assert.equal(requestIntent('smoke-waiting').triggered, true);
   const waitingThreshold = getIntent().expires_at;
   let intentNotices = 0;
-  const observeIntent = () => reconcileExplicitReviewIntents(intentDb, {
-    repo, prNumber: 71, headSha, now: waitingThreshold, wait: { reason: 'reviewer-pool-saturated' },
+  const observeIntent = (reason = 'reviewer-pool-saturated') => reconcileExplicitReviewIntents(intentDb, {
+    repo, prNumber: 71, waitHeadSha: headSha, now: waitingThreshold, wait: { reason },
     notify: async intent => { assert.equal(intent.state, 'pending'); assert.equal(intent.reason, null); intentNotices++; },
   });
   await observeIntent();
   await observeIntent();
+  await observeIntent('gemini-credential-concurrency-saturated');
   assert.equal(getIntent().state, 'pending', 'waiting threshold cannot expire an accepted request');
-  assert.equal(intentNotices, 1, 'waiting notice is delivered once');
+  assert.equal(intentNotices, 1, 'equivalent waits deliver one notice');
   await reconcileExplicitReviewIntents(intentDb, { repo, prNumber: 71, headSha: 'moved-head', now: waitingThreshold,
     notify: async intent => { assert.equal(intent.reason, 'head-changed'); intentNotices++; } });
   assert.equal(getIntent(), undefined);

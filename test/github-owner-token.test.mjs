@@ -723,14 +723,21 @@ test('retrigger result failures page by class and retry failed alert delivery', 
   assert.equal(pages.length, 5);
   assert.equal(logs.length, 4);
 
-  const missingDetails = [new Error(' \n\t '), new Error(''), null, undefined];
-  for (const [index, failure] of missingDetails.entries()) {
+  const failures = [
+    ...[new Error(' \n\t '), new Error(''), null, undefined, {}, { message: null }]
+      .map(failure => [failure, 'unknown error']),
+    [Object.assign(new AggregateError([], ''), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    ['alert sink unavailable', 'alert sink unavailable'],
+  ];
+  for (const [index, [failure, expected]] of failures.entries()) {
+    const iterationLogs = [];
     await reportRetriggerReviewFailure({
       rootDir, repo: 'other-org/fixture', prNumber: scenarios.length + index + 1,
       headSha: 'a'.repeat(40), result: { outcome: 'rereview-request-failed' },
-      logger: { error: message => logs.push(message) },
+      logger: { error: message => iterationLogs.push(message) },
       deliverAlert: async () => { throw failure; },
     });
-    assert.match(logs.at(-1), /\(page handoff failed, will retry: unknown error\)$/);
+    assert.equal(iterationLogs.length, 1);
+    assert.ok(iterationLogs[0].endsWith(`(page handoff failed, will retry: ${expected})`), iterationLogs[0]);
   }
 });

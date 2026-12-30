@@ -114,10 +114,12 @@ export async function repoNoCiConfigured({
   repo, base, head, env = process.env, execFileImpl, signal, logger, now = Date.now(), fresh = false,
   scanConfigFiles = true,
 } = {}) {
-  if (!base || !isSha(head)) return false;
-  const key = `checks|${scanConfigFiles}|${String(repo).toLowerCase()}|${base}|${String(head).toLowerCase()}`;
+  if (typeof repo !== 'string' || !/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(repo)
+    || /\/\.+$/.test(repo) || !base || !isSha(head)) return false;
+  const key = `checks|${scanConfigFiles}|${repo.toLowerCase()}|${base}|${head.toLowerCase()}`;
   const cached = recall(key, now);
-  if (!fresh && cached !== undefined) return cached;
+  // Fresh admission bypasses cached permission. A recent refusal still holds.
+  if (cached === false || (!fresh && cached === true)) return cached;
   const proof = await verifyNoCiConfigured({
     repo, base, head, logger, scanConfigFiles,
     get: async (path, { paginate = false } = {}) => {

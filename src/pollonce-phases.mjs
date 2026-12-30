@@ -3317,7 +3317,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             `class=${populationRetry.failureClass} attempts=${populationRetry.attempts}/${populationRetry.maxAttempts}; ` +
             `waiting until ${new Date(populationRetry.waitUntilMs).toISOString()}`
         );
-        return;
+        return observeExplicitWait('review-population-retry-backoff');
       }
       const reviewPopulationRetryable = Boolean(
         populationRetry.matched && populationRetry.action === 'retry'
@@ -3413,6 +3413,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             `[watcher] Holding daemon-bounce re-queue for ${repoPath}#${prNumber}: ` +
               `${bounceRecovery.reason}; preserving original claim without consuming infra auto-recover attempt`
           );
+          if (bounceRecovery.reason !== 'marked-posted') return observeExplicitWait(bounceRecovery.reason);
           return;
         }
       }
@@ -3811,7 +3812,8 @@ async function runReviewSubjectPhases(entry, ctx) {
       };
       // Avoid enqueueing a retained wake, GitHub dedup reads and memory/seat
       // reservations for a system verdict that native merge custody fences.
-      if (deferForMergeCustody()) return;
+      const initialCustodyDeferral = deferForMergeCustody();
+      if (initialCustodyDeferral) return observeExplicitWait(initialCustodyDeferral);
       const preflight = createReviewerPreflight();
       let preflightConsumed = false;
       let preparation = null;

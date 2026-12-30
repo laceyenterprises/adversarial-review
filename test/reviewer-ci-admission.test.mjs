@@ -22,7 +22,7 @@ import { parseBlockingFindingsSection } from '../src/kernel/review-findings.mjs'
 import { extractReviewVerdict } from '../src/kernel/verdict.mjs';
 import { REREVIEW_CI_BLOCKED_STATUS } from '../src/review-statuses.mjs';
 import { inspectRemediationCiRegression } from '../src/remediation-ci-regression.mjs';
-import { kbNoRequiredChecks, resetKbRepositoryMemoForTesting } from '../src/kb-repository.mjs';
+import { kbNoRequiredChecks, repoNoCiConfigured, resetKbRepositoryMemoForTesting } from '../src/kb-repository.mjs';
 import { selectConflictingRereviewOwner, wakeConflictingRereviewOwner } from '../src/conflicting-rereview.mjs';
 import { resolveMergeAgentCoexistenceForWatcher } from '../src/ama-closure-orchestration.mjs';
 import { ensureReviewStateSchema, openReviewStateDb } from '../src/review-state.mjs';
@@ -449,8 +449,9 @@ test('conflict handoff wakes ordinary closure with the previous reviewed SHA', a
 
 // Synthetic KB declaration and gh transport for the rollup and zero-CI proof.
 function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns = 0,
-  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true, workflow = false, protectionError } = {}) {
+  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true, workflowHead, protectionError } = {}) {
   const repo = 'example-org/example-repo';
+  const baseSha = 'e'.repeat(40);
   const root = mkdtempSync(join(tmpdir(), 'kb-rereview-ci-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'modules', 'worker-pool'), { recursive: true });
@@ -467,7 +468,8 @@ function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns
     const ok = value => ({ stdout: JSON.stringify(value) });
     if (path.includes('/git/trees/')) {
       assert.equal(kb, false, 'KB proof should skip tree scans');
-      return ok({ truncated: false, tree: workflow && path.includes(headSha)
+      const workflowSha = { base: baseSha, head: headSha }[workflowHead];
+      return ok({ truncated: false, tree: workflowSha && path.includes(workflowSha)
         ? [{ type: 'blob', path: '.github/workflows/ci.yml' }] : [] });
     }
     if (/\/check-suites/.test(path)) {
@@ -480,7 +482,7 @@ function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns
       if (protectionError) throw protectionError;
       return ok({ url: 'https://example.invalid/protection', required_status_checks: { contexts: ['lint'] } });
     }
-    if (/\/branches\//.test(path)) return ok({ protected: isProtected, commit: { sha: 'e'.repeat(40) } });
+    if (/\/branches\//.test(path)) return ok({ protected: isProtected, commit: { sha: baseSha } });
     throw new Error(`unexpected read: ${path}`);
   };
   const run = overrides => guardRereviewCiBeforeReviewer({
@@ -545,12 +547,14 @@ test('a non-KB repo with no CI proceeds and logs admission once', async t => {
     assert.equal(result.proceed, true);
     assert.equal(result.reason, 'no-ci-configured');
   }
-  assert.ok(calls.some(call => call.includes(`/commits/${headSha}/check-suites`)));
+  assert.equal(calls.filter(call => call.includes(`/commits/${headSha}/check-suites`)).length, 2,
+    'each admission must re-prove a positive result');
   assert.equal(messages.filter(message => message.includes('no-ci-configured')).length, 1);
 });
 
 for (const [description, options] of [
-  ['a workflow file but no head checks', { workflow: true }],
+  ['a head workflow file but no head checks', { workflowHead: 'head' }],
+  ['a workflow file only on the base', { workflowHead: 'base' }],
   ['an unreadable protection endpoint', { protected: true, protectionError: new Error('HTTP 403') }],
   ['a transient protection read', { protected: true, protectionError: new Error('HTTP 503') }],
 ]) {
@@ -562,6 +566,42 @@ for (const [description, options] of [
     if (options.protectionError) assert.ok(calls.some(call => call.endsWith('/protection')));
   });
 }
+
+test('fresh admission reuses a recent negative proof, but retries a transient failure', async t => {
+  for (const [options, expectedTreeReads] of [
+    [{ workflowHead: 'head' }, 2],
+    [{ protected: true, protectionError: new Error('HTTP 403') }, 2],
+    [{ protected: true, protectionError: new Error('HTTP 503') }, 4],
+  ]) {
+    const { run, calls } = kbAdmission(t, { kb: false, ...options });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.equal((await run()).reason, 'ci-settlement-unknown');
+    }
+    assert.equal(calls.filter(call => call.includes('/git/trees/')).length, expectedTreeReads);
+  }
+});
+
+test('an injected KB proof can admit without a local KB declaration', async t => {
+  const { run, calls } = kbAdmission(t, { kb: false });
+  assert.equal((await run({ kbNoRequiredChecksImpl: async () => true })).reason, 'kb-no-required-checks');
+  assert.ok(calls.every(call => call.startsWith('pr view ')), JSON.stringify(calls));
+});
+
+test('gated first reviews cannot use the non-KB no-CI exception', async t => {
+  const { run, calls } = kbAdmission(t, { kb: false });
+  assert.equal((await run({ reviewKind: 'first-pass' })).reason, 'ci-settlement-unknown');
+  assert.ok(calls.every(call => call.startsWith('pr view ')), JSON.stringify(calls));
+});
+
+test('no-CI proof rejects malformed repository names before any GitHub reads', async () => {
+  let reads = 0;
+  for (const repo of [undefined, '', 'repo', 'org/repo/extra', 'org/re po', 'org/..', 'org/repo?query']) {
+    assert.equal(await repoNoCiConfigured({ repo, base: 'main', head: 'c'.repeat(40),
+      logger: silentLog(), execFileImpl: async () => { reads++; throw new Error('unexpected GitHub read'); },
+    }), false);
+  }
+  assert.equal(reads, 0);
+});
 
 test('KBREREVIEWCI-01: a moved head is refused ahead of the KB rule', async t => {
   const { run } = kbAdmission(t, { reviewerHeadSha: 'd'.repeat(40) });

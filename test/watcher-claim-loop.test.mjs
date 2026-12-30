@@ -4926,7 +4926,7 @@ function seatIdleSynthetic(source) {
     .replaceAll("name: 'adversarial-review'", "name: 'review-fixture'");
 }
 
-for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held', 'spawn-model-fallback-throw']) {
+for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held', 'spawn-model-fallback-throw']) {
   test(`RETRIGGERDEDUP-01: real poll preserves same-head dedup and explicit intent (${mode})`, () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-explicit-intent-'));
     try {
@@ -5010,8 +5010,13 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
                 : { requestId: 'synthetic-request', actor: 'fixture-operator' })} });
             assert.equal(accepted.triggered,true,JSON.stringify(accepted));
           } else db.prepare("UPDATE reviewed_prs SET review_status='pending', posted_at=NULL WHERE pr_number=101").run();
-          if (${JSON.stringify(['overdue', 'credential-hold'].includes(mode))}) db.prepare(
+          if (${JSON.stringify(['overdue', 'credential-hold', 'population-hold'].includes(mode))}) db.prepare(
             "UPDATE explicit_review_intents SET expires_at='2026-01-01T00:00:00Z'").run();
+          if (${JSON.stringify(mode)} === 'population-hold') {
+            db.prepare(\`UPDATE reviewed_prs SET review_status='failed', failed_at=?, reviewer_head_sha=?,
+              failure_message='generated-but-not-posted: no GitHub review found' WHERE pr_number=101\`)
+              .run(new Date().toISOString(), fixtureHead);
+          }
           globalThis.explicitCredentialHold = ${['credential-hold', 'head-moved-held', 'closed-held'].includes(mode)};
           if (${JSON.stringify(mode)} === 'head-moved-held') {
             globalThis.__watcherClaimLoopFreshHeads = { '101': 'new-live-head' };
@@ -5040,7 +5045,11 @@ for (const mode of ['dispatch', 'credential-hold', 'head-moved-held', 'closed-he
             globalThis.explicitCredentialHold = false;
             await pollOnce(octokit,pollOptions);
           }
-          if (${JSON.stringify(['dispatch', 'credential-hold', 'overdue'].includes(mode))}) {
+          if (${JSON.stringify(mode)} === 'population-hold') {
+            assert.equal(spawns().length, 0);
+            assert.equal(receipt().state, 'pending');
+            assert.equal(JSON.parse(receipt().wait_json).reason, 'review-population-retry-backoff');
+          } else if (${JSON.stringify(['dispatch', 'credential-hold', 'overdue'].includes(mode))}) {
             assert.equal(spawns().length,1);
             assert.equal(receipt().state,'consumed');
             assert.equal(db.prepare("SELECT pass_kind FROM reviewer_passes WHERE pr_number=101 ORDER BY pass_id DESC LIMIT 1").get().pass_kind,'rereview');

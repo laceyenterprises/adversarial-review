@@ -72,6 +72,24 @@ function fixture(t, { splitPostReviewSettlement = false } = {}) {
     counts: () => ({ active, maxActive, maxDrains }), scheduled };
 }
 
+test('a drain activated after enqueue reports the wait for each queued candidate', async () => {
+  let active = false;
+  const waits = [];
+  const candidates = [];
+  const drain = createReviewerDispatchDrain({
+    reviewerPoolConfig: { enabled: true }, reviewerDispatchCandidates: candidates,
+    readWatcherDrainState: () => ({ active }), logger: quiet,
+  });
+  for (const prNumber of [201, 202]) {
+    candidates.push({ prNumber, run: () => assert.fail('draining watcher must not dispatch'),
+      observeExplicitWait: async reason => waits.push([prNumber, reason]), });
+  }
+  active = true;
+  assert.deepEqual(await drain('poll'), { dispatched: 0, maxObservedConcurrency: 0 });
+  assert.deepEqual(waits, [[201, 'watcher-drain-active'], [202, 'watcher-drain-active']]);
+  assert.equal(candidates.length, 2);
+});
+
 test('SEATIDLE-01: one scheduler tick hands the seat to queued first passes and rereviews during a blocked poll', async t => {
   const f = fixture(t);
   f.enqueue(201); f.enqueue(202, true); f.enqueue(203); f.enqueue(204, true);

@@ -43,8 +43,10 @@ existing readback path.
 ## Lease liveness and terminal closeout
 
 Before taking a lease, the close controller retries a live-head REST 404 once
-with the worker's plain `gh api` credential. This read is independent of the
-dispatch-read setting. `close-result.json` records `liveHeadReadRoute` and the
+with the worker's plain `gh api` credential. An HTTP status header takes
+precedence. When the header is missing, a standalone `gh: Not Found (HTTP 404)`
+stderr line is sufficient even alongside other diagnostics. This read is
+independent of the dispatch-read setting. `close-result.json` records `liveHeadReadRoute` and the
 helper failure line includes the route when the read fails. A 404 on both
 attempts stops as `starting-pr-state-unavailable`.
 
@@ -8517,7 +8519,8 @@ local rewrite stops with `rewrite-requires-native-publication`. Use the close
 controller for publication. The raw hammer helpers allow read and local repair
 commands, and refuse direct head writes before transport. The refusal leaves
 the phase and terminal audit to the controller.
-PR title and description writes are refused before transport with
+PR title and description writes through `gh pr edit`, `gh issue edit`, or the
+corresponding REST endpoints are refused before transport with
 `pr-metadata-write-refused` and exit 77. Under non-strict policy, defer the
 finding with a reason and name it in the closing status. Under strict policy,
 publish verified file fixes with the close controller before stopping with

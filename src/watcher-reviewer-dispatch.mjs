@@ -91,7 +91,11 @@ export function createReviewerDispatchDrain({
   }
 
   const drainOnce = async (reason, waitNotices, queueRefusalNotice) => {
-    if (readWatcherDrainState().active || !reviewerPoolConfig.enabled || reviewerDispatchCandidates.length === 0) {
+    if (readWatcherDrainState().active) {
+      for (const candidate of reviewerDispatchCandidates) waitNotices.set(candidate, 'watcher-drain-active');
+      return { dispatched: 0, maxObservedConcurrency: 0 };
+    }
+    if (!reviewerPoolConfig.enabled || reviewerDispatchCandidates.length === 0) {
       return { dispatched: 0, maxObservedConcurrency: 0 };
     }
     // Keep waiting candidates visible to discovery's in-place FIFO refresh

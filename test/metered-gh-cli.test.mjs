@@ -81,6 +81,8 @@ test('hammer refuses PR metadata writes before transport and tells the caller ho
     ['api', '-XPATCH', 'repos/:owner/:repo/pulls/42', '-f', 'title=fixture'],
     ['api', '-XPATCH', 'repos/example-org/example-repo/issues/42', '-f', 'body=fixture'],
     ['-R', 'example-org/example-repo', 'pr', 'edit', '42', '--title', 'Synthetic title'],
+    ['issue', 'edit', '42', '--body', 'fixture'],
+    ['issue', '-R', 'example-org/example-repo', 'edit', '42', '--body', 'fixture'],
     ...[['-R', 'example-org/example-repo'], ['--repo', 'example-org/example-repo'],
       ['--repo=example-org/example-repo'], ['-Rexample-org/example-repo']]
       .map(flags => ['pr', ...flags, 'edit', '42', '--body', 'fixture']),

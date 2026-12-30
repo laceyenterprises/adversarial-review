@@ -71,10 +71,12 @@ const ghOperations = {
 const apiReadFlags = /^(?:--(?:paginate|slurp|include|silent|verbose)|-i+)(?:=[^=]*)?$/;
 const apiValueFlags = new Set(['--cache', '--header', '--hostname', '--jq', '--template', '--preview', '-H', '-q', '-t', '-p']);
 const apiBodyFlags = new Set(['--field', '--raw-field', '--input', '-F', '-f']);
+// The Issues endpoint also accepts title and body changes for pull requests.
+const apiMetadataPath = /^repos\/(?!\.+\/)(?:[\w.-]+|\{owner\}|:owner)\/(?!\.+\/)(?:[\w.-]+|\{repo\}|:repo)\/(?:pulls|issues)\/\d+$/;
 function hammerGhRefusal(argv) {
   const rewrite = REWRITE_REQUIRES_NATIVE_PUBLICATION;
   const [command, ...args] = ghCommand(argv);
-  if (command === 'pr' && args[0] === 'edit') return PR_METADATA_WRITE_REFUSED;
+  if (command === 'pr' && ghCommand(args)[0] === 'edit') return PR_METADATA_WRITE_REFUSED;
   if (command !== 'api') return Object.hasOwn(ghOperations, command) && ghOperations[command].includes(args[0]) ? null : rewrite;
   if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return null;
   if (args.length === 5 && args[0] === '--method' && args[1] === 'PATCH'
@@ -109,7 +111,7 @@ function hammerGhRefusal(argv) {
   }
   const path = endpoint?.replace(/^\//, '').split('?')[0];
   const requestMethod = method ?? (hasBody ? 'POST' : 'GET');
-  if (['PATCH', 'POST'].includes(requestMethod) && /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+$/.test(path)) {
+  if (['PATCH', 'POST'].includes(requestMethod) && apiMetadataPath.test(path)) {
     return PR_METADATA_WRITE_REFUSED;
   }
   return endpoint && path !== 'graphql' && !hasNonGet && (method === 'GET' || !hasBody) ? null : rewrite;
@@ -153,7 +155,8 @@ if (action === 'wait' || action === 'record' || action === 'limited' || action =
   // controller decision and must leave its phase and terminal audit alone.
   const guidance = refusal === PR_METADATA_WRITE_REFUSED
     ? 'the hammer cannot edit a PR\'s title or description. Under non-strict policy, defer the finding with editKind "defer" and a reason. '
-      + 'Publish the file fixes with hammer-close.sh and name the finding in the closing status.'
+      + 'Publish the file fixes with hammer-close.sh and name the finding in the closing status. '
+      + `Under strict policy, publish verified file fixes with hammer-close.sh before stopping with ${PR_METADATA_WRITE_REFUSED}.`
     : 'use hammer-close.sh to publish a source-proven head.';
   process.stderr.write(`${refusal}: ${guidance}\n`);
   process.exitCode = 77;

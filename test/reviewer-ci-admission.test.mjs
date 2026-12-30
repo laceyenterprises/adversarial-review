@@ -447,15 +447,15 @@ test('conflict handoff wakes ordinary closure with the previous reviewed SHA', a
   assert.equal(calls[0].reviewStateRow.reviewer_head_sha, reviewedHead);
 });
 
-// KBREREVIEWCI-01: synthetic KB declaration and a gh transport that serves the
-// PR rollup plus the protection/check-run evidence kbNoRequiredChecks reads.
-function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns = 0, repo = 'example/sample-kb',
-  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true } = {}) {
+// Synthetic KB declaration and gh transport for the rollup and zero-CI proof.
+function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns = 0,
+  headSha = 'c'.repeat(40), reviewerHeadSha = headSha, kb = true, workflow = false, protectionError } = {}) {
+  const repo = 'example-org/example-repo';
   const root = mkdtempSync(join(tmpdir(), 'kb-rereview-ci-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'modules', 'worker-pool'), { recursive: true });
   writeFileSync(join(root, 'modules', 'worker-pool', 'kb-repos.json'),
-    JSON.stringify({ repos: kb ? { 'sample-kb': {} } : {}, sourceAgents: {} }));
+    JSON.stringify({ repos: kb ? { 'example-repo': {} } : {}, sourceAgents: {} }));
   resetKbRepositoryMemoForTesting();
   t.after(() => resetKbRepositoryMemoForTesting());
   const env = { HQ_REPO_ROOT: root };
@@ -465,14 +465,22 @@ function kbAdmission(t, { rollup = [], protected: isProtected = false, checkRuns
     if (args[0] === 'pr') return { stdout: JSON.stringify({ headRefOid: headSha, statusCheckRollup: rollup }) };
     const path = String(args[1]);
     const ok = value => ({ stdout: JSON.stringify(value) });
+    if (path.includes('/git/trees/')) {
+      assert.equal(kb, false, 'KB proof should skip tree scans');
+      return ok({ truncated: false, tree: workflow && path.includes(headSha)
+        ? [{ type: 'blob', path: '.github/workflows/ci.yml' }] : [] });
+    }
     if (/\/check-suites/.test(path)) {
       const suites = Array.from({ length: checkRuns }, () => ({ latest_check_runs_count: 1, conclusion: 'success', status: 'completed' }));
       return ok({ total_count: checkRuns, check_suites: suites });
     }
     if (/\/status/.test(path)) return ok({ total_count: 0, statuses: [] });
-    if (/rules\/branches/.test(path)) return ok([isProtected ? [{ type: 'required_status_checks' }] : []]);
-    if (/\/protection/.test(path)) return ok({ url: 'https://example.invalid/protection', required_status_checks: null });
-    if (/\/branches\//.test(path)) return ok({ protected: false, commit: { sha: 'e'.repeat(40) } });
+    if (/rules\/branches/.test(path)) return ok([[]]);
+    if (/\/protection/.test(path)) {
+      if (protectionError) throw protectionError;
+      return ok({ url: 'https://example.invalid/protection', required_status_checks: { contexts: ['lint'] } });
+    }
+    if (/\/branches\//.test(path)) return ok({ protected: isProtected, commit: { sha: 'e'.repeat(40) } });
     throw new Error(`unexpected read: ${path}`);
   };
   const run = overrides => guardRereviewCiBeforeReviewer({
@@ -497,7 +505,7 @@ test('KBREREVIEWCI-01: the KB rule calls the shared helper with the closer argum
   let seen;
   const result = await run({ kbNoRequiredChecksImpl: async args => { seen = args; return kbNoRequiredChecks(args); } });
   assert.equal(result.proceed, true);
-  assert.equal(seen.repo, 'example/sample-kb');
+  assert.equal(seen.repo, 'example-org/example-repo');
   assert.equal(seen.base, 'main');
   assert.equal(seen.head, headSha);
   assert.equal(seen.fresh, true);
@@ -528,12 +536,32 @@ test('KBREREVIEWCI-01: a KB repo with failing checks behaves as before', async t
   assert.equal(result.ciGate.state, 'failed');
 });
 
-test('KBREREVIEWCI-01: a non-KB repo with no checks keeps ci-settlement-unknown', async t => {
-  const { run } = kbAdmission(t, { kb: false });
-  const result = await run();
-  assert.equal(result.proceed, false);
-  assert.equal(result.reason, 'ci-settlement-unknown');
+test('a non-KB repo with no CI proceeds and logs admission once', async t => {
+  const { run, calls, headSha } = kbAdmission(t, { kb: false });
+  const messages = [];
+  const log = { log: message => messages.push(message) };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await run({ log });
+    assert.equal(result.proceed, true);
+    assert.equal(result.reason, 'no-ci-configured');
+  }
+  assert.ok(calls.some(call => call.includes(`/commits/${headSha}/check-suites`)));
+  assert.equal(messages.filter(message => message.includes('no-ci-configured')).length, 1);
 });
+
+for (const [description, options] of [
+  ['a workflow file but no head checks', { workflow: true }],
+  ['an unreadable protection endpoint', { protected: true, protectionError: new Error('HTTP 403') }],
+  ['a transient protection read', { protected: true, protectionError: new Error('HTTP 503') }],
+]) {
+  test(`a non-KB repo with ${description} keeps CI settlement unknown`, async t => {
+    const { run, calls } = kbAdmission(t, { kb: false, ...options });
+    const result = await run();
+    assert.equal(result.proceed, false);
+    assert.equal(result.reason, 'ci-settlement-unknown');
+    if (options.protectionError) assert.ok(calls.some(call => call.endsWith('/protection')));
+  });
+}
 
 test('KBREREVIEWCI-01: a moved head is refused ahead of the KB rule', async t => {
   const { run } = kbAdmission(t, { reviewerHeadSha: 'd'.repeat(40) });

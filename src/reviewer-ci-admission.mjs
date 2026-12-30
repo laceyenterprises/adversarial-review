@@ -12,17 +12,18 @@ import { readZeroCiEvidence, recoverCancelledChecks, recoverInfrastructureChecks
 import { isGithubMergeConflict } from './github-mergeability.mjs';
 import { loadAwareTimeoutMs } from './load-aware-timeout.mjs';
 import { addToDeliveryRetryIndex } from './adapters/comms/github-pr-comments/comment-delivery.mjs';
-import { kbNoRequiredChecks } from './kb-repository.mjs';
+import { isKbRepository, kbNoRequiredChecks, repoNoCiConfigured } from './kb-repository.mjs';
 import { observePullRequestCiDelivery, pullRequestCiContexts } from './pr-ci-delivery.mjs';
 
 const DEFAULT_CI_BLOCKED_REREVIEW_RECHECK_MS = 5 * 60 * 1000;
 const CI_BLOCKED_REREVIEW_RECHECK_ENV = 'ADVERSARIAL_REREVIEW_CI_BLOCKED_RECHECK_MS';
 const settlementDiagnostics = new Map();
 
-function logCiSettlement({ repo, prNumber, headSha, reviewLabel, reason, delivery, missingPrChecks, ciGate, log }) {
+function logCiSettlement({ repo, prNumber, headSha, reviewLabel, reason, delivery, missingPrChecks, ciGate, log,
+  proceed = false }) {
   const key = JSON.stringify([repo, prNumber, headSha, reviewLabel]);
   const pending = formatCiCheckList(ciGate?.pendingChecks);
-  const message = `[watcher] Deferring ${reviewLabel} for `
+  const message = `[watcher] ${proceed ? 'Admitting' : 'Deferring'} ${reviewLabel} for `
     + `${repo}#${prNumber}@${headSha || 'unknown'}: ${reason}; pending=${pending}`
     + (delivery?.runId ? `; PR run=${delivery.runId}` : '')
     + (delivery?.successfulManualRunId ? `; successful manual run=${delivery.successfulManualRunId}` : '')
@@ -402,13 +403,12 @@ async function guardRereviewCiBeforeReviewer({
     }
   }
 
-  // KBREREVIEWCI-01: a declared KB repository with no required checks and no head
-  // checks has nothing to settle. Same proof and arguments as the closer paths.
-  if (state === 'unknown' && Array.isArray(ciGate?.rollup) && ciGate.rollup.length === 0
+  const emptyReviewerRollup = state === 'unknown' && Array.isArray(ciGate?.rollup) && ciGate.rollup.length === 0
     && ciGate.conclusion == null && !ciGate.missingRequiredContexts?.length
-    && reviewerHeadSha && ciGate.headSha === reviewerHeadSha
-    && await kbNoRequiredChecksImpl({ repo, base: baseBranch, head: reviewerHeadSha,
-      env, execFileImpl, logger: log, fresh: true })) {
+    && reviewerHeadSha && ciGate.headSha === reviewerHeadSha;
+  const kb = emptyReviewerRollup && isKbRepository(repo, env);
+  const proofArgs = { repo, base: baseBranch, head: reviewerHeadSha, env, execFileImpl, logger: log, fresh: true };
+  if (kb && await kbNoRequiredChecksImpl(proofArgs)) {
     return { proceed: true, reason: 'kb-no-required-checks', ciGate };
   }
 
@@ -422,6 +422,12 @@ async function guardRereviewCiBeforeReviewer({
     && await readZeroCiEvidence({ repo, headSha: reviewerHeadSha, execFileImpl, env,
       signal: AbortSignal.timeout(loadAwareTimeoutMs(5_000)) }).catch(() => false)) {
     return { proceed: false, reason: 'head-conflicting', ciGate };
+  }
+  if (reviewKind === 'rereview' && emptyReviewerRollup && !kb
+    && await repoNoCiConfigured({ ...proofArgs, scanConfigFiles: true })) {
+    const reason = 'no-ci-configured';
+    logCiSettlement({ repo, prNumber, headSha: reviewerHeadSha, reviewLabel, reason, ciGate, log, proceed: true });
+    return { proceed: true, reason, ciGate };
   }
   const delivery = missingPrChecks
     ? await observePullRequestCiDelivery({ repo, prNumber, headSha: reviewerHeadSha, execFileImpl, env }) : null;

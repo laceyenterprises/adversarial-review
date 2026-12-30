@@ -104,15 +104,22 @@ export function kbRouteHold(route) {
  * rulesets) AND the exact head has no check runs or status contexts. Any unread
  * or unknown evidence is false, so "no checks yet" right after a push still waits.
  */
-export async function kbNoRequiredChecks({
-  repo, base, head, env = process.env, execFileImpl, signal, logger, now = Date.now(), policy, fresh = false,
+export async function kbNoRequiredChecks({ repo, env = process.env, policy, ...options } = {}) {
+  if (!isKbRepository(repo, env, policy)) return false;
+  return repoNoCiConfigured({ ...options, repo, env, scanConfigFiles: false });
+}
+
+/** Prove absence of CI, including config files unless the caller has a KB declaration. */
+export async function repoNoCiConfigured({
+  repo, base, head, env = process.env, execFileImpl, signal, logger, now = Date.now(), fresh = false,
+  scanConfigFiles = true,
 } = {}) {
-  if (!base || !isSha(head) || !isKbRepository(repo, env, policy)) return false;
-  const key = `checks|${String(repo).toLowerCase()}|${base}|${String(head).toLowerCase()}`;
+  if (!base || !isSha(head)) return false;
+  const key = `checks|${scanConfigFiles}|${String(repo).toLowerCase()}|${base}|${String(head).toLowerCase()}`;
   const cached = recall(key, now);
   if (!fresh && cached !== undefined) return cached;
   const proof = await verifyNoCiConfigured({
-    repo, base, head, logger, scanConfigFiles: false,
+    repo, base, head, logger, scanConfigFiles,
     get: async (path, { paginate = false } = {}) => {
       const { stdout } = await execGhWithRetry({ execFileImpl,
         args: ['api', path, ...(paginate ? ['--paginate', '--slurp'] : [])],

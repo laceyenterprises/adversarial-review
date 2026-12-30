@@ -97,6 +97,11 @@ ordinary exact-head review handoff. Offline clock-controlled fixtures check
 the stalled case alongside advancing checks and unreadable or moved-head
 evidence. Existing merge gates still require current review and CI.
 
+An empty rollup for the exact re-review head can admit a non-KB repository
+when the base has no required checks, the head has no check activity, and
+both trees are free of CI configuration. The offline reviewer CI admission
+fixtures cover this path, a workflow awaiting checks, unreadable protection,
+and the declared KB exception.
 
 A terminal repair epoch is voided when the canonical owner and retry reads
 prove that no lease or worker run existed and the epoch has no publication.

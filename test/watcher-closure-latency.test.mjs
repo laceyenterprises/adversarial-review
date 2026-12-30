@@ -696,7 +696,7 @@ test('synthetic posted-review pass pins GitHub and database read counts per step
   const migrationFiles = readdirSync(new URL('../migrations/', import.meta.url))
     .filter(name => name.endsWith('.sql')).sort();
   assert.equal(migrationFiles.length, 39, 'migration startup budget including cross-family findings capture');
-  const schemaProbes = ['explicit_review_intents.context_json', 'review-state.bootstrap', 'repository-identity.commit-check'];
+  const schemaProbes = ['explicit_review_intents.columns', 'review-state.bootstrap', 'repository-identity.commit-check'];
   const closureWaitProbe = 'waits_by_class.last_paged';
   assert.deepEqual(Object.keys(migrationChecks).sort(), [...migrationFiles, ...schemaProbes, closureWaitProbe].sort());
   for (const name of migrationFiles) {

@@ -360,6 +360,21 @@ test('REREVIEWDEFER-01: overdue capacity wait survives restart, coalesces, notif
   assert.equal((await dedup(f.intent())).alreadyReviewed, true);
 });
 
+test('legacy explicit review receipts survive adding notice columns on restart', t => {
+  const f = fixture(t);
+  f.request();
+  for (const column of ['context_json', 'wait_json', 'notified_wait_json', 'notice_comment_id']) {
+    f.db.exec(`ALTER TABLE explicit_review_intents DROP COLUMN ${column}`);
+  }
+  f.restart();
+  const intent = f.intent();
+  assert.equal(intent.request_id, 'request-one');
+  assert.equal(intent.state, 'pending');
+  for (const column of ['context_json', 'wait_json', 'notified_wait_json', 'notice_comment_id']) {
+    assert.equal(intent[column], null);
+  }
+});
+
 test('changed wait reasons edit the same queued notice and unchanged observations survive restart', async t => {
   const f = fixture(t);
   f.request();

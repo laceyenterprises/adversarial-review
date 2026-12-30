@@ -9,12 +9,14 @@ export function ensureExplicitReviewIntentSchema(db) {
     head_sha TEXT NOT NULL, actor TEXT NOT NULL, requested_at TEXT NOT NULL,
     expires_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
     settled_at TEXT, reason TEXT, reviewer_session_uuid TEXT, notified_at TEXT, context_json TEXT,
+    wait_json TEXT, notified_wait_json TEXT, notice_comment_id INTEGER,
     PRIMARY KEY (repo, pr_number, request_id)
   );
   CREATE UNIQUE INDEX IF NOT EXISTS explicit_review_intent_pending_head
     ON explicit_review_intents(repo, pr_number, head_sha) WHERE state = 'pending'`);
+  const columns = new Set(db.prepare('PRAGMA table_info(explicit_review_intents)').all().map(row => row.name));
   for (const [column, type] of [['context_json', 'TEXT'], ['wait_json', 'TEXT'], ['notified_wait_json', 'TEXT'], ['notice_comment_id', 'INTEGER']]) {
-    if (db.prepare("SELECT 1 FROM pragma_table_info('explicit_review_intents') WHERE name = ?").get(column)) continue;
+    if (columns.has(column)) continue;
     try { db.exec(`ALTER TABLE explicit_review_intents ADD COLUMN ${column} ${type}`); }
     catch (error) { if (error.message !== `duplicate column name: ${column}`) throw error; }
   }

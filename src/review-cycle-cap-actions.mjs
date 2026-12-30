@@ -106,6 +106,7 @@ async function findMatchingReviewCycleCapEscalationComment(octokit, {
   repo,
   prNumber,
   body,
+  previousBody,
   trustedAuthorLogins = null,
   env = process.env,
   logger = console,
@@ -144,6 +145,9 @@ async function findMatchingReviewCycleCapEscalationComment(octokit, {
   if (trustedMatch) {
     return { status: 'matched', comment: trustedMatch };
   }
+  const previous = previousBody && comments?.find?.(comment => commentMatchesTrustedAuthor(comment, trustedAuthors)
+    && normalizeCommentBodyForMatch(comment.body) === normalizeCommentBodyForMatch(previousBody));
+  if (previous) return { status: 'previous', comment: previous };
   return bodyMatches.length
     ? { status: 'untrusted-match', comment: bodyMatches[0] }
     : { status: 'none' };
@@ -242,6 +246,8 @@ export async function postReviewCycleCapEscalation(octokit, {
   repoPath,
   prNumber,
   body,
+  commentId = null,
+  previousBody = null,
   retryDelaysMs = REVIEW_CYCLE_CAP_COMMENT_RETRY_DELAYS_MS,
   sleepImpl = sleep,
   trustedAuthorLogins = null,
@@ -251,11 +257,22 @@ export async function postReviewCycleCapEscalation(octokit, {
   body = filterGitHubBody(body, { repo: repoPath, env });
   const [owner, repo] = String(repoPath || '').split('/');
   if (!owner || !repo) throw new Error(`Invalid repo slug: ${repoPath}`);
+  const edit = async id => {
+    await octokit.rest.issues.updateComment({ owner, repo, comment_id: id, body });
+    return id;
+  };
+  if (commentId) {
+    try {
+      return await edit(commentId);
+    } catch (error) {
+      if (error?.status !== 404) throw error;
+    }
+  }
   const preexisting = await findMatchingReviewCycleCapEscalationComment(octokit, {
     owner,
     repo,
     prNumber,
-    body,
+    body, previousBody: previousBody && filterGitHubBody(previousBody, { repo: repoPath, env }),
     trustedAuthorLogins,
     env,
     logger,
@@ -264,8 +281,10 @@ export async function postReviewCycleCapEscalation(octokit, {
     logger?.warn?.(
       `[watcher] review-cycle-cap escalation comment already exists for ${repoPath}#${prNumber}; suppressing duplicate post`
     );
-    return;
+    return preexisting.comment.id;
   }
+  if (preexisting.status === 'previous') return edit(preexisting.comment.id);
+  if (previousBody && preexisting.status === 'unavailable') throw preexisting.error;
   if (preexisting.status === 'untrusted-match') {
     logger?.warn?.(
       `[watcher] untrusted review-cycle-cap escalation body already exists for ${repoPath}#${prNumber}; posting trusted service comment`
@@ -286,7 +305,7 @@ export async function postReviewCycleCapEscalation(octokit, {
           `[watcher] review-cycle-cap escalation comment for ${repoPath}#${prNumber} returned unexpected body`
         );
       }
-      return;
+      return created?.data?.id;
     } catch (err) {
       lastErr = err;
       if (!isRetryableReviewCycleCapCommentError(err) || attempt >= retryDelaysMs.length) {
@@ -305,7 +324,7 @@ export async function postReviewCycleCapEscalation(octokit, {
         logger?.warn?.(
           `[watcher] review-cycle-cap escalation comment for ${repoPath}#${prNumber} already landed; suppressing duplicate retry`
         );
-        return;
+        return reconciled.comment.id;
       }
       if (reconciled.status === 'untrusted-match') {
         logger?.warn?.(

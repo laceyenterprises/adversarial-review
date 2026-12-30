@@ -9,13 +9,16 @@ export function ensureExplicitReviewIntentSchema(db) {
     head_sha TEXT NOT NULL, actor TEXT NOT NULL, requested_at TEXT NOT NULL,
     expires_at TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
     settled_at TEXT, reason TEXT, reviewer_session_uuid TEXT, notified_at TEXT, context_json TEXT,
+    wait_json TEXT, notified_wait_json TEXT, notice_comment_id INTEGER,
     PRIMARY KEY (repo, pr_number, request_id)
   );
   CREATE UNIQUE INDEX IF NOT EXISTS explicit_review_intent_pending_head
     ON explicit_review_intents(repo, pr_number, head_sha) WHERE state = 'pending'`);
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('explicit_review_intents') WHERE name = 'context_json'").get()) {
-    try { db.exec('ALTER TABLE explicit_review_intents ADD COLUMN context_json TEXT'); }
-    catch (error) { if (!/duplicate column name: context_json/i.test(error.message)) throw error; }
+  const columns = new Set(db.prepare('PRAGMA table_info(explicit_review_intents)').all().map(row => row.name));
+  for (const [column, type] of [['context_json', 'TEXT'], ['wait_json', 'TEXT'], ['notified_wait_json', 'TEXT'], ['notice_comment_id', 'INTEGER']]) {
+    if (columns.has(column)) continue;
+    try { db.exec(`ALTER TABLE explicit_review_intents ADD COLUMN ${column} ${type}`); }
+    catch (error) { if (error.message !== `duplicate column name: ${column}`) throw error; }
   }
 }
 
@@ -176,8 +179,13 @@ export function requeueUnstartedExplicitReviewDispatch(db, intent, sessionUuid) 
 
 // Run before admission gates, including credential holds. Long waits are
 // informational; only head movement or terminal state settles pending work.
+const capacityWaitReasons = new Set([
+  'reviewer-pool-saturated', 'gemini-credential-concurrency-saturated',
+  'reviewer-pool-credential-capacity-zero', 'rereview-cap-reserves-first-pass-capacity',
+]);
+
 export async function reconcileExplicitReviewIntents(db, {
-  repo, prNumber, headSha, terminal = false, now = new Date().toISOString(), notify, logger = console,
+  repo, prNumber, headSha = null, terminal = false, wait = null, waitHeadSha = headSha, now = new Date().toISOString(), notify, logger = console,
 }) {
   db.prepare(`UPDATE explicit_review_intents SET state = 'refused', settled_at = ?, notified_at = NULL,
     reason = CASE WHEN ? THEN 'pr-terminal' WHEN head_sha != ? THEN 'head-changed'
@@ -185,15 +193,27 @@ export async function reconcileExplicitReviewIntents(db, {
     WHERE repo = ? AND pr_number = ? AND state = 'pending'
       AND (? OR (? IS NOT NULL AND head_sha != ?))`)
     .run(now, Number(terminal), headSha, repo, prNumber, Number(terminal), headSha, headSha);
+  if (wait && waitHeadSha) {
+    const observation = JSON.stringify(wait);
+    db.prepare(`UPDATE explicit_review_intents SET wait_json = ?
+      WHERE repo = ? AND pr_number = ? AND head_sha = ? AND state = 'pending' AND actor != 'remediation-watch' AND wait_json IS NOT ?`)
+      .run(observation, repo, prNumber, waitHeadSha, observation);
+  }
   const notices = db.prepare(`SELECT * FROM explicit_review_intents WHERE repo = ? AND pr_number = ?
-    AND (state = 'refused' OR (state = 'pending' AND expires_at <= ?))
-    AND notified_at IS NULL`).all(repo, prNumber, now);
+    AND (state = 'refused' OR (state = 'pending' AND expires_at <= ? AND
+      ((? AND head_sha = ?) OR actor = 'remediation-watch')))
+    AND (notified_at IS NULL OR (state = 'pending' AND wait_json IS NOT notified_wait_json))`).all(repo, prNumber, now, Number(Boolean(wait)), waitHeadSha);
   for (const intent of notices) {
     try {
-      await notify(intent);
-      db.prepare(`UPDATE explicit_review_intents SET notified_at = ?
-        WHERE repo = ? AND pr_number = ? AND request_id = ? AND notified_at IS NULL`)
-        .run(now, repo, prNumber, intent.request_id);
+      const unchanged = intent.state === 'pending' && intent.notified_at !== null
+        && explicitReviewRefusalBody(intent) === explicitReviewRefusalBody({ ...intent, wait_json: intent.notified_wait_json });
+      const commentId = unchanged ? null : await notify(intent);
+      if (commentId === false) continue;
+      db.prepare(`UPDATE explicit_review_intents SET notified_at = ?, notified_wait_json = ?,
+        notice_comment_id = COALESCE(?, notice_comment_id)
+        WHERE repo = ? AND pr_number = ? AND request_id = ? AND state = ? AND notified_wait_json IS ? AND notified_at IS ?`)
+        .run(unchanged ? intent.notified_at : now, intent.wait_json, Number.isSafeInteger(commentId) ? commentId : null, repo, prNumber,
+          intent.request_id, intent.state, intent.notified_wait_json, intent.notified_at);
     } catch (error) {
       logger.warn?.(`[watcher] explicit re-review notice deferred for ${repo}#${prNumber}: ${error.message}`);
     }
@@ -208,8 +228,13 @@ export function explicitReviewRefusalBody(intent) {
     return `### Remediation review admission settled\n\nFor head \`${intent.head_sha}\` the watcher recorded **${intent.reason}**.`;
   }
   if (intent.state === 'pending') {
+    const { reason, epochId, ownerState } = JSON.parse(intent.wait_json ?? '{}');
+    let detail = `reviewer capacity busy since ${intent.requested_at}`;
+    if (reason && !capacityWaitReasons.has(reason)) detail = `waiting on \`${reason}\``;
+    if (epochId) detail += ` for epoch \`${epochId}\` (owner state \`${ownerState}\`)`;
+    if (ownerState === 'decision-held') detail += '. The held decision on the owning closer must be answered or dismissed';
     return `### Re-review queued\n\nRe-review queued for head \`${intent.head_sha}\`; `
-      + `reviewer capacity busy since ${intent.requested_at}. The watcher will retry automatically.`;
+      + `${detail}. The watcher will retry automatically.`;
   }
   return `### Re-review could not run\n\nThe accepted explicit re-review request for head `
     + `\`${intent.head_sha}\` could not dispatch: **${intent.reason}**. `

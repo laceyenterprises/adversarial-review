@@ -1805,6 +1805,10 @@ observation of the first natural daemon candidate and first decline-routed hamme
 observation stays explicitly pending. See the
 [daemon adoption procedure](RUNBOOK-ama-closure.md#daemon-decisions-and-decline-recovery-nxa-06--cidedupe-01).
 
+The explicit re-review smoke checks that an exact-head wait observation delivers
+one notice across repeated and equivalent capacity reasons. The focused intent
+tests verify edits on visible changes and recovery when the comment was deleted.
+
 NXA-04: normal and recovered remediation closeout use one shared successor.
 `reReview.nextAction` supplies suppression and comments with one owner, reason,
 head and anchored UTC deadline. Pending CI completes the worker round under an

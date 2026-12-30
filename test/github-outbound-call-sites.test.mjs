@@ -40,7 +40,7 @@ const expected = {
   'reviewer-exact-head-post.mjs': 2,
   'empty-pr-close.mjs': 1,
   'adapters/subject/github-pr/pr-create-tagged.mjs': 2,
-  'review-cycle-cap-actions.mjs': 1,
+  'review-cycle-cap-actions.mjs': 2,
   'adapters/comms/github-pr-comments/index.mjs': 2,
   'adapters/comms/github-pr-comments/pr-comments.mjs': 1,
 };

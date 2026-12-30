@@ -17,6 +17,8 @@ import { resolveAlreadyReviewedHeadDedup, createHeadDispatchLease } from '../src
 import { tryRetriggerReviewFromLabel } from '../src/follow-up-retrigger-review-label.mjs';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
 import { matrixPair, clean, OLD } from './helpers/next-action-matrix.mjs';
+import { postReviewCycleCapEscalation } from '../src/review-cycle-cap-actions.mjs';
+import { createReviewerDispatchDrain } from '../src/watcher-reviewer-dispatch.mjs';
 import { main as retriggerReview } from '../src/retrigger-review.mjs';
 
 const repo = 'example/review-fixture', prNumber = 71, headSha = 'a'.repeat(40);
@@ -339,7 +341,7 @@ test('REREVIEWDEFER-01: overdue capacity wait survives restart, coalesces, notif
   f.request();
   f.db.prepare("UPDATE explicit_review_intents SET requested_at='2026-01-01T00:00:00Z', expires_at='2026-01-01T00:15:00Z'").run();
   const notices = [];
-  const options = { repo, prNumber, headSha, now: '2026-01-02T00:00:00Z', logger: quiet };
+  const options = { repo, prNumber, headSha, now: '2026-01-02T00:00:00Z', logger: quiet, wait: { reason: 'reviewer-pool-saturated' } };
   await reconcileExplicitReviewIntents(f.db, { ...options, notify: async () => { throw new Error('synthetic outage'); } });
   f.restart();
   for (let tick = 0; tick < 3; tick++) await reconcileExplicitReviewIntents(f.db, {
@@ -357,6 +359,122 @@ test('REREVIEWDEFER-01: overdue capacity wait survives restart, coalesces, notif
   assert.equal(f.intent(), undefined);
   assert.equal((await dedup(f.intent())).alreadyReviewed, true);
 });
+
+test('legacy explicit review receipts survive adding notice columns on restart', t => {
+  const f = fixture(t);
+  f.request();
+  for (const column of ['context_json', 'wait_json', 'notified_wait_json', 'notice_comment_id']) {
+    f.db.exec(`ALTER TABLE explicit_review_intents DROP COLUMN ${column}`);
+  }
+  f.restart();
+  const intent = f.intent();
+  assert.equal(intent.request_id, 'request-one');
+  assert.equal(intent.state, 'pending');
+  for (const column of ['context_json', 'wait_json', 'notified_wait_json', 'notice_comment_id']) {
+    assert.equal(intent[column], null);
+  }
+});
+
+test('changed wait reasons edit the same queued notice and unchanged observations survive restart', async t => {
+  const f = fixture(t);
+  f.request();
+  const posts = [], edits = [];
+  let deleted = false;
+  const octokit = { rest: { issues: {
+    listComments: async () => ({ data: [] }),
+    createComment: async ({ body }) => { posts.push(body); return { data: { id: 41 + posts.length } }; },
+    updateComment: async params => {
+      edits.push(params);
+      if (deleted && params.comment_id === 42) throw Object.assign(new Error('comment deleted'), { status: 404 });
+    },
+  } } };
+  const observe = (wait, waitHeadSha = headSha) => reconcileExplicitReviewIntents(f.db, { repo, prNumber, waitHeadSha, wait,
+    now: '2099-01-01T00:00:00Z', notify: intent => postReviewCycleCapEscalation(octokit, {
+      repoPath: repo, prNumber, body: explicitReviewRefusalBody(intent), commentId: intent.notice_comment_id,
+      previousBody: explicitReviewRefusalBody({ ...intent, wait_json: intent.notified_wait_json }),
+      trustedAuthorLogins: ['fixture-bot'], logger: quiet,
+    }), logger: quiet });
+  const reservation = { reason: 'repair-reservation-owns-pr', epochId: 'repair-fixture', ownerState: 'decision-held' };
+  await observe(reservation, null);
+  assert.equal(f.intent().wait_json, null);
+  assert.equal(posts.length, 0);
+  await observe(reservation);
+  assert.match(posts[0], /repair-reservation-owns-pr.*repair-fixture.*decision-held/);
+  assert.match(posts[0], /held decision on the owning closer must be answered or dismissed/);
+  await observe({ reason: 'watcher-drain' });
+  assert.match(edits[0].body, /watcher-drain/);
+  await observe({ reason: 'reviewer-pool-saturated' });
+  assert.match(edits[1].body, /reviewer capacity busy since/);
+  f.restart();
+  await observe({ reason: 'reviewer-pool-saturated' });
+  const equivalent = { reason: 'gemini-credential-concurrency-saturated' };
+  await observe(equivalent);
+  assert.deepEqual(JSON.parse(f.intent().notified_wait_json), equivalent);
+  assert.deepEqual(edits.map(edit => edit.comment_id), [42, 42]);
+  assert.equal(posts.length, 1);
+  deleted = true;
+  await observe(reservation);
+  assert.equal(posts[1], posts[0]);
+  assert.equal(f.intent().notice_comment_id, 43);
+  await observe({ reason: 'watcher-drain' });
+  assert.deepEqual(edits.map(edit => edit.comment_id), [42, 42, 42, 43]);
+  assert.equal(posts.length, 2);
+});
+
+test('queued notice adopts a trusted prior body when its stored comment is missing', async () => {
+  const edits = [];
+  const octokit = { rest: { issues: {
+    updateComment: async ({ comment_id }) => {
+      edits.push(comment_id);
+      if (comment_id === 42) throw Object.assign(new Error('comment deleted'), { status: 404 });
+    },
+    listComments: async () => ({ data: [{ id: 43, user: { login: 'fixture-bot' }, body: 'prior wait' }] }),
+    createComment: async () => assert.fail('the trusted prior notice should be adopted'),
+  } } };
+  assert.equal(await postReviewCycleCapEscalation(octokit, {
+    repoPath: repo, prNumber, commentId: 42, body: 'current wait', previousBody: 'prior wait',
+    trustedAuthorLogins: ['fixture-bot'], logger: quiet,
+  }), 43);
+  assert.deepEqual(edits, [42, 43]);
+});
+
+for (const late of [false, true]) {
+  test(`refused admission refunds before the post-drain notice (late=${late})`, async () => {
+    const events = [];
+    const { promise: admission, resolve: refuse } = Promise.withResolvers();
+    const { promise: notice, resolve: observed } = Promise.withResolvers();
+    const c = { repoPath: repo, prNumber, reviewerModel: 'gemini' };
+    c.refundDepthSpill = reason => events.push(`refund ${reason}`);
+    c.observeExplicitWait = async reason => {
+      events.push(`notice ${reason}`);
+      observed();
+    };
+    const drain = createReviewerDispatchDrain({
+      reviewerPoolConfig: { enabled: true, maxConcurrent: 1 },
+      reviewerDispatchCandidates: [c],
+      readWatcherDrainState: () => ({ active: false }),
+      detachedReviewerDispatchTracker: { activeCounts: () => ({}), track() {} },
+      resolveGeminiCredentialConcurrencyForDispatchCandidates: async () => 1,
+      prepareSpillover: async candidates => candidates,
+      logger: quiet,
+      async runQueue(_candidates, { onCandidateStarted }) {
+        onCandidateStarted({ candidate: c, promise: admission });
+        if (!late) {
+          refuse({ dispatched: false, reason: 'factory-custody-held' });
+          await admission;
+        }
+        events.push('wave settled');
+        return { dispatched: 0 };
+      },
+    });
+    await drain('poll');
+    if (late) refuse({ dispatched: false, reason: 'factory-custody-held' });
+    await notice;
+    assert.deepEqual(events, late
+      ? ['wave settled', 'refund factory-custody-held', 'notice factory-custody-held']
+      : ['refund factory-custody-held', 'wave settled', 'notice factory-custody-held']);
+  });
+}
 
 test('REREVIEWDEFER-01: positively unstarted launches return only their own consumed intent', t => {
   const f = fixture(t);
@@ -398,7 +516,7 @@ test('REREVIEWDEFER-01: waiting observation scales with load without becoming an
   assert.equal(Date.parse(intent.expires_at) - Date.parse(requestedAt), 5_400_000);
   const notices = [];
   const run = now => reconcileExplicitReviewIntents(f.db, { repo, prNumber, headSha,
-    now, notify: async receipt => notices.push(explicitReviewRefusalBody(receipt)) });
+    wait: { reason: 'reviewer-pool-saturated' }, now, notify: async receipt => notices.push(explicitReviewRefusalBody(receipt)) });
   await run('2026-01-01T00:16:00Z');
   assert.equal(notices.length, 0);
   await run('2026-01-01T01:30:00Z');

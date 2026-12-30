@@ -150,7 +150,7 @@ test('ham_git permits local remediation and refuses raw pushes without stopping 
     ham_git remote -v
     ham_git -c core.quotepath=false diff
     ham_git -C . push origin HEAD:refs/heads/fixture --force-with-lease=refs/heads/fixture:${head}`, {}, env);
-  assert.match(result.stderr, /rewrite-requires-native-publication/);
+  assert.match(result.stderr, /^rewrite-requires-native-publication: use hammer-close\.sh to publish a source-proven head\.$/m);
   assert.equal(result.status, 77);
   assert.equal(f.count(), 0);
   assert.equal(existsSync(join(f.dir, 'remote.log')), false);

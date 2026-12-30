@@ -48,6 +48,10 @@ or failure handling. Posted-review diagnostics look for the rewrite reason in
 the newest run phase for each closer launch and in audits for the observed and
 reviewed heads, including after lease cleanup.
 
+The hammer refuses PR metadata writes before transport with the registered
+world-fact reason `pr-metadata-write-refused`. The edit plan directs the
+hammer to publish verified file fixes before a strict-policy metadata stop.
+
 Hammer exact-head review uses a PR-wide handoff budget. The first publication
 that would exceed the existing remediation-round budget parks review and closer
 admission across subsequent heads. The watcher processes a pending

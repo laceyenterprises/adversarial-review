@@ -230,6 +230,7 @@
   "reviewed-head-unavailable": "closer",
   "reviewer-untrusted": "world",
   "rewrite-requires-native-publication": "world",
+  "pr-metadata-write-refused": "world",
   "run-pin-invalid": "world",
   "scope-mode-failed": "closer",
   "scope-mode-timeout": "infrastructure",

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { meteredExecFile } from '../src/metered-gh.mjs';
-import { REWRITE_REQUIRES_NATIVE_PUBLICATION } from '../src/ama/hammer-stop-origin.mjs';
+import { PR_METADATA_WRITE_REFUSED, REWRITE_REQUIRES_NATIVE_PUBLICATION } from '../src/ama/hammer-stop-origin.mjs';
 import { reportHammerProgress } from '../src/ama/hammer-progress.mjs';
 import { awaitThrottleIfNeeded, recordResponseRateLimit, recordRateLimitedCall, withGitHubBudgetScope, isGitHubRateLimitError, rateLimitErrorObservation, RATE_LIMIT_LOCK_TIMEOUT, RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS } from '../src/rate-limit-throttle.mjs';
 
@@ -71,43 +71,53 @@ const ghOperations = {
 const apiReadFlags = /^(?:--(?:paginate|slurp|include|silent|verbose)|-i+)(?:=[^=]*)?$/;
 const apiValueFlags = new Set(['--cache', '--header', '--hostname', '--jq', '--template', '--preview', '-H', '-q', '-t', '-p']);
 const apiBodyFlags = new Set(['--field', '--raw-field', '--input', '-F', '-f']);
-function allowedHammerGh(argv) {
+function hammerGhRefusal(argv) {
+  const rewrite = REWRITE_REQUIRES_NATIVE_PUBLICATION;
   const [command, ...args] = ghCommand(argv);
-  if (command !== 'api') return Object.hasOwn(ghOperations, command) && ghOperations[command].includes(args[0]);
-  if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return true;
+  if (command === 'pr' && args[0] === 'edit') return PR_METADATA_WRITE_REFUSED;
+  if (command !== 'api') return Object.hasOwn(ghOperations, command) && ghOperations[command].includes(args[0]) ? null : rewrite;
+  if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return null;
   if (args.length === 5 && args[0] === '--method' && args[1] === 'PATCH'
     && /^repos\/(?!\.+\/)[\w.-]+\/(?!\.+\/)[\w.-]+\/issues\/comments\/\d+$/.test(args[2])) {
-    return args[3] === '-f' && args[4].startsWith('body=');
+    return args[3] === '-f' && args[4].startsWith('body=') ? null : rewrite;
   }
   let endpoint;
   let hasBody = false;
-  let explicitGet = false;
+  let method;
+  let hasNonGet = false;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     if (arg === '--') {
       if (endpoint === undefined && index === args.length - 2) endpoint = args[index + 1];
-      else if (index !== args.length - 1) return false;
+      else if (index !== args.length - 1) return rewrite;
       break;
     }
     if (apiReadFlags.test(arg)) continue;
     const match = /^(--[^=]+)(?:=(.*))?$|^-i*([HqtpXFf])(.*)$/s.exec(arg);
     const flag = match?.[3] ? `-${match[3]}` : match?.[1];
     if (apiValueFlags.has(flag) || apiBodyFlags.has(flag) || ['--method', '-X'].includes(flag)) {
-      if (match[4]?.startsWith('=')) return false;
+      if (match[4]?.startsWith('=')) return rewrite;
       const value = match[2] ?? (match[4] || args[++index]);
-      if (value === undefined) return false;
+      if (value === undefined) return rewrite;
       if (apiBodyFlags.has(flag)) hasBody = true;
       if (['--method', '-X'].includes(flag)) {
-        if (value.toUpperCase() !== 'GET') return false;
-        explicitGet = true;
+        method = value.toUpperCase();
+        hasNonGet ||= method !== 'GET';
       }
-    } else if (arg.startsWith('-') || endpoint !== undefined) return false;
+    } else if (arg.startsWith('-') || endpoint !== undefined) return rewrite;
     else endpoint = arg;
   }
-  return Boolean(endpoint) && endpoint.replace(/^\//, '').split('?')[0] !== 'graphql' && (explicitGet || !hasBody);
+  const path = endpoint?.replace(/^\//, '').split('?')[0];
+  const requestMethod = method ?? (hasBody ? 'POST' : 'GET');
+  if (['PATCH', 'POST'].includes(requestMethod) && /^repos\/[\w.-]+\/[\w.-]+\/pulls\/\d+$/.test(path)) {
+    return PR_METADATA_WRITE_REFUSED;
+  }
+  return endpoint && path !== 'graphql' && !hasNonGet && (method === 'GET' || !hasBody) ? null : rewrite;
 }
 
 const [action, ...args] = process.argv.slice(2);
+const refusal = action === 'exec-hammer' ? hammerGhRefusal(args)
+  : action === 'exec-git' && !allowedHammerGit(args) ? REWRITE_REQUIRES_NATIVE_PUBLICATION : null;
 if (action === 'wait' || action === 'record' || action === 'limited' || action === 'admit') {
   try {
     const payload = JSON.parse(readFileSync(0, 'utf8'));
@@ -138,11 +148,14 @@ if (action === 'wait' || action === 'record' || action === 'limited' || action =
     process.stderr.write(`${error.message}\n`);
     process.exitCode = RATE_LIMIT_LOCK_TIMEOUT_EXIT_STATUS;
   }
-} else if ((action === 'exec-git' && !allowedHammerGit(args)) || (action === 'exec-hammer' && !allowedHammerGh(args))) {
-  const reason = REWRITE_REQUIRES_NATIVE_PUBLICATION;
+} else if (refusal) {
   // The caller can recover by using the publisher. A helper refusal is not a
   // controller decision and must leave its phase and terminal audit alone.
-  process.stderr.write(`${reason}: use hammer-close.sh to publish a source-proven head.\n`);
+  const guidance = refusal === PR_METADATA_WRITE_REFUSED
+    ? 'the hammer cannot edit a PR\'s title or description. Under non-strict policy, defer the finding with editKind "defer" and a reason. '
+      + 'Publish the file fixes with hammer-close.sh and name the finding in the closing status.'
+    : 'use hammer-close.sh to publish a source-proven head.';
+  process.stderr.write(`${refusal}: ${guidance}\n`);
   process.exitCode = 77;
 } else if (['exec', 'exec-hammer', 'exec-git', 'exec-collector-read'].includes(action)) {
   const collectorRead = action === 'exec-collector-read';

@@ -48,6 +48,11 @@ requires before landing; it is accepted only on canonical documentation surfaces
 Under non-strict policy, use editKind "defer" with a one-line "reason" of at most
 300 characters for a finding deferred to the batch. Path and lines are optional for defer,
 which is recorded in the findings backlog and authorizes no edit.
+PR title and description findings concern metadata outside the file edit plan,
+so under non-strict policy defer them with a reason and name them in the closing
+status. Under strict policy, publish verified file fixes with hammer-close.sh
+before stopping with pr-metadata-write-refused so the author can fix the PR
+title or description.
 Blocking in-place repair uses the blocking shape with editKind "in-place".
 Only exit 0 from a plan check permits an edit; help performs no plan check.
 `;

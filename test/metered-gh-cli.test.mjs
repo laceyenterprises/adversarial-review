@@ -67,6 +67,23 @@ test('ham_gh allows reads but refuses head writers before spawning gh', t => {
   assert.equal(existsSync(join(env.PATH, 'dispatch')), false);
 });
 
+test('hammer refuses PR metadata writes before transport and tells the caller how to continue', t => {
+  const env = fixture(t, 'process.stdout.write("unexpected-gh-spawn")');
+  const endpoint = 'repos/example-org/example-repo/pulls/42';
+  for (const argv of [
+    ['api', '--method', 'PATCH', endpoint, '-F', 'body=@pr-body.md'],
+    ['api', `/${endpoint}`, '-XPOST', '-f', 'title=Synthetic title'],
+    ['api', endpoint, '-f', 'body=Synthetic description'],
+    ['-R', 'example-org/example-repo', 'pr', 'edit', '42', '--title', 'Synthetic title'],
+  ]) {
+    const result = spawnSync(process.execPath, [helper, 'exec-hammer', ...argv],
+      { env, encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.status, 77, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^pr-metadata-write-refused:.*editKind "defer".*hammer-close\.sh.*closing status/);
+  }
+});
+
 test('collector reads accept leading repository flags and preserve gh argv', t => {
   const env = { ...fixture(t, 'console.log(JSON.stringify(process.argv.slice(2)))'), GH_TOKEN: 'collector-fixture' };
   for (const operation of ['list', 'view', 'checks']) {

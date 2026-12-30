@@ -90,7 +90,7 @@ export function createReviewerDispatchDrain({
     }
   }
 
-  const drainOnce = async (reason) => {
+  const drainOnce = async (reason, waitNotices) => {
     if (readWatcherDrainState().active || !reviewerPoolConfig.enabled || reviewerDispatchCandidates.length === 0) {
       return { dispatched: 0, maxObservedConcurrency: 0 };
     }
@@ -141,6 +141,7 @@ export function createReviewerDispatchDrain({
         splitPostReviewSettlement,
         onCandidateStarted: (started) => {
           startedCandidates.add(started.candidate);
+          waitNotices.delete(started.candidate);
           const settleAdmission = (result) => {
             admissionResults.set(started.candidate, result);
             if (result?.dispatched === false) started.candidate.refundDepthSpill?.(result.reason || 'admission-refused');
@@ -200,6 +201,7 @@ export function createReviewerDispatchDrain({
           // back to a saturated Gemini lane. A thrown drain or a candidate no
           // longer queued still refunds, so no reservation outlives its queue.
           const notStarted = notStartedReason(candidate);
+          if (!retired && drainCompleted) waitNotices.set(candidate, notStarted);
           if (!(drainCompleted && reviewerDispatchCandidates.includes(candidate)
             && candidate.retainDepthSpill?.(notStarted) === true)) {
             candidate.refundDepthSpill?.(drainCompleted ? notStarted : 'admission-error');
@@ -228,15 +230,17 @@ export function createReviewerDispatchDrain({
   };
 
   return async (reason) => {
-    let result = await withAdmissionReadCache(() => drainOnce(reason));
+    const waitNotices = new Map();
+    let result = await withAdmissionReadCache(() => drainOnce(reason, waitNotices));
     // A release from another watcher/runtime may become visible just after the
     // ordered handoff. Re-probe briefly under the admission mutex; never clear
     // reservations or relax the normal credential/process admission guards.
     for (let attempt = 1; reason === 'capacity-freed' && attempt <= 3 && shouldRetry(result); attempt++) {
       await capacityFreedRetryDelay(2000);
       logger.log(`[watcher] capacity-freed drain retried: attempt=${attempt}`);
-      result = await withAdmissionReadCache(() => drainOnce(reason));
+      result = await withAdmissionReadCache(() => drainOnce(reason, waitNotices));
     }
+    for (const [candidate, waitReason] of waitNotices) await candidate.observeExplicitWait?.(waitReason);
     return result;
   };
 }

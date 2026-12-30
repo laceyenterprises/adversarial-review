@@ -20,6 +20,7 @@ review reset. Existing actor/provenance checks remain at request boundaries.
 | `settled_at`, `reason` | Consumption/refusal time and refusal reason; coalesced receipts name the original request in `reason`. |
 | `reviewer_session_uuid` | Consuming review claim, set only by the claim/head/session CAS. |
 | `notified_at` | Successful waiting/refusal notice delivery; null retains notification debt across restart. Settlement clears an earlier waiting receipt so the terminal notice can be delivered. |
+| `wait_json`, `notified_wait_json`, `notice_comment_id` | Nullable current wait, delivered wait and queued comment ID. A different current wait is pending delivery. |
 | `context_json` | Nullable review context. A hammer handoff records its exact head, previous reviewed head, and removed or rewritten lines. Existing rows read as null. |
 
 A partial unique index permits one pending receipt per `(repo, pr, head)`.
@@ -52,8 +53,8 @@ lock. Earlier capacity deferrals preserve the pending receipt and pending row.
 
 Head movement, terminal PR or exhausted ceiling refuses the request and posts a visible reason.
 Capacity, queue depth and credentials defer it indefinitely for that head. After the
-waiting threshold the watcher posts one informational notice and retries every tick. Failed delivery retries across
-restart. Consumed/refused receipts cannot authorize another dispatch.
+waiting threshold the watcher posts an informational notice and edits it when the
+observed wait changes. Failed delivery retries across restart. Consumed/refused receipts cannot authorize another dispatch.
 A positively unstarted launch returns its consumed receipt to pending under the
 same session CAS and releases the claim without charging a review attempt. A failure
 after process start retains the existing consumed/refused behavior. A typed

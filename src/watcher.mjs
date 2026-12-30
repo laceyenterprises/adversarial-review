@@ -268,7 +268,7 @@ import {
 } from './adversarial-gate-status.mjs';
 import { runTtmTrackerWatcherTick } from './ttm-tracker.mjs';
 import { fastMergeAuditDir, fastMergeAuditPath } from './fast-merge-audit-storage.mjs';
-import { discoverReviewSubjects, processReviewSubject } from './pollonce-phases.mjs';
+import { discoverReviewSubjects, explicitNoticePass, processReviewSubject } from './pollonce-phases.mjs';
 import { resolveGateStatusContext } from './adversarial-gate-context.mjs';
 // MSM-04 — the only agent dispatch left on the AMA surface is the hammer.
 // Fully clean PRs merge through the daemon path; dirty/conflicted/red-CI PRs
@@ -1158,7 +1158,7 @@ function prepareReviewerAdmissionForPoll() {
 }
 
 async function pollOnce(octokit, options = {}) {
-  return pollClosureReads.run(async () => {
+  return explicitNoticePass.run(new Set(), () => pollClosureReads.run(async () => {
     const auth = await refreshWatcherAuthenticationForTick({ log: console });
     if (options.requireServiceToken && !await observeReviewServiceToken('watcher', Boolean(process.env.GITHUB_TOKEN), auth.service)) {
       throw Object.assign(new Error('GitHub service token unavailable'), { code: 'service-token-unavailable' });
@@ -1184,7 +1184,7 @@ async function pollOnce(octokit, options = {}) {
     }
     watcherLatencyMonitor ??= createWatcherLatencyMonitor();
     return await withRepositoryStateCycle(ROOT, () => withHoldRecordPoll(() => watcherLatencyMonitor.poll(() => withGitHubAdapterReadTick(() => withGitHubBudgetScope({}, () => pollOnceWithinBudget(octokit, options, admission))))));
-  }).finally(sampleWatcherPollMemory);
+  })).finally(sampleWatcherPollMemory);
 }
 async function pollOnceWithinBudget(
   octokit,

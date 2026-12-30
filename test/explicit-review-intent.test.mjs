@@ -17,6 +17,7 @@ import { resolveAlreadyReviewedHeadDedup, createHeadDispatchLease } from '../src
 import { tryRetriggerReviewFromLabel } from '../src/follow-up-retrigger-review-label.mjs';
 import { recoverAmaAutomation } from '../src/ama/automated-recovery.mjs';
 import { matrixPair, clean, OLD } from './helpers/next-action-matrix.mjs';
+import { postReviewCycleCapEscalation } from '../src/review-cycle-cap-actions.mjs';
 import { main as retriggerReview } from '../src/retrigger-review.mjs';
 
 const repo = 'example/review-fixture', prNumber = 71, headSha = 'a'.repeat(40);
@@ -339,7 +340,7 @@ test('REREVIEWDEFER-01: overdue capacity wait survives restart, coalesces, notif
   f.request();
   f.db.prepare("UPDATE explicit_review_intents SET requested_at='2026-01-01T00:00:00Z', expires_at='2026-01-01T00:15:00Z'").run();
   const notices = [];
-  const options = { repo, prNumber, headSha, now: '2026-01-02T00:00:00Z', logger: quiet };
+  const options = { repo, prNumber, headSha, now: '2026-01-02T00:00:00Z', logger: quiet, wait: { reason: 'reviewer-pool-saturated' } };
   await reconcileExplicitReviewIntents(f.db, { ...options, notify: async () => { throw new Error('synthetic outage'); } });
   f.restart();
   for (let tick = 0; tick < 3; tick++) await reconcileExplicitReviewIntents(f.db, {
@@ -356,6 +357,32 @@ test('REREVIEWDEFER-01: overdue capacity wait survives restart, coalesces, notif
   assert.equal(claimAndConsume(f, f.intent()), true);
   assert.equal(f.intent(), undefined);
   assert.equal((await dedup(f.intent())).alreadyReviewed, true);
+});
+
+test('changed wait reasons edit the same queued notice and unchanged observations survive restart', async t => {
+  const f = fixture(t);
+  f.request();
+  const posts = [], edits = [];
+  const octokit = { rest: { issues: {
+    createComment: async ({ body }) => { posts.push(body); return { data: { id: 42 } }; },
+    updateComment: async params => edits.push(params),
+  } } };
+  const observe = wait => reconcileExplicitReviewIntents(f.db, { repo, prNumber, headSha, wait,
+    now: '2099-01-01T00:00:00Z', notify: intent => postReviewCycleCapEscalation(octokit, {
+      repoPath: repo, prNumber, body: explicitReviewRefusalBody(intent), commentId: intent.notice_comment_id,
+    }), logger: quiet });
+  const reservation = { reason: 'repair-reservation-owns-pr', epochId: 'repair-fixture', ownerState: 'decision-held' };
+  await observe(reservation);
+  assert.match(posts[0], /repair-reservation-owns-pr.*repair-fixture.*decision-held/);
+  assert.match(posts[0], /held decision on the owning closer must be answered or dismissed/);
+  await observe({ reason: 'watcher-drain' });
+  assert.match(edits[0].body, /watcher-drain/);
+  await observe({ reason: 'reviewer-pool-saturated' });
+  assert.match(edits[1].body, /reviewer capacity busy since/);
+  f.restart();
+  await observe({ reason: 'reviewer-pool-saturated' });
+  assert.deepEqual(edits.map(edit => edit.comment_id), [42, 42]);
+  assert.equal(posts.length, 1);
 });
 
 test('REREVIEWDEFER-01: positively unstarted launches return only their own consumed intent', t => {
@@ -398,7 +425,7 @@ test('REREVIEWDEFER-01: waiting observation scales with load without becoming an
   assert.equal(Date.parse(intent.expires_at) - Date.parse(requestedAt), 5_400_000);
   const notices = [];
   const run = now => reconcileExplicitReviewIntents(f.db, { repo, prNumber, headSha,
-    now, notify: async receipt => notices.push(explicitReviewRefusalBody(receipt)) });
+    wait: { reason: 'reviewer-pool-saturated' }, now, notify: async receipt => notices.push(explicitReviewRefusalBody(receipt)) });
   await run('2026-01-01T00:16:00Z');
   assert.equal(notices.length, 0);
   await run('2026-01-01T01:30:00Z');

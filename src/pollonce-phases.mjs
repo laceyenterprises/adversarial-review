@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { redactAndCap } from './adapters/comms/github-pr-comments/redaction.mjs';
 import { factoryCustodyHold } from './factory-custody.mjs';
 import { resolveGrokReviewerModeWithSource } from './role-config.mjs';
@@ -758,6 +759,25 @@ export async function discoverReviewSubjects(subjectAdapter, repoPath, watcherHe
   }
 }
 
+export const explicitNoticePass = new AsyncLocalStorage();
+
+function reconcileReviewNotices(octokit, { repo: repoPath, prNumber, ...options }) {
+  const attempted = explicitNoticePass.getStore();
+  return reconcileExplicitReviewIntents(db, {
+    repo: repoPath, prNumber, ...options,
+    notify(intent) {
+      const pending = intent.state === 'pending', key = `${repoPath}#${prNumber}`;
+      if (pending && attempted?.has(key)) return false;
+      if (pending) attempted?.add(key);
+      return postReviewCycleCapEscalation(octokit, {
+        repoPath, prNumber, body: explicitReviewRefusalBody(intent),
+        ...(pending && { commentId: intent.notice_comment_id,
+          previousBody: explicitReviewRefusalBody({ ...intent, wait_json: null }) }),
+      });
+    },
+  });
+}
+
 export async function processReviewSubject(entry, ctx) {
   const { subject, prNumber } = entry;
   if (subject.externalAuthorBlock || subject.externalContribution) return;
@@ -771,7 +791,7 @@ export async function processReviewSubject(entry, ctx) {
         const ref = subject.ref ?? entry.subjectRef;
         const domainId = ctx.domainId || entry.domainId || ref?.domainId || subject.domainId
           || ctx.WATCHER_PRIMARY_DOMAIN_ID || CODE_PR_DOMAIN_ID;
-        const [reason, owner] = wait;
+        const [reason, owner, repair] = wait;
         const draft = reason === 'draft' || (subject.isDraft ?? subject.draft) === true;
         // A live probe can find a draft after discovery reported it ready.
         if (reason === 'draft' && (subject.isDraft ?? subject.draft) !== true) {
@@ -789,6 +809,8 @@ export async function processReviewSubject(entry, ctx) {
         if (recorded.changes === 1) {
           console.log(`[watcher] review discovery wait for ${repoPath}#${prNumber}: ${reason} owner=${owner}`);
         }
+        await reconcileReviewNotices(ctx.octokit, { repo: repoPath, prNumber,
+          waitHeadSha: subject.headSha, wait: { reason, ...repair } });
       } catch (error) {
         console.warn(`[watcher] review discovery wait could not be recorded for ${repoPath}#${prNumber}: ${error?.message || error}`);
       }
@@ -984,17 +1006,21 @@ async function runReviewSubjectPhases(entry, ctx) {
       const observeReviewLane = decision => observeTtmReviewLane(db, {
         repo: repoPath, prNumber, headSha: subject.headSha, ...decision,
       });
-      const reconcileExplicitRequests = (headSha = null, terminal = false) => reconcileExplicitReviewIntents(db, {
+      const reconcileExplicitRequests = (headSha = null, terminal = false) => reconcileReviewNotices(octokit, {
         repo: repoPath, prNumber, headSha, terminal,
-        notify: intent => postReviewCycleCapEscalation(octokit, {
-          repoPath, prNumber, body: explicitReviewRefusalBody(intent),
-        }),
       });
+      const observeExplicitWait = async reason => {
+        try {
+          await reconcileReviewNotices(octokit, { repo: repoPath, prNumber,
+            waitHeadSha: subject.headSha, wait: { reason } });
+        } catch (error) {
+          console.warn(`[watcher] explicit wait observation failed for ${repoPath}#${prNumber}: ${error.message}`);
+        }
+      };
       const reviewIntentIdentity = { repo: repoPath, prNumber, headSha: subject.headSha };
       const pendingReviewIntent = () => pendingExplicitReviewIntent(db, reviewIntentIdentity);
       const explicitIntentForHead = () => priorityReviewIntent(pendingReviewIntent());
-      // Observe waiting while seats/credentials hold. Head movement is settled
-      // against a live read, since discovery can predate the accepted request.
+      // Settle head movement against a live read because discovery can predate the request.
       await reconcileExplicitRequests(null, Boolean(subject.terminal));
       if (effectiveDomainId === CODE_PR_DOMAIN_ID) {
         await dismissSupersededReviewsForQueuedRereview(db, {
@@ -1750,7 +1776,8 @@ async function runReviewSubjectPhases(entry, ctx) {
           console.log(`[watcher] review-wait-decision repo=${repoPath} pr=${prNumber} admission="discovery" `
             + `decision=repair-reservation-owns-pr reason=repair-reservation-owns-pr epoch=${repairEpoch.id}`);
         }
-        return ['repair-reservation-owns-pr', `repair-epoch:${repairEpoch.id}`];
+        return ['repair-reservation-owns-pr', `repair-epoch:${repairEpoch.id}`,
+          { epochId: repairEpoch.id, ownerState: repairEpoch.ownerState || 'unknown' }];
       }
       // A repair launch may publish before its final fix-all job settles.
       // Keep its verdict request behind that job until the terminal handoff
@@ -3229,7 +3256,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           failure_class: cascadeGate.state?.lastFailureClass || null,
           next_retry_after: cascadeGate.state?.nextRetryAfter || null,
         });
-        return;
+        return observeExplicitWait('cascade-backoff-hold');
       }
       const credentialOutagePreflight = shouldPauseReviewerModel(ROOT, reviewerCredentialKey(route.reviewerModel, getClaudeAccountSelection()?.provider), {
         reserve: false,
@@ -3245,7 +3272,7 @@ async function runReviewSubjectPhases(entry, ctx) {
             credentialOutagePreflight.state?.nextProbeAt ||
             null,
         });
-        return;
+        return observeExplicitWait('reviewer-credential-outage-hold');
       }
       const cascadeRetryDue = Boolean(cascadeGate.state?.nextRetryAfter) || timeoutBudget.changed;
       const timeoutExhaustionHandoff = await maybeDispatchReviewerTimeoutExhaustedMergeAgent({
@@ -3415,7 +3442,7 @@ async function runReviewSubjectPhases(entry, ctx) {
                 `${new Date(quotaHold.waitUntilMs).toISOString()} [${quotaHold.source}]); ` +
                 `not consuming infra auto-recover attempt`
             );
-            return;
+            return observeExplicitWait('quota-blocked');
           }
         }
       }
@@ -3665,7 +3692,7 @@ async function runReviewSubjectPhases(entry, ctx) {
               `${firstPassBudgetSuppression.reason}${budgetDetail}; ${rowActionDetail}`
           );
           declineFleetSelfRepairRereview(firstPassBudgetSuppression.reason);
-          return;
+          return observeExplicitWait(firstPassBudgetSuppression.reason);
         }
       }
 
@@ -3940,7 +3967,13 @@ async function runReviewSubjectPhases(entry, ctx) {
           })().finally(() => { preparation = null; });
           return preparation;
         },
+        observeExplicitWait,
         async run() {
+          const result = await this.runAdmission();
+          if (result?.dispatched === false && result.reason) await observeExplicitWait(result.reason);
+          return result;
+        },
+        async runAdmission() {
           preflightConsumed = true;
           const custodyHold = preparedCustodyHold || await checkAdmissionCustody();
           preparedCustodyHold = undefined;

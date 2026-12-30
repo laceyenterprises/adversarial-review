@@ -1526,7 +1526,7 @@ if (scenario === 'clean') {
   const waitingThreshold = getIntent().expires_at;
   let intentNotices = 0;
   const observeIntent = () => reconcileExplicitReviewIntents(intentDb, {
-    repo, prNumber: 71, headSha, now: waitingThreshold,
+    repo, prNumber: 71, headSha, now: waitingThreshold, wait: { reason: 'reviewer-pool-saturated' },
     notify: async intent => { assert.equal(intent.state, 'pending'); assert.equal(intent.reason, null); intentNotices++; },
   });
   await observeIntent();

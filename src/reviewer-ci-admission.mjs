@@ -406,9 +406,8 @@ async function guardRereviewCiBeforeReviewer({
   const emptyReviewerRollup = state === 'unknown' && Array.isArray(ciGate?.rollup) && ciGate.rollup.length === 0
     && ciGate.conclusion == null && !ciGate.missingRequiredContexts?.length
     && reviewerHeadSha && ciGate.headSha === reviewerHeadSha;
-  const kb = emptyReviewerRollup && isKbRepository(repo, env);
   const proofArgs = { repo, base: baseBranch, head: reviewerHeadSha, env, execFileImpl, logger: log, fresh: true };
-  if (kb && await kbNoRequiredChecksImpl(proofArgs)) {
+  if (emptyReviewerRollup && await kbNoRequiredChecksImpl(proofArgs)) {
     return { proceed: true, reason: 'kb-no-required-checks', ciGate };
   }
 
@@ -423,7 +422,7 @@ async function guardRereviewCiBeforeReviewer({
       signal: AbortSignal.timeout(loadAwareTimeoutMs(5_000)) }).catch(() => false)) {
     return { proceed: false, reason: 'head-conflicting', ciGate };
   }
-  if (reviewKind === 'rereview' && emptyReviewerRollup && !kb
+  if (reviewKind === 'rereview' && emptyReviewerRollup && !isKbRepository(repo, env)
     && await repoNoCiConfigured({ ...proofArgs, scanConfigFiles: true })) {
     const reason = 'no-ci-configured';
     logCiSettlement({ repo, prNumber, headSha: reviewerHeadSha, reviewLabel, reason, ciGate, log, proceed: true });

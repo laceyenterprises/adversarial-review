@@ -28,8 +28,9 @@ export async function reportRetriggerReviewFailure({
       source: 'adversarial-watcher', severity: 'SEV2', dedupKey,
     }),
     onAlertFailure: error => {
-      const detail = String(error?.message ?? error ?? '').trim();
-      pageFailure = redactPublicSafeText(detail, 200).replace(/\s+/g, ' ') || 'unknown error';
+      const detail = [error?.message, error?.code, error]
+        .find(value => typeof value === 'string' && value.trim());
+      pageFailure = redactPublicSafeText(detail?.trim() || '', 200).replace(/\s+/g, ' ') || 'unknown error';
     },
   });
   if (observation.firstObserved) {

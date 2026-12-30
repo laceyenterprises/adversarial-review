@@ -17,7 +17,7 @@ async function closeLiveHead() {
   } catch (error) {
     const { status } = parseGhApiHttpEnvelope(error.stdout);
     if (status !== 404 && !(status === undefined
-      && /^gh: Not Found \(HTTP 404\)\s*$/.test(String(error.stderr || '').trim()))) throw error;
+      && /^gh: Not Found \(HTTP 404\)\s*$/m.test(String(error.stderr || '').trim()))) throw error;
   }
   liveHeadReadRoute = 'github-rest-worker-credential';
   return fetchHammerPr(repo, prNumber, { withChecks: false, read: async path => {

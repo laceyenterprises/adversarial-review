@@ -1808,6 +1808,8 @@ observation stays explicitly pending. See the
 The explicit re-review smoke checks that an exact-head wait observation delivers
 one notice across repeated and equivalent capacity reasons. The focused intent
 tests verify edits on visible changes and recovery when the comment was deleted.
+Offline watcher fixtures also verify wait observations during review-population
+retry backoff and when drain activates after candidates are queued.
 
 NXA-04: normal and recovered remediation closeout use one shared successor.
 `reReview.nextAction` supplies suppression and comments with one owner, reason,

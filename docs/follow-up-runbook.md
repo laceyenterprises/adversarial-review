@@ -66,6 +66,10 @@ coalesces repeated observations in a bounded in-memory cache.
 | `kb-no-required-checks` | Re-review proceeds for a declared KB repository when the shared proof finds no required checks on the base and no checks on the exact head. |
 | `no-ci-configured` | Re-review proceeds for another repository when the same check evidence is empty and complete base and head tree reads show no CI configuration. An unreadable proof keeps the re-review waiting. |
 
+A recent no-CI refusal can hold the same repository, base and head for up to
+60 seconds before the watcher repeats the proof. Each admission requires a
+fresh successful proof. Transient proof failures are retried on a later pass.
+
 Use the PR checks view and the [workflow runs endpoint](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
 with `head_sha` to compare job names, events and PR association. A missing run
 is an observation at read time. GitHub can deliver events late, and the listing

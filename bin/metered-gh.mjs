@@ -76,7 +76,7 @@ const apiMetadataPath = /^repos\/(?!\.+\/)(?:[\w.-]+|\{owner\}|:owner)\/(?!\.+\/
 function hammerGhRefusal(argv) {
   const rewrite = REWRITE_REQUIRES_NATIVE_PUBLICATION;
   const [command, ...args] = ghCommand(argv);
-  if (command === 'pr' && ghCommand(args)[0] === 'edit') return PR_METADATA_WRITE_REFUSED;
+  if (['pr', 'issue'].includes(command) && ghCommand(args)[0] === 'edit') return PR_METADATA_WRITE_REFUSED;
   if (command !== 'api') return Object.hasOwn(ghOperations, command) && ghOperations[command].includes(args[0]) ? null : rewrite;
   if (args.join('\0') === ['graphql', '-f', 'query={ viewer { login databaseId } }', '--jq', '.data.viewer'].join('\0')) return null;
   if (args.length === 5 && args[0] === '--method' && args[1] === 'PATCH'

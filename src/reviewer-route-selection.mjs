@@ -244,6 +244,36 @@ function currentRowHeadMatches(row, headSha) {
   ].some((candidate) => String(candidate || '') === expected);
 }
 
+function sameHeadExecFailureMeetsThreshold({ currentRow, headSha, reviewerModel, signal, threshold }) {
+  return threshold > 0
+    && currentRowHeadMatches(currentRow, headSha)
+    && rowReviewerMatches(currentRow, reviewerModel)
+    && Boolean(signal.failureClass)
+    && signal.failureCount >= threshold;
+}
+
+function codexQuotaFailureOnDifferentAccount({ currentRow, reviewerModel, signal, codexBrokerProvider }) {
+  return reviewerModel === 'codex' && codexBrokerProvider
+    && signal.failureClass === 'quota-exhausted'
+    && (currentRow?.codex_broker_provider || 'codex') !== codexBrokerProvider;
+}
+
+export function reviewerExecFailureBlocksSpill({
+  cascadeState, currentRow, headSha, reviewerModel, codexBrokerProvider, env = process.env,
+}) {
+  const signal = reviewerExecFailureSignal({ cascadeState, currentRow, reviewerModel });
+  if (codexQuotaFailureOnDifferentAccount({
+    currentRow, reviewerModel, signal, codexBrokerProvider,
+  })) return false;
+  return sameHeadExecFailureMeetsThreshold({
+    currentRow,
+    headSha,
+    reviewerModel,
+    signal,
+    threshold: resolveReviewerExecFallbackThreshold(env),
+  });
+}
+
 function modelMayReviewBuilder(model, builderClass) {
   if (normalizeReviewerAttribution(model) === 'gemini') {
     return builderClass !== 'gemini';
@@ -472,16 +502,17 @@ export function selectReviewerRouteForAttempt({
       reviewerModel: baseRoute?.reviewerModel || null,
     });
   // A primary-account quota failure does not exhaust the corporate account.
-  if (baseRoute.reviewerModel === 'codex' && baseRoute.codexBrokerProvider && !baseRoute.codexAccountHold
-    && (currentRow?.codex_broker_provider || 'codex') !== baseRoute.codexBrokerProvider
-    && execFailureSignal.failureClass === 'quota-exhausted') return { ...baseRoute };
-  if (tokenHoldExhausted || (
-    execThreshold > 0 &&
-    currentRowHeadMatches(currentRow, headSha) &&
-    rowReviewerMatches(currentRow, baseRoute?.reviewerModel) &&
-    execFailureSignal.failureClass &&
-    execFailureSignal.failureCount >= execThreshold
-  )) {
+  if (!baseRoute.codexAccountHold && codexQuotaFailureOnDifferentAccount({
+    currentRow, reviewerModel: baseRoute.reviewerModel, signal: execFailureSignal,
+    codexBrokerProvider: baseRoute.codexBrokerProvider,
+  })) return { ...baseRoute };
+  if (tokenHoldExhausted || sameHeadExecFailureMeetsThreshold({
+    currentRow,
+    headSha,
+    reviewerModel: baseRoute?.reviewerModel,
+    signal: execFailureSignal,
+    threshold: execThreshold,
+  })) {
     const attempted = [];
     for (const candidate of candidateReviewerModelsForExecFallback({ baseRoute, builderClass })) {
       const candidateModel = candidate.reviewerModel;

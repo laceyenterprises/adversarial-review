@@ -367,6 +367,8 @@ export function applyReviewerWorkerClassFallbackToRoute({
  * @param {string} args.authorClass — the PR author worker class.
  * @param {string} args.primary — the routed reviewer worker_class.
  * @param {string[]=} args.fallbackWorkerClasses — ordered fallback harnesses.
+ * @param {Function=} args.discretionarySpillRefusal — returns a refusal reason
+ *   for an otherwise eligible wait, depth or burst target and its selected account.
  * @param {Object=} args.env
  * @param {string=} args.hqPath
  * @param {Function=} args.execFileImpl — DI for `hq fleet quota status --json`.
@@ -399,6 +401,7 @@ export async function resolveReviewerWorkerClassWithFallback({
   authorClass,
   primary,
   fallbackWorkerClasses,
+  discretionarySpillRefusal,
   depthPressure = null,
   blockedClaudeWorkerClasses = [],
   blockedCodexCorporate = false,
@@ -543,15 +546,25 @@ export async function resolveReviewerWorkerClassWithFallback({
       // inside its review cap. The primary is healthy; we are choosing to spend
       // build quota to drain a backlog or to make a named pack go fast.
       if (elevatedSpendEngaged) {
+        let spillRefusal;
         for (const candidate of viableFallbacks) {
           // Entitled AND quota-available, in that order — both are "can this
           // class actually boot and post", and failing either makes the spill a
           // stall rather than a drain.
           if (!reviewerWorkerClassEntitled(candidate, env)) continue;
           if (!availability(candidate).available) continue;
+          const fields = accountFields(candidate);
+          const refusal = discretionarySpillRefusal?.({
+            reviewerModel: reviewerModelForWorkerClass(candidate),
+            codexBrokerProvider: fields.codexBrokerProvider,
+          });
+          if (refusal) {
+            spillRefusal ??= refusal;
+            continue;
+          }
           return {
             workerClass: candidate,
-            ...accountFields(candidate),
+            ...fields,
             fellBack: true,
             from: primaryClass,
             to: candidate,
@@ -562,7 +575,7 @@ export async function resolveReviewerWorkerClassWithFallback({
         }
         return {
           ...base,
-          reason: 'no-available-fallback',
+          reason: spillRefusal || 'no-available-fallback',
           primaryState: primaryAvail.state,
           ...depthFields,
         };

@@ -10,8 +10,11 @@ The proposal builds on the watchdog introduced in
 
 REVIEWSTALLCAP-02 implements the reclassification at both CLI-direct
 classification sites. Both read the terminal diagnostic in each captured
-stream, skipping trailing Node stack frames. If stderr is absent, they use
-the available classification text for that stream. Terminal hard quota
+stream, skipping trailing Node stack frames. A subprocess report that embeds
+both tails is split back into stdout and stderr before classification. Only
+typed JSON events establish JSONL mode for a stream. If stderr is absent, the
+classifiers use the available classification text. Quota markers specific to
+provider diagnostics require stderr or a structured stdout error. Terminal hard quota
 evidence uses the existing `quota-exhausted` hold, including when the
 provider reports HTTP 429. Other terminal capacity evidence is classified
 `provider-overloaded`. Stalls without either signal remain `reviewer-stalled`.

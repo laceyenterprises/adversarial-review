@@ -17,16 +17,24 @@ export function hasProviderCapacitySignal(value, { httpStatuses = [529], allowBa
     || /\bover\s+capacity\b/i.test(text);
 }
 
+function parseProviderEvent(line) {
+  try {
+    const event = JSON.parse(line);
+    return typeof event?.type === 'string' && event.type ? event : null;
+  } catch {
+    return null;
+  }
+}
+
 // Worker logs are JSONL for Codex and may be plain stderr for Claude/Gemini.
 // Examine the tail only so an earlier recovered turn does not control a later exit.
 export function readTerminalProviderDiagnostic(logText) {
   const lines = String(logText || '').slice(-64 * 1024).split(/\r?\n/).slice(-100);
-  const jsonl = lines.some((line) => { try { return typeof JSON.parse(line) === 'object'; } catch { return false; } });
-  for (const line of lines.reverse()) {
+  const records = lines.map(line => ({ line, event: parseProviderEvent(line) }));
+  const jsonl = records.some(({ event }) => event !== null);
+  for (const { line, event } of records.reverse()) {
     if (!line.trim() || STACK_FRAME_RE.test(line)) continue;
-    let event;
-    try { event = JSON.parse(line); } catch { event = null; }
-    if (event && typeof event === 'object') {
+    if (event) {
       if (event.type === 'turn.failed' || event.type === 'error'
         || (event.type === 'result' && event.is_error === true)) {
         const text = [event.message, typeof event.error === 'string' ? event.error : event.error?.message,

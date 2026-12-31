@@ -54,8 +54,18 @@ function hasProviderOverloadedSignal(value) {
 }
 
 function classifyReviewerStall(stdout, stderr) {
-  const diagnostics = [readTerminalProviderDiagnostic(stdout), readTerminalProviderDiagnostic(stderr)].filter(Boolean);
-  if (diagnostics.some(({ text }) => detectQuotaExhaustion(text, { providerDiagnostic: true }).isQuotaExhausted)) {
+  // Across a child boundary both captured streams can arrive as labeled tails in stderr.
+  const [preamble, ...sections] = String(stderr ?? '').split(/^(stdout|stderr) tail:\r?\n/m);
+  const streams = [{ name: 'stdout', text: stdout }];
+  if (sections.length === 0) streams.push({ name: 'stderr', text: preamble });
+  for (let index = 0; index < sections.length; index += 2) {
+    streams.push({ name: sections[index], text: sections[index + 1] });
+  }
+  const diagnostics = streams.flatMap(({ name, text }) => {
+    const diagnostic = readTerminalProviderDiagnostic(text);
+    return diagnostic ? [{ ...diagnostic, providerDiagnostic: name === 'stderr' || diagnostic.structured }] : [];
+  });
+  if (diagnostics.some(({ text, providerDiagnostic }) => detectQuotaExhaustion(text, { providerDiagnostic }).isQuotaExhausted)) {
     return QUOTA_EXHAUSTED_FAILURE_CLASS;
   }
   return diagnostics.some(isProviderCapacityDiagnostic)

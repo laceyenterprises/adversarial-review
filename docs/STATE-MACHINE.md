@@ -1100,7 +1100,11 @@ new PR
   reset holds remain budget-neutral. Process identity, confirmed drain, posted
   review recovery and retry caps retain their authority.
   The native reviewer wrapper returns a reserved exit status for a typed local
-  model stall, independent of the retained diagnostic tail. The reconciler
+  model stall. Terminal hard quota evidence in either captured stream uses the
+  existing `quota-exhausted` hold. Otherwise, terminal capacity evidence sends
+  the stall through `provider-overloaded` settlement, which preserves the review
+  attempt count, applies retry backoff and selects an eligible alternate
+  reviewer family on the same head after one refusal. The reconciler
   checks for a posted review on the exact dispatched head before marking a
   confirmed operator cancellation `failed` with `[cancelled]` evidence and
   charging an attempt. Unattributed signals and daemon shutdown remain

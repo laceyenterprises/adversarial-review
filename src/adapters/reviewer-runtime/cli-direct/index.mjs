@@ -42,6 +42,7 @@ import {
 import {
   PROVIDER_OVERLOADED_FAILURE_CLASS,
   classifyReviewerFailure,
+  classifyReviewerStall,
   hasProviderOverloadedSignal,
   isReviewerSubprocessTimeout,
 } from './classification.mjs';
@@ -98,9 +99,11 @@ function reviewerSignalAwareFailureClass(err, classificationText, exitCode, deta
   if (exitCode === REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE && parseReviewerBudgetDeferral(err?.stderr)) {
     return REVIEWER_GITHUB_BUDGET_DEFERRED;
   }
-  if (exitCode === REVIEWER_STALLED_EXIT_CODE || err?.reviewerStalled || String(classificationText).includes('[reviewer-stalled]')) return 'reviewer-stalled';
   const stdoutTail = tailText(err?.stdout || '');
   const stderrTail = tailText(err?.stderr || '');
+  if (exitCode === REVIEWER_STALLED_EXIT_CODE || err?.reviewerStalled || String(classificationText).includes('[reviewer-stalled]')) {
+    return classifyReviewerStall(stdoutTail, err?.stderr == null ? tailText(classificationText || '') : stderrTail);
+  }
   const messageTail = tailText(err?.message || '');
   const quotaText = [stdoutTail, stderrTail, messageTail].filter(Boolean).join('\n');
   if (detectQuotaExhaustion(quotaText).isQuotaExhausted ||

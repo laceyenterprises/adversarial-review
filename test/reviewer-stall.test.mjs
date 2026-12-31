@@ -9,6 +9,61 @@ import { isReviewerStall, reviewerStallOptions } from '../src/reviewer-stall.mjs
 import { __test__ as harness } from '../src/reviewer-harness.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { classifyReviewerFailure } from '../src/adapters/reviewer-runtime/cli-direct/classification.mjs';
+import { reviewerSignalAwareFailureClass } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
+import { REVIEWER_STALLED_EXIT_CODE } from '../src/reviewer-outcomes.mjs';
+
+test('both CLI-direct classifiers require terminal capacity evidence to reclassify a stall', () => {
+  const stalled = '[reviewer-stalled] Command no output for 180000ms';
+  const refusal = JSON.stringify({
+    type: 'error',
+    message: 'Reconnecting... 1/5 (Selected model is at capacity. Please try a different model.)',
+  });
+  const frame = '    at fixture (fixture.mjs:1:1)';
+  const quota = '{"type":"error","status":429,"message":"You have hit your usage limit."}';
+  for (const [stdout, stderr, expected] of [
+    [`{"type":"turn.started"}\n${refusal}\n`, '', 'provider-overloaded'],
+    ['', 'Selected model is at capacity.\n', 'provider-overloaded'],
+    ['', `${stalled}\nstdout tail:\n${refusal}\n${frame}`, 'provider-overloaded'],
+    ['', `${stalled}\nstderr tail:\nSelected model is at capacity.\n${frame}\n${frame}`, 'provider-overloaded'],
+    ['', `Selected model is at capacity.\nprogress\n${frame}`, 'reviewer-stalled'],
+    ['', `HTTP 429: quota exhausted.\n${frame}`, 'quota-exhausted'],
+    [quota, 'HTTP 429: Too Many Requests', 'quota-exhausted'],
+    [`${quota}\n{"type":"turn.started"}`, 'HTTP 429: Too Many Requests', 'provider-overloaded'],
+    ['progress\n', '', 'reviewer-stalled'],
+    [`${refusal}\n{"type":"turn.started"}\n`, '', 'reviewer-stalled'],
+  ]) {
+    const captured = { stdout, stderr };
+    assert.equal(reviewerSignalAwareFailureClass(captured, '', REVIEWER_STALLED_EXIT_CODE), expected);
+    assert.equal(classifyReviewerFailure(stalled, null, null, captured), expected);
+  }
+  const diagnostic = `${stalled}\nSelected model is at capacity.\n${frame}`;
+  assert.equal(reviewerSignalAwareFailureClass({}, diagnostic, REVIEWER_STALLED_EXIT_CODE), 'provider-overloaded');
+  assert.equal(reviewerSignalAwareFailureClass({ stderr: '' }, diagnostic, REVIEWER_STALLED_EXIT_CODE), 'reviewer-stalled');
+  assert.equal(classifyReviewerFailure(diagnostic, null), 'provider-overloaded');
+});
+
+test('both CLI-direct classifiers preserve stream boundaries in stall diagnostics', () => {
+  const stalled = '[reviewer-stalled] Command no output for 180000ms';
+  const started = '{"type":"turn.started"}';
+  const capacity = 'Selected model is at capacity.';
+  const frame = '    at fixture (fixture.mjs:1:1)';
+  for (const [stdout, stderr, expected] of [
+    ['', `${stalled}\nstdout tail:\n${started}\nstderr tail:\n${capacity}\n${frame}`, 'provider-overloaded'],
+    ['', `${stalled}\r\nstdout tail:\r\n${started}\r\nstderr tail:\r\nHTTP 429: quota exhausted.\r\n${frame}`, 'quota-exhausted'],
+    ['', `null\n{}\n[]\n${capacity}\n${frame}`, 'provider-overloaded'],
+    ['quota_exhausted', '', 'reviewer-stalled'],
+    ['', `${stalled}\nstdout tail:\nquota_exhausted\nstderr tail:\nprogress`, 'reviewer-stalled'],
+    ['', 'quota_exhausted', 'quota-exhausted'],
+    ['{"type":"error","code":"quota_exhausted"}', '', 'quota-exhausted'],
+    ['', `${stalled}\nstdout tail:\n{"type":"error","code":"quota_exhausted"}\nstderr tail:\nprogress`, 'quota-exhausted'],
+    ['', `{"type":"error","message":"${capacity}"}\n${started}\n${capacity}`, 'reviewer-stalled'],
+  ]) {
+    const captured = { stdout, stderr };
+    const context = JSON.stringify(captured);
+    assert.equal(reviewerSignalAwareFailureClass(captured, '', REVIEWER_STALLED_EXIT_CODE), expected, context);
+    assert.equal(classifyReviewerFailure(stalled, null, null, captured), expected, context);
+  }
+});
 
 test('REVIEWSTALL-01: stall classification accepts errors and raw log strings', () => {
   for (const error of [

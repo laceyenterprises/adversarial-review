@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { ensureReviewStateSchema } from '../src/review-state.mjs';
+import { reviewerSignalAwareFailureClass } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
 import {
   CASCADE_FAILURE_CAP,
   PROVIDER_OVERLOADED_FAILURE_CLASS,
@@ -2138,6 +2139,52 @@ test('settleReviewerAttempt records provider overload without burning attempts',
     assert.equal(state.lastFailureClass, PROVIDER_OVERLOADED_FAILURE_CLASS);
     assert.deepEqual(state.transientFailureBreakdown, { [PROVIDER_OVERLOADED_FAILURE_CLASS]: 1 });
     assert.match(warnings.join('\n'), /Reviewer provider-overloaded failure/);
+  } finally {
+    db.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('one capacity-tail stall backs off and selects an eligible alternate on the same head', () => {
+  const { rootDir, db } = setupFixture();
+  try {
+    const repoPath = 'fixture-owner/fixture-repo';
+    const prNumber = 1;
+    const headSha = 'a'.repeat(40);
+    const failureAt = '2000-01-01T00:00:00.000Z';
+    db.prepare(`INSERT INTO reviewed_prs
+      (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, review_attempts, reviewer_head_sha)
+      VALUES (?, ?, ?, 'codex', 'open', 'reviewing', 1, ?)`).run(repoPath, prNumber, failureAt, headSha);
+    const getReviewRow = db.prepare('SELECT * FROM reviewed_prs WHERE repo = ? AND pr_number = ?');
+    const before = getReviewRow.get(repoPath, prNumber);
+    const error = '[reviewer-stalled] Command no output for 180000ms';
+    const stdout = JSON.stringify({ type: 'error', message: 'Selected model is at capacity.' });
+    const failureClass = reviewerSignalAwareFailureClass({ stdout }, error, null);
+    assert.equal(failureClass, PROVIDER_OVERLOADED_FAILURE_CLASS);
+
+    settleReviewerAttempt({
+      rootDir, repoPath, prNumber, failureAt,
+      reviewerHeadSha: headSha,
+      reviewerModel: 'codex',
+      result: { ok: false, error, failureClass },
+      maxRemediationRounds: 1,
+      statements: { markPendingUpstream: stmtMarkPendingUpstream(db), getReviewRow },
+      log: { warn() {} },
+    });
+
+    const currentRow = getReviewRow.get(repoPath, prNumber);
+    assert.equal(currentRow.review_status, 'pending-upstream');
+    assert.equal(currentRow.review_attempts, before.review_attempts);
+    const route = selectReviewerRouteForAttempt({
+      rootDir, repoPath, prNumber, currentRow, headSha,
+      baseRoute: { builderClass: 'claude-code', reviewerModel: 'codex' },
+      env: {},
+    });
+    assert.equal(route.reviewerModel, 'gemini');
+    assert.equal(route.reviewerModelFallback.failureClass, PROVIDER_OVERLOADED_FAILURE_CLASS);
+    assert.equal(shouldBackoffReviewerSpawn(rootDir, {
+      repo: repoPath, prNumber, reviewerModel: route.reviewerModel, now: failureAt,
+    }).shouldBackoff, true);
   } finally {
     db.close();
     rmSync(rootDir, { recursive: true, force: true });

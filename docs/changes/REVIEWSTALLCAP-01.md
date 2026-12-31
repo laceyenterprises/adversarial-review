@@ -8,9 +8,18 @@ existing `hasTerminalProviderCapacitySignal` already recognizes that event.
 The proposal builds on the watchdog introduced in
 [REVIEWSTALL-01](../../src/adapters/reviewer-runtime/changes/REVIEWSTALL-01.md).
 
-The proposed reclassification is deferred because the default execution
-fallback can switch reviewer families after a single `provider-overloaded`
-failure:
+REVIEWSTALLCAP-02 implements the reclassification at both CLI-direct
+classification sites. Both read the terminal diagnostic in each captured
+stream, skipping trailing Node stack frames. A subprocess report that embeds
+both tails is split back into stdout and stderr before classification. Only
+typed JSON events establish JSONL mode for a stream. If stderr is absent, the
+classifiers use the available classification text. Quota markers specific to
+provider diagnostics require stderr or a structured stdout error. Terminal hard quota
+evidence uses the existing `quota-exhausted` hold, including when the
+provider reports HTTP 429. Other terminal capacity evidence is classified
+`provider-overloaded`. Stalls without either signal remain `reviewer-stalled`.
+The existing overload settlement switches reviewer families after one capacity
+refusal on the same head:
 
 - `settleReviewerAttempt` in `src/reviewer-spawn-settle.mjs` records the failure
   with `recordCascadeFailure` and calls `markPendingUpstream`. The corresponding

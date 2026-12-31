@@ -3585,7 +3585,21 @@ for (const mergeOwnsHead of [false, true]) test(
         globalThis.capRoutes.push(args.currentRevisionRef);
         return { handled: true, outcome: 'ama-dispatched' };
       }` });
+    const intentUrl = fileUrl('src', 'explicit-review-intent.mjs');
+    const intentSource = `
+      import { reconcileExplicitReviewIntents as actual } from ${JSON.stringify(`${intentUrl}?actual`)};
+      export * from ${JSON.stringify(`${intentUrl}?actual`)};
+      export async function reconcileExplicitReviewIntents(db, options) {
+        if (options.prNumber === 101 && options.wait) {
+          (globalThis.__custodyWaits ||= []).push([options.waitHeadSha, options.wait.reason]);
+        }
+        return actual(db, options);
+      }
+    `;
     loader = loader.replace('  return nextLoad(url, context);', `
+      if (url === ${JSON.stringify(intentUrl)}) {
+        return { format: 'module', shortCircuit: true, source: ${JSON.stringify(intentSource)} };
+      }
       if (url === ${JSON.stringify(fileUrl('src', 'pollonce-phases.mjs'))}) {
         const loaded = await nextLoad(url, context);
         return { ...loaded, source: loaded.source.toString()
@@ -3625,6 +3639,7 @@ for (const mergeOwnsHead of [false, true]) test(
           assert.equal(pending.review_status, 'pending');
           assert.equal(pending.rereview_reason, 'system-exhausted-head-verdict:' + head);
           assert.equal(pending.reviewer_session_uuid, null);
+          assert.deepEqual(globalThis.__custodyWaits, [[head, 'native-merge-custody']]);
           // A second tick while custody remains held must still skip preflight.
           await pollOnce(octokit, pollOptions);
           assert.equal((globalThis.__custodyDedup || []).includes(101), false);
@@ -4926,8 +4941,12 @@ function seatIdleSynthetic(source) {
     .replaceAll("name: 'adversarial-review'", "name: 'review-fixture'");
 }
 
-for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held', 'spawn-model-fallback-throw']) {
+for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'bounce-hold', 'bounce-marked-posted', 'head-moved-held', 'closed-held', 'ceiling', 'overdue', 'no-intent', 'worker-dedup', 'spawn-throw', 'spawn-refused', 'spawn-held-split', 'spawn-model-fallback-held', 'spawn-model-fallback-throw']) {
   test(`RETRIGGERDEDUP-01: real poll preserves same-head dedup and explicit intent (${mode})`, () => {
+    const bounceReason = {
+      'bounce-hold': 'reviewer-liveness-unknown',
+      'bounce-marked-posted': 'marked-posted',
+    }[mode] ?? null;
     const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-explicit-intent-'));
     try {
       const loaderPath = path.join(tmp, 'loader.mjs');
@@ -4960,6 +4979,16 @@ for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'head-move
           "export function shouldPauseReviewerModel() { return { paused: Boolean(globalThis.explicitCredentialHold), reason: 'synthetic-credential-hold' }; }");
       loader = loader.replace('export async function load(url, context, nextLoad) {', `
         export async function load(url, context, nextLoad) {
+          if (${Boolean(bounceReason)} && url === ${JSON.stringify(fileUrl('src', 'daemon-bounce-recovery.mjs'))}) {
+            const actual = url + '?actual';
+            const source = 'export * from ' + JSON.stringify(actual) + ';' + ${JSON.stringify(`
+              export async function reconcileDaemonBounceBeforeRetry({ row }) {
+                globalThis.bounceWaitRecoveryHead = row.reviewer_head_sha;
+                return { handled: true, reason: ${JSON.stringify(bounceReason)} };
+              }
+            `)};
+            return { format: 'module', shortCircuit: true, source };
+          }
           if (${JSON.stringify(mode.startsWith('spawn-model-fallback-'))} && url === ${JSON.stringify(fileUrl('src', 'reviewer-spawn-settle.mjs'))}) {
             const result = await nextLoad(url, context);
             result.source = String(result.source).replace('async function spawnReviewer(args = {}) {', \`
@@ -5017,6 +5046,11 @@ for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'head-move
               failure_message='generated-but-not-posted: no GitHub review found' WHERE pr_number=101\`)
               .run(new Date().toISOString(), fixtureHead);
           }
+          if (${Boolean(bounceReason)}) {
+            db.prepare(\`UPDATE reviewed_prs SET review_status='failed', failed_at=?, reviewer_head_sha=?,
+              reviewer_session_uuid='fixture-bounce', failure_message='[daemon-bounce] Reviewer interrupted'
+              WHERE pr_number=101\`).run(new Date().toISOString(), fixtureHead);
+          }
           globalThis.explicitCredentialHold = ${['credential-hold', 'head-moved-held', 'closed-held'].includes(mode)};
           if (${JSON.stringify(mode)} === 'head-moved-held') {
             globalThis.__watcherClaimLoopFreshHeads = { '101': 'new-live-head' };
@@ -5049,6 +5083,12 @@ for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'head-move
             assert.equal(spawns().length, 0);
             assert.equal(receipt().state, 'pending');
             assert.equal(JSON.parse(receipt().wait_json).reason, 'review-population-retry-backoff');
+          } else if (${Boolean(bounceReason)}) {
+            assert.equal(globalThis.bounceWaitRecoveryHead, 'sha-happy-101');
+            assert.equal(spawns().length, 0);
+            assert.equal(receipt().state, 'pending');
+            assert.deepEqual(JSON.parse(receipt().wait_json), ${JSON.stringify(
+              bounceReason === 'marked-posted' ? null : { reason: bounceReason })});
           } else if (${JSON.stringify(['dispatch', 'credential-hold', 'overdue'].includes(mode))}) {
             assert.equal(spawns().length,1);
             assert.equal(receipt().state,'consumed');

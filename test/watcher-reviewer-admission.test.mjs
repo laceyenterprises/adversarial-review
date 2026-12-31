@@ -90,6 +90,23 @@ test('a drain activated after enqueue reports the wait for each queued candidate
   assert.equal(candidates.length, 2);
 });
 
+test('disabled and empty reviewer pools skip the watcher drain-state read', async () => {
+  const candidate = {
+    run: () => assert.fail('disabled pool must not dispatch'),
+    observeExplicitWait: () => assert.fail('disabled pool must not report a drain wait'),
+  };
+  for (const [enabled, candidates] of [[false, [candidate]], [true, []]]) {
+    const drain = createReviewerDispatchDrain({
+      reviewerPoolConfig: { enabled },
+      reviewerDispatchCandidates: candidates,
+      readWatcherDrainState: () => assert.fail('no admission work requires a drain-state read'),
+      logger: quiet,
+    });
+    assert.deepEqual(await drain('poll'), { dispatched: 0, maxObservedConcurrency: 0 });
+    assert.equal(candidates.length, enabled ? 0 : 1);
+  }
+});
+
 test('SEATIDLE-01: one scheduler tick hands the seat to queued first passes and rereviews during a blocked poll', async t => {
   const f = fixture(t);
   f.enqueue(201); f.enqueue(202, true); f.enqueue(203); f.enqueue(204, true);

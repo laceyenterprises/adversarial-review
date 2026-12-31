@@ -13,7 +13,10 @@ The retry record has an optional `prStop` series and the dispatcher reports
 `closer-pr-stop-repeated` at the threshold. The controller reports
 `live-head-worker-credential-404` when its fallback worker credential receives
 HTTP 404. Live-head authorization failures identify the credential and status.
-The closure runbook describes the operator re-drive.
+The closure runbook describes the operator re-drive. Moved heads wait for a
+prior stop to settle before dispatching and use existing retry receipts to avoid
+repeated ledger queries. The helper reports the credential stop in the audit,
+while rate-limited HTTP 403 responses stay on the read-failure path.
 
 ## Verification
 

@@ -4484,7 +4484,10 @@ older head's posting or final-round timestamp.
 The watcher backs off across heads for repeated live-head credential failures
 or the same original unregistered stop code. At `surfaceAfterAttempts`,
 `closer-pr-stop-repeated` holds automatic closer dispatch for the PR and pages
-once. A head change preserves the hold. Operator re-drive, a new review-service
+once. A head change preserves the hold. A prior-series stop awaiting launch
+settlement preserves predecessor custody with `dispatch-status-unknown`.
+Once recorded, the retry gate uses the persisted receipt without re-probing
+the prior launch. Operator re-drive, a new review-service
 revision, or a newly observed different stop releases the series. Other
 inconclusive retries remain scoped to the attempted head.
 

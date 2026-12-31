@@ -261,6 +261,23 @@ test('three matching unknown stops across heads page once and block a fourth lau
   const root = scratch(t);
   const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');
   t.after(setUnregisteredStopCodeSink(() => {}));
+  const retryEvents = [];
+  deps.logger = { ...quiet, info(message) {
+    if (message.startsWith('{')) {
+      const event = JSON.parse(message);
+      if (event.event === 'ama_closer.inconclusive_owned_retry') retryEvents.push(event);
+    }
+  } };
+  const readStatus = deps.readLaunchRequestStatusImpl;
+  let priorProbe;
+  let priorProbes = 0;
+  deps.readLaunchRequestStatusImpl = options => {
+    if (options.includeRetryChain && options.launchRequestId === state.ended) {
+      priorProbes++;
+      if (priorProbe) return priorProbe;
+    }
+    return readStatus(options);
+  };
   const run = (at, head) => {
     const args = dispatchArgs(root, minutes(at), { reviewState: { headSha: head }, prMetadata: { headSha: head } });
     args.dispatchContext.reviewedSha = head;
@@ -281,15 +298,38 @@ test('three matching unknown stops across heads page once and block a fourth lau
       HAM_TARGET_REMEDIATION_SHA: head, HQ_LAUNCH_REQUEST_ID: state.ended,
     } });
   }
+  // The controller has released its active lease, but the ledger can still
+  // be settling. Exercise prior-series reconciliation without the lease probe.
+  updateAmaCloserLease({ rootDir: root, ...identity, headSha: heads[2], status: 'terminal',
+    terminalOutcome: 'failed-without-merge', now: minutes(79) });
+  for (const [offset, probe] of [
+    { ok: false },
+    { ok: true, row: { status: 'running' } },
+    { ok: true, row: { status: 'failed' }, retryChainUnreadable: true },
+    { ok: true, row: { status: 'failed' }, liveRetryLaunchRequestId: 'lrq_retry' },
+  ].entries()) {
+    priorProbe = probe;
+    const held = await run(80 + offset, heads[3]);
+    assert.equal(held.reason, 'dispatch-status-unknown', JSON.stringify(held));
+    assert.equal(held.recoveryWait, true);
+    assert.equal(state.launches, 3);
+    assert.equal(readCloserInconclusiveRetries(root, identity).prStop.attempt, 2);
+  }
+  priorProbe = null;
+  const probesBeforeSettlement = priorProbes;
   for (const at of [90, 120]) {
     const held = await run(at, heads[3]);
     assert.equal(held.reason, 'closer-pr-stop-repeated', JSON.stringify(held));
     assert.equal(held.needsOperator, true);
     assert.equal(held.skipMergeAgent, true);
   }
+  assert.equal(priorProbes, probesBeforeSettlement + 1, 'a recorded prior stop needs no further ledger probe');
   assert.equal(state.launches, 3);
   assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced').length, 1);
   const doc = readCloserInconclusiveRetries(root, identity);
+  assert.deepEqual(retryEvents.map(event => event.attempt), [1, 2, 3]);
+  assert.equal(retryEvents.at(-1).stopCode, 'synthetic-unknown-stop');
+  assert.equal(retryEvents.at(-1).nextAttemptAt, doc.prStop.nextAttemptAt);
   assert.equal(doc.prStop.attempt, 3);
   assert.ok(doc.prStop.surfacedAt);
   assert.deepEqual(Object.values(doc.heads).map(entry => entry.attempt), [1, 1, 1]);
@@ -313,6 +353,8 @@ test('a changed original stop code resets PR counting; a revision releases the p
   stop('synthetic-2', 'unknown-b');
   assert.equal(readCloserInconclusiveRetries(root, identity).prStop.attempt, 1);
   stop('synthetic-3', 'unknown-b:new-diagnostic');
+  const incomplete = stop('synthetic-without-code', undefined);
+  assert.equal(incomplete.prStop, null);
   const doc = readCloserInconclusiveRetries(root, identity);
   assert.equal(evaluateCloserInconclusiveRetryGate(doc, { headSha: OTHER, now,
     reviewServiceRevision: 'synthetic-before' }).parked, true);

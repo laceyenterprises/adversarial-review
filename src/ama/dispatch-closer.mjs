@@ -23,7 +23,7 @@ import { readLaunchWorldRefusal, worldRefusalLeaseOutcome } from './closer-head-
 import { refundCloserSelfError } from './hammer-retry-cap.mjs';
 import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, classifyCloserOutcome,
   auditedCloserHeadPark, closerInconclusiveNotice, closerInconclusiveRetryPolicy, evaluateCloserInconclusiveRetryGate,
-  isPrScopedCloserStop, markCloserInconclusiveRetrySurfaced, readCloserInconclusiveRetries, recordCloserInconclusiveRetry,
+  hasRecordedCloserRetryLaunch, isPrScopedCloserStop, markCloserInconclusiveRetrySurfaced, readCloserInconclusiveRetries, recordCloserInconclusiveRetry,
 } from './closer-inconclusive-retry.mjs';
 import { repositoryObservationCache } from '../repository-state-cache.mjs';
 import { withRepositoryStateCycle } from '../repository-state-lock.mjs';
@@ -476,7 +476,7 @@ async function ownInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, la
     const owned = recordCloserInconclusiveRetry(rootDir, { repo, prNumber }, { headSha, launchRequestId,
       reason, originalReason, now, sourcePublished, policy: closerInconclusiveRetryPolicy(cfg) });
     if (owned.recorded) logAmaCloserDispatchEvent(logger, 'ama_closer.inconclusive_owned_retry', {
-      repo, prNumber, headSha, launchRequestId, ...owned.entry, launches: undefined });
+      repo, prNumber, headSha, launchRequestId, ...owned.entry, ...owned.prStop, launches: undefined });
     else if (owned.reason === 'retry-record-unreadable') {
       logger?.warn?.(`[ama-closer] ${owned.reason} for ${repo}#${prNumber} at ${headSha}`);
       if (currentHeadSha === headSha || isPrScopedCloserStop(reason)) {
@@ -5972,7 +5972,10 @@ async function maybeDispatchAmaCloserAttempt({
       const audit = readAmaAuditEntry(hqRoot, repo, prNumber, priorSeriesRecord.headSha);
       const attempt = audit?.attempts?.at(-1);
       if (audit?.status === 'deferred' && attempt?.launchRequestId === priorSeriesRecord.launchRequestId
-        && isPrScopedCloserStop(attempt.reason)) priorSeriesStop = attempt;
+        && isPrScopedCloserStop(attempt.reason)
+        && !hasRecordedCloserRetryLaunch(readCloserInconclusiveRetries(rootDir, { repo, prNumber }), {
+          ...priorSeriesRecord, reason: attempt.reason,
+        })) priorSeriesStop = attempt;
     } catch (error) {
       logger?.warn?.(`[ama-closer] prior series audit unreadable for ${repo}#${prNumber}: ${error.message}`);
     }
@@ -5986,11 +5989,16 @@ async function maybeDispatchAmaCloserAttempt({
       ledgerTarget: dispatchContext.ledgerTarget, ledgerDbPath: dispatchContext.ledgerDbPath,
       env, signal, includeRetryChain: true,
     })).catch(() => ({ ok: false })) : null;
-  const endedReadAbort = infrastructureAbortProbe?.ok
+  const settledReadAbortProbe = infrastructureAbortProbe?.ok
     && !infrastructureAbortProbe.retryChainUnreadable && !infrastructureAbortProbe.liveRetryLaunchRequestId
     && (!infrastructureAbortProbe.row?.ticket_ref
-      || isAmaHammerLaunchTicket(infrastructureAbortProbe.row.ticket_ref, prNumber))
-    && ['succeeded', 'failed'].includes(infrastructureAbortProbe.row?.status);
+      || isAmaHammerLaunchTicket(infrastructureAbortProbe.row.ticket_ref, prNumber));
+  const endedReadAbort = settledReadAbortProbe && ['succeeded', 'failed'].includes(infrastructureAbortProbe.row?.status);
+  if (priorSeriesStop && !endedReadAbort
+    && !(settledReadAbortProbe && ['canceled', 'cancelled'].includes(infrastructureAbortProbe.row?.status))) {
+    return noAmaDispatch({ dispatched: false, skipMergeAgent: true, reason: 'dispatch-status-unknown',
+      recoveryWait: true, preservePredecessorArtifacts: true });
+  }
   if (priorSeriesStop && endedReadAbort) {
     const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
       headSha: priorSeriesRecord.headSha, currentHeadSha: queuedHead,
@@ -7656,7 +7664,10 @@ async function maybeDispatchAmaCloserAttempt({
       if (ownedInconclusive) {
         const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
           headSha: existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
-          ...(inconclusiveOutcome.reason === 'canonical-validation-deferred' ? { currentHeadSha: queuedHead } : {}),
+          ...(inconclusiveOutcome.reason === 'canonical-validation-deferred' || isPrScopedCloserStop(inconclusiveOutcome.reason)
+            ? { currentHeadSha: queuedHead } : {}),
+          originalReason: [parkAttempt, sourceAttempt].find(attempt => attempt?.launchRequestId === existingRecord.launchRequestId
+            && attempt.reason === inconclusiveOutcome.reason)?.originalReason,
           reason: inconclusiveOutcome.reason, cfg, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
         if (backoff) return backoff;
       }

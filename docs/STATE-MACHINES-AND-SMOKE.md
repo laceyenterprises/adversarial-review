@@ -1847,6 +1847,13 @@ With no reviewed SHA, AMA refuses new dispatch with `ama-reviewed-head-unavailab
 (or `ama-head-unavailable` if neither head is known), after reconciling existing
 closer custody. A durably deduplicated closure-wait alert identifies the missing
 evidence. Wake targets never replace live-head metadata or reviewed provenance.
+
+For PR-wide closer stop admission, the offline cross-head fixture verifies
+that an unreadable or live predecessor blocks a successor until settlement.
+After the attempt is recorded, parked ticks use persisted retry evidence
+without another predecessor ledger probe. The controller fixture checks the
+credential reason in the terminal audit and rate-limit handling on a 403.
+
 The handoff smoke verifies shared routing and attempt rearming. Offline coverage:
 `node test/run-tests.mjs test/hammer-wake-next-action.test.mjs
  test/event-driven-hammer-wake.test.mjs test/wake-closeout.test.mjs`.

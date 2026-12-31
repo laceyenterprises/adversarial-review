@@ -49,8 +49,13 @@ try {
 } catch (err) {
   if (liveHeadReadRoute) {
     const credential = liveHeadReadRoute === 'github-rest-worker-credential' ? 'worker' : 'hammer';
-    const rateLimited = err.budgetDeferred === true || /rate limit/i.test(String(err.stderr || ''));
-    const reason = `live-head-${credential}-credential-${httpStatus(err)}`;
+    const status = httpStatus(err);
+    const { headers, bodyText } = parseGhApiHttpEnvelope(err.stdout);
+    const rateLimited = err.budgetDeferred === true || err.rateLimited === true
+      || /rate limit/i.test(String(err.stderr || ''))
+      || (status === 403 && (headers['x-ratelimit-remaining'] === '0' || headers['retry-after'] !== undefined
+        || /rate limit/i.test(bodyText)));
+    const reason = `live-head-${credential}-credential-${status}`;
     process.stdout.write(`${JSON.stringify({ liveHeadReadRoute,
       ...(!rateLimited && LIVE_HEAD_CREDENTIAL_STOPS.has(reason) && { reason }),
     })}\n`);

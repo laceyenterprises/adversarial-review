@@ -183,6 +183,12 @@ function writeRecord(rootDir, identity, doc) {
   writeFileAtomic(file, `${JSON.stringify({ ...doc, heads: Object.fromEntries(heads) }, null, 2)}\n`);
 }
 
+export function hasRecordedCloserRetryLaunch(doc, { headSha, launchRequestId, reason }) {
+  const heads = isPrScopedCloserStop(reason) ? Object.values(doc.heads) : [doc.heads[headSha]];
+  return doc.prStop?.launchRequestId === launchRequestId
+    || heads.some(head => head?.launches?.some(launch => launch?.launchRequestId === launchRequestId));
+}
+
 /**
  * Record one inconclusive ended launch. Idempotent per launch: the closer
  * re-observes an ended launch on every pass until it is replaced.
@@ -199,9 +205,7 @@ export function recordCloserInconclusiveRetry(rootDir, identity, {
   const prior = doc.heads[headSha];
   const launches = Array.isArray(prior?.launches) ? prior.launches : [];
   const prScoped = isPrScopedCloserStop(reason);
-  const observedLaunches = prScoped ? Object.values(doc.heads).flatMap(head => head.launches || []) : launches;
-  if (doc.prStop?.launchRequestId === launchRequestId
-    || observedLaunches.some(launch => launch?.launchRequestId === launchRequestId)) {
+  if (hasRecordedCloserRetryLaunch(doc, { headSha, launchRequestId, reason })) {
     return { recorded: false, reason: 'already-recorded', entry: prior };
   }
   const attempt = Number(prior?.attempt || 0) + 1;
@@ -228,11 +232,11 @@ export function recordCloserInconclusiveRetry(rootDir, identity, {
       attempt: stopAttempt, lastAttemptAt: now, nextAttemptAt: retryAt, deadline: retryAt,
       surfaceAfterAttempts: policy.surfaceAfterAttempts, surfacedAt: sameStop ? previous.surfacedAt : null,
       reviewServiceRevision: entry.reviewServiceRevision };
-  } else if (latest) {
+  } else if (latest && !prScoped) {
     delete doc.prStop;
   }
   writeRecord(rootDir, identity, { ...doc, heads: { ...doc.heads, [headSha]: entry } });
-  return { recorded: true, entry };
+  return { recorded: true, entry, prStop: entry.prScoped && latest ? doc.prStop : null };
 }
 
 export function markCloserInconclusiveRetrySurfaced(rootDir, identity, { headSha, now, prStopLaunchId }) {

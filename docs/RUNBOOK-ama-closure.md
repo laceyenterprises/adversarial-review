@@ -6342,6 +6342,12 @@ exponential backoff at attempt one. At N, the watcher sends one notice through
 the same closure-wait path and returns `closer-pr-stop-repeated`, even if the
 PR head moves. A different observed stop starts a new series. A new
 review-service revision releases the hold and the next stop starts at one.
+On a moved head, a matching prior-launch stop waits for readable, settled
+launch and retry-chain evidence before it is counted. Confirmed cancellation
+allows admission to proceed through the ordinary gates. Once the launch is
+in the retry record, the watcher checks the persisted backoff or park without
+probing that launch again. Owned-retry telemetry reports the PR-wide count and
+next retry time for a recorded PR stop.
 
 For an operator re-drive after restoring credential access or fixing the named
 stop, coordinate with the watcher owner to atomically remove only `prStop` from

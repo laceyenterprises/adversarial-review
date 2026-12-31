@@ -2,9 +2,9 @@
 
 The depth lever is disarmed until an operator sets its threshold. The individual
 wait bound operates independently, including when depth is disarmed.
-REVIEWCORPFIRST-01 removes the per-tick spill count from that bound: every
-past-bound PR may spill at its next admission point, limited by the alternate
-reviewer's pool and credential capacity. Age reservations and refunds remain
+REVIEWCORPFIRST-01 removes the per-tick spill count from that bound. A
+past-bound PR may spill at its next admission point if the replacement
+reviewer is eligible and has pool and credential capacity. Age reservations and refunds remain
 accounted, but neither spend nor replenish the depth budget for pre-bound PRs.
 
 ## What it does
@@ -109,9 +109,12 @@ token minting and renewal. See [Codex account routing](CCX-04-corporate-review-f
 
 After deploy, SRE confirms the watcher restarted, observes corporate Codex spawn
 logs while that account has capacity, and checks a long first-pass queue admits
-multiple overdue spills per tick. With an alternate slot free, no PR should wait
-more than about 15 minutes beyond its bound; investigate stale account evidence,
-credential holds and admission refusals when that observation fails.
+multiple eligible overdue spills per tick. With an eligible alternate slot free,
+investigate waits more than about 15 minutes beyond the bound. Check
+`review-wait-decision` for exclusions and execution-failure thresholds before
+investigating stale account evidence, credential holds and other admission
+refusals. An intentional spill refusal can extend the wait until the preferred
+reviewer has capacity.
 
 ## This is a cost lever, not a parallelism knob
 
@@ -166,8 +169,13 @@ specific warning and `held: unknown` without disabling depth pressure.
 
 Depth uses the existing `ADVERSARIAL_REVIEW_REVIEWER_WORKER_CLASS_FALLBACK`
 list (default `['codex', 'claude-code']`). Age uses the original cross-model
-reviewer replaced by Gemini. Entitlement, quota and writer-diversity checks
-apply to both triggers.
+reviewer replaced by Gemini. Wait, depth and burst spills honor route exclusions
+and the execution-failure threshold for the candidate reviewer on the same head.
+The threshold check uses the current review row to attribute failures to the
+target, so an intervening attempt by another reviewer can remove the row evidence
+required for the hold. A quota failure on one Codex account allows an independently
+eligible different Codex account. Entitlement, quota and writer-diversity checks
+also apply.
 
 `reviewer-preference` logs the discovery route. Wait, depth and burst admission
 may select a different family. Before charging spill capacity, the watcher
@@ -217,7 +225,9 @@ full overall pool does not prepare spills it cannot admit.
 Argus keeps its seats; PR reviews spill to independent reviewer capacity.
 Pipeline candidates that still require Gemini retain their seat requirements.
 `review-wait-decision` records one decision per overdue candidate per drain,
-including the reviewer/account or the blocking reason.
+including the reviewer/account or the blocking reason. `spill-target-excluded`
+identifies an excluded max-wait target. `spill-target-exec-failure-threshold`
+identifies an otherwise eligible target that reached the same-head threshold.
 
 ## Arming it
 

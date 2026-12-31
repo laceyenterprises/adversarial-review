@@ -252,12 +252,24 @@ function sameHeadExecFailureMeetsThreshold({ currentRow, headSha, reviewerModel,
     && signal.failureCount >= threshold;
 }
 
-export function reviewerExecFailureBlocksSpill({ cascadeState, currentRow, headSha, reviewerModel, env = process.env }) {
+function codexQuotaFailureOnDifferentAccount({ currentRow, reviewerModel, signal, codexBrokerProvider }) {
+  return reviewerModel === 'codex' && codexBrokerProvider
+    && signal.failureClass === 'quota-exhausted'
+    && (currentRow?.codex_broker_provider || 'codex') !== codexBrokerProvider;
+}
+
+export function reviewerExecFailureBlocksSpill({
+  cascadeState, currentRow, headSha, reviewerModel, codexBrokerProvider, env = process.env,
+}) {
+  const signal = reviewerExecFailureSignal({ cascadeState, currentRow, reviewerModel });
+  if (codexQuotaFailureOnDifferentAccount({
+    currentRow, reviewerModel, signal, codexBrokerProvider,
+  })) return false;
   return sameHeadExecFailureMeetsThreshold({
     currentRow,
     headSha,
     reviewerModel,
-    signal: reviewerExecFailureSignal({ cascadeState, currentRow, reviewerModel }),
+    signal,
     threshold: resolveReviewerExecFallbackThreshold(env),
   });
 }
@@ -490,9 +502,10 @@ export function selectReviewerRouteForAttempt({
       reviewerModel: baseRoute?.reviewerModel || null,
     });
   // A primary-account quota failure does not exhaust the corporate account.
-  if (baseRoute.reviewerModel === 'codex' && baseRoute.codexBrokerProvider && !baseRoute.codexAccountHold
-    && (currentRow?.codex_broker_provider || 'codex') !== baseRoute.codexBrokerProvider
-    && execFailureSignal.failureClass === 'quota-exhausted') return { ...baseRoute };
+  if (!baseRoute.codexAccountHold && codexQuotaFailureOnDifferentAccount({
+    currentRow, reviewerModel: baseRoute.reviewerModel, signal: execFailureSignal,
+    codexBrokerProvider: baseRoute.codexBrokerProvider,
+  })) return { ...baseRoute };
   if (tokenHoldExhausted || sameHeadExecFailureMeetsThreshold({
     currentRow,
     headSha,

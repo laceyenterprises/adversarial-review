@@ -3014,6 +3014,13 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
               globalThis.__watcherDepthDiagnostics.report = JSON.parse(contents);
             } });
           return { ...controller,
+            recordSpill(coordinates) {
+              const reserved = controller.recordSpill(coordinates);
+              if (reserved && coordinates.prNumber === 101) {
+                (globalThis.__watcherDepthDiagnostics.spillReservations ??= []).push(coordinates.reason);
+              }
+              return reserved;
+            },
             commitSpill(coordinates) {
               if (coordinates.prNumber === 101) globalThis.__watcherDepthDiagnostics.spillCommits =
                 (globalThis.__watcherDepthDiagnostics.spillCommits || 0) + 1;
@@ -3050,6 +3057,16 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
         }
       `,
     };
+    if (codexSpill && depthEngaged) sources[poolUrl] = `
+      import * as actual from '${poolUrl}?actual';
+      export * from '${poolUrl}?actual';
+      export async function runBoundedReviewerDispatchQueue(candidates, options) {
+        for (const candidate of candidates) {
+          if (candidate.prNumber === 101) candidate.geminiCredentialConcurrency = 0;
+        }
+        return actual.runBoundedReviewerDispatchQueue(candidates, options);
+      }
+    `;
     if (lateLaunchMode) {
       const spawnUrl = fileUrl('src', 'reviewer-spawn-settle.mjs');
       sources[spawnUrl] = `
@@ -3202,9 +3219,15 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
           db.prepare("UPDATE reviewed_prs SET rereview_requested_at = ?, head_wait_started_at = ?, revision_ref = 'sha-happy-101' WHERE pr_number = 101")
             .run(new Date(Date.now() - ${rereviewAge} * 1000).toISOString(), new Date(Date.now() - ${rereviewAge} * 1000).toISOString());
         }
-        if (${codexSpill === 'overloaded'}) {
-          db.prepare("UPDATE reviewed_prs SET reviewer = 'codex', review_status = 'pending-upstream', reviewer_head_sha = revision_ref, failure_message = ?, infra_auto_recover_attempts = 1 WHERE pr_number = 101")
-            .run('[provider-overloaded] synthetic capacity refusal');
+        if (${['overloaded', 'primary-quota', 'corporate-quota'].includes(codexSpill)}) {
+          // The quota recovery path refunds one attempt before routing.
+          db.prepare("UPDATE reviewed_prs SET reviewer = 'codex', review_status = 'pending-upstream', reviewer_head_sha = revision_ref, failure_message = ?, infra_auto_recover_attempts = ? WHERE pr_number = 101")
+            .run(${JSON.stringify(codexSpill === 'overloaded'
+              ? '[provider-overloaded] synthetic capacity refusal' : '[quota-exhausted] synthetic quota refusal')},
+              ${codexSpill === 'overloaded' ? 1 : 2});
+          if (${codexSpill === 'corporate-quota'}) {
+            db.prepare("UPDATE reviewed_prs SET codex_broker_provider = 'codex-corp' WHERE pr_number = 101").run();
+          }
         }
         if (${stalePriority}) {
           const insert = db.prepare("INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, review_attempts) VALUES (?, 999, ?, 'gemini', 'open', 'failed', 1)");
@@ -3247,7 +3270,7 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
             ADVERSARIAL_AFH_REVIEWER_FALLBACK: 'true',
             AGENT_OS_CONFIG_PATH: configPath,
           } : {}),
-          ADVERSARIAL_REVIEW_REVIEWER_WORKER_CLASS_FALLBACK: 'claude-code',
+          ADVERSARIAL_REVIEW_REVIEWER_WORKER_CLASS_FALLBACK: codexSpill ? 'codex' : 'claude-code',
           ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: lateLaunchMode ? 'true' : 'false',
           // These scenarios pin depth/burst behavior independently of age.
           ADVERSARIAL_REVIEW_FIRST_PASS_REVIEW_MAX_WAIT_SECONDS: ageSpill ? '480' : '0',
@@ -3512,7 +3535,13 @@ test('REVIEWSPILL-01 production admission spills overdue requests before Gemini 
   assert.equal(summary.depthDiagnostics.report?.engagementSpilloverReviews, 2);
 });
 
-for (const [codexSpill, expected] of [['overloaded', 'gemini'], ['healthy', 'codex'], ['excluded', 'gemini']]) {
+for (const [codexSpill, expected, refusal] of [
+  ['overloaded', 'gemini', 'spill-target-exec-failure-threshold'],
+  ['healthy', 'codex'],
+  ['excluded', 'gemini', 'spill-target-excluded'],
+  ['primary-quota', 'codex'],
+  ['corporate-quota', 'gemini', 'spill-target-exec-failure-threshold'],
+]) {
   test(`Overdue Gemini re-review selects ${expected} with Codex spill target ${codexSpill}`, () => {
     const { summary, output } = runDepthDiscoveryScenario({
       codexSpill, depthEngaged: false, ageSpill: true, rereviewAge: 1200,
@@ -3522,8 +3551,27 @@ for (const [codexSpill, expected] of [['overloaded', 'gemini'], ['healthy', 'cod
     assert.equal(spawn?.subjectContext.reviewerModel, expected, output);
     assert.equal(/review-wait-spill .*pr=101 .*to=codex/.test(output), expected === 'codex', output);
     assert.equal(summary.depthDiagnostics.spillCommits || 0, expected === 'codex' ? 1 : 0, output);
+    if (refusal) assert.match(output, new RegExp(`review-wait-decision .*pr=101 .*reason=${refusal}`));
+    if (codexSpill === 'primary-quota') assert.equal(spawn.subjectContext.codexBrokerProvider, 'codex-corp');
   });
 }
+
+test('Engaged depth cannot spill an overdue Gemini review back to overloaded Codex', () => {
+  const { summary, output } = runDepthDiscoveryScenario({
+    codexSpill: 'overloaded', depthEngaged: true, ageSpill: true, rereviewAge: 1200,
+  });
+  assert.equal(summary.reviewerSpawns.some(entry => entry.subjectContext.prNumber === 101), false, output);
+  assert.deepEqual(summary.depthDiagnostics.spillReservations ?? [], [], output);
+  assert.match(output, /review-wait-decision .*pr=101 .*reason=spill-target-exec-failure-threshold/);
+});
+
+test('Saturated Gemini can spill to healthy Codex under depth pressure', () => {
+  const { summary, output } = runDepthDiscoveryScenario({
+    codexSpill: 'healthy', depthEngaged: true, rereviewAge: 1200,
+  });
+  assert.equal(summary.reviewerSpawns.find(entry => entry.subjectContext.prNumber === 101)?.subjectContext.reviewerModel, 'codex', output);
+  assert.deepEqual(summary.depthDiagnostics.spillReservations, ['queue-depth-pressure']);
+});
 
 test('Reviewer exclusions match normalized model and worker-class names', () => {
   const route = { excludedReviewerModels: ['claude', 'unrecognized'] };

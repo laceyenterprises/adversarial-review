@@ -2715,23 +2715,30 @@ async function runReviewSubjectPhases(entry, ctx) {
         if (depthPressure?.reason === 'review-max-wait') {
           const spillModel = route.geminiReviewerSelection?.replacedReviewerModel
             || (reviewerAuthorClass === 'codex' ? 'claude' : 'codex');
-          const spillBlocked = routeExcludesReviewer(route, spillModel)
-            || reviewerExecFailureBlocksSpill({
-              cascadeState: readCascadeState(ROOT, { repo: repoPath, prNumber }),
-              currentRow: existing,
-              headSha: subject.headSha || subject.ref?.revisionRef || null,
-              reviewerModel: spillModel,
-            });
-          fallbackWorkerClasses = spillBlocked ? [] : [spillModel === 'claude' ? 'claude-code' : spillModel];
+          if (routeExcludesReviewer(route, spillModel)) {
+            return { fellBack: false, reason: 'spill-target-excluded' };
+          }
+          fallbackWorkerClasses = [spillModel === 'claude' ? 'claude-code' : spillModel];
         } else {
           fallbackWorkerClasses = reviewWorkerClassFallback(process.env)
             .filter((workerClass) => !routeExcludesReviewer(route, workerClass));
         }
+        let cascadeState;
         const rwfDecision = await resolveReviewerWorkerClassWithFallback({
           reviewerRuntimeAdapter: domainReviewerRuntimeAdapter || reviewerRuntimeState.adapter,
           authorClass: reviewerAuthorClass,
           primary: primaryReviewerWorkerClass,
           fallbackWorkerClasses,
+          discretionarySpillRefusal: ({ reviewerModel, codexBrokerProvider }) => {
+            cascadeState ??= readCascadeState(ROOT, { repo: repoPath, prNumber });
+            return reviewerExecFailureBlocksSpill({
+              cascadeState,
+              currentRow: existing,
+              headSha: subject.headSha || subject.ref?.revisionRef || null,
+              reviewerModel,
+              codexBrokerProvider,
+            }) ? 'spill-target-exec-failure-threshold' : null;
+          },
           depthPressure,
           blockedClaudeWorkerClasses: blockedClaudeWorkerClasses(),
           blockedCodexCorporate: blockedCodexCorporate(),
@@ -3948,7 +3955,9 @@ async function runReviewSubjectPhases(entry, ctx) {
         async reevaluateDepthSpill(waitPressure = null) {
           if (depthSpillReserved) return;
           const decision = await applyWorkerFallback(waitPressure || firstPassSpilloverController?.depthPressure?.(getDepthPassKind()) || null);
-          this.spillDecisionReason = decision.claudeAccountHoldReason || decision.reason;
+          if (waitPressure || decision.fellBack || this.spillDecisionReason !== 'spill-target-excluded') {
+            this.spillDecisionReason = decision.claudeAccountHoldReason || decision.reason;
+          }
           this.syncDepthSpillRoute(waitPressure?.reason || 'queue-depth-pressure');
           await this.prepareAdmission();
           if (depthSpillReserved) firstPassSpilloverController?.handoffSpill?.({ repo: repoPath, prNumber });

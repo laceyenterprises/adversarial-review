@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { readPrTenure, tenureReviewReason, tenureReviewRange, tenureReviewerAllowed,
   tenureHeadNeedsReview, postFixReviewReason, queueTenureReview, readTenureReviewRange,
   formatTenureReviewRange } from '../src/pr-tenure.mjs';
+import { readDaemonBuildIdentity } from '../src/daemon-worker-identity.mjs';
 import { openReviewStateDb, ensureReviewStateSchema, requestReviewRereview } from '../src/review-state.mjs';
 import { dispatchRemediationViaHq } from '../src/follow-up-remediation.mjs';
 import { getHeadCloserCommitSuppression } from '../src/head-closer-commit-suppression.mjs';
@@ -74,6 +75,42 @@ for (const tenureId of [undefined, null, '', 'ten_fixture']) {
     assert.deepEqual(result, tenureId ? tenure : null);
   });
 }
+
+test('interactive opener is untenured without a launch row', async () => {
+  const calls = [];
+  assert.equal(await readPrTenure({ repo, prNumber: 7, env: tenureEnabledEnv,
+    readBuildIdentityImpl: async () => ({ ok: true, rows: [
+      { launch_request_id: 'interactive.claude-code.7', worker_class: 'claude-code', signal_kind: 'pr_opened' },
+    ] }),
+    readLaunchesImpl: async selector => {
+      calls.push(selector);
+      return { ok: true, rows: [] };
+    },
+  }), null);
+  assert.deepEqual(calls, []);
+});
+
+for (const launchId of ['lrq_build', 'interactive.claude-code.8', 'interactive.claude.7',
+  'interactive.claude-code.07', 'interactive.claude-code.7.extra', 'interactive.claude-code.7\n']) {
+  test(`missing launch still refuses tenure for ${JSON.stringify(launchId)}`, async () => {
+    await assert.rejects(readPrTenure({ repo, prNumber: 7, env: tenureEnabledEnv,
+      readBuildIdentityImpl: async () => ({ ok: true, rows: [{ launch_request_id: launchId }] }),
+      readLaunchesImpl: async selector => {
+        assert.deepEqual(selector, { launch_request_ids: [launchId] });
+        return { ok: true, rows: [] };
+      },
+    }), { message: 'tenure-build-launch-unavailable' });
+  });
+}
+
+test('no confirmed opener still returns null without consulting launches', async () => {
+  assert.equal(await readPrTenure({ repo, prNumber: 7, env: tenureEnabledEnv,
+    readBuildIdentityImpl: args => readDaemonBuildIdentity(args, {
+      readWorkerObservationImpl: async () => ({ ok: true, rows: [] }),
+    }),
+    readLaunchesImpl: async () => assert.fail('unconfirmed opener cannot trigger a launch lookup'),
+  }), null);
+});
 
 test('unavailable launch evidence cannot establish untenured behavior', async () => {
   await assert.rejects(readPrTenure({ repo, prNumber: 7, env: tenureEnabledEnv,

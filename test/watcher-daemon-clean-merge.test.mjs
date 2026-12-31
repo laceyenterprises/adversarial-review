@@ -902,6 +902,54 @@ for (const [detail, mergeable, expectedLeases] of [
   }
 });
 
+test('background daemon merges a clean interactive PR with tenure enabled', async t => {
+  const rootDir = tempRoot();
+  const queue = createAmaHammerBackgroundQueue();
+  t.after(async () => {
+    await queue.shutdown();
+    rmSync(rootDir, { recursive: true, force: true });
+  });
+  const args = { ...baseArgs(rootDir), repoPath: 'example/interactive', prNumber: 7 };
+  const head = 'a'.repeat(40);
+  args.currentRevisionRef = args.candidate.headSha = args.reviewStateRow.reviewer_head_sha = head;
+  const opener = { launch_request_id: 'interactive.claude-code.7', worker_class: 'claude-code',
+    repo: args.repoPath, pr_number: args.prNumber, head_sha: head, signal_kind: 'pr_opened' };
+  const selectors = [];
+  const mergeCommands = [];
+  const pass = () => maybeDispatchAmaClosureFor({ ...args, env: { HQ_ROOT: rootDir },
+    backgroundDaemonMerge: true, amaHammerBackgroundQueueImpl: () => queue,
+    runDaemonCleanMergeAttemptImpl: options => runDaemonCleanMergeAttempt({
+      ...options,
+      env: { HQ_ROOT: rootDir, AGENT_OS_WORKER_POOL_TENURE_ENABLED: 'true',
+        ADVERSARIAL_DISPATCH_READS_ENABLED: '1', ADVERSARIAL_WORKER_OBSERVATIONS_ENABLED: '1' },
+      dispatchSession: { dispatchLookup: async selector => {
+        selectors.push(selector);
+        return selector.observation === 'provenance'
+          ? { schema_version: 1, observation: 'provenance', status: 'found', complete: true,
+            next_offset: null, scope_complete: false, mutation_authority: false, items: [opener] }
+          : { schema_version: 1, status: 'not_found', complete: true, roots: [], items: [], retry_edges: [] };
+      } },
+      readBuildCompletionSignalForPrImpl: async () => ({ ok: true, row: opener }),
+      fetchRollupImpl: async () => ({ state: 'OPEN', headRefOid: head, baseRefName: 'main', labels: [],
+        checks: args.candidate.statusCheckRollup, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }),
+      readLivePullRequestIdentityImpl: async () => ({ baseBranch: 'main', headSha: head }),
+      execFileImpl: async (_cmd, argv) => {
+        if (argv[0] === 'pr' && argv[1] === 'merge') mergeCommands.push(argv);
+        return { stdout: '[]', stderr: '' };
+      },
+    }),
+    maybeDispatchAmaCloserImpl: () => assert.fail('clean interactive PR should settle through the daemon'),
+  });
+  assert.equal((await pass()).backgroundMerge.state, 'started');
+  await queue.drain();
+  const result = await pass();
+  assert.equal(result.daemonCleanMerge?.disposition, DAEMON_MERGE_DISPOSITION.MERGED,
+    JSON.stringify(result.daemonCleanMerge));
+  assert.equal(mergeCommands.length, 1);
+  assert.equal(mergeCommands[0][mergeCommands[0].indexOf('--match-head-commit') + 1], head);
+  assert.deepEqual(selectors.map(selector => selector.observation), ['provenance']);
+});
+
 test('same-head tenure decline lets review and findings take precedence over daemon recovery', () => {
   const head = 'a'.repeat(40);
   const reason = 'tenure-evidence-unavailable:tenure-build-identity-scope-denied';

@@ -1907,8 +1907,10 @@ queueing for that poll and continues ordinary review and closure handlers,
 warning per PR/head through a process-local 4096-entry LRU cache; evicted keys
 may warn again. The failed result remains unknown in
 closer suppression; it cannot certify an untenured exemption.
-AMA reads the stable PR opener's launch through the public dispatch read model.
-A missing `tenureId` retains the untenured path. Tenured remediator dispatches
+AMA classifies a stable interactive opener for the same PR as untenured before
+looking up a launch. For dispatched openers, it reads the launch through the
+public dispatch read model. An available launch with no `tenureId` also uses the
+untenured path. Tenured remediator dispatches
 use the native HQ transport with the PR alias; closer dispatches already carry
 that alias and retain their configured merge-authority class and principal.
 After a tenured PR's reviewed head changes, AMA queues independent exact-head

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadAwareTimeoutBudget, loadAwareTimeoutMs, MAX_TIMER_DELAY_MS } from '../src/load-aware-timeout.mjs';
 import { isLoadTimeout, OVERLOAD_DEFERRED } from '../src/overload-deferral.mjs';
 import { writeFileAtomic } from '../src/atomic-write.mjs';
-import { HAMMER_CLOSER_FAULTS, closerFaultRecovery } from '../src/ama/hammer-stop-origin.mjs';
+import { HAMMER_CLOSER_FAULTS, LIVE_HEAD_CREDENTIAL_STOPS, closerFaultRecovery } from '../src/ama/hammer-stop-origin.mjs';
 import { releaseCheckoutHolder } from '../src/ama/checkout-holder.mjs';
 import { resolveHammerShellHelper } from '../src/ama/hammer-shell-helper-command.mjs';
 
@@ -179,9 +179,16 @@ export async function runHelperStep({ mode, step, nominal, ceiling, command, arg
         if (reportsFailure) await report(reason, { env });
         return 75;
       }
-      const liveHeadRoute = step === 'close-live-head'
-        ? ` route=${output.match(/^\{"liveHeadReadRoute":"(github-rest-(?:hammer-reader|worker-credential))"\}\s*$/)?.[1] || 'unavailable'}`
-        : '';
+      let liveHeadRoute = '';
+      if (step === 'close-live-head') {
+        let route;
+        try {
+          const receipt = JSON.parse(output);
+          route = receipt?.liveHeadReadRoute;
+          if (!timeout && result.code !== 64 && LIVE_HEAD_CREDENTIAL_STOPS.has(receipt?.reason)) reason = receipt.reason;
+        } catch { /* No structured receipt. */ }
+        liveHeadRoute = ` route=${['github-rest-hammer-reader', 'github-rest-worker-credential'].includes(route) ? route : 'unavailable'}`;
+      }
       stderr(`HAM helper failure reason=${reason}${liveHeadRoute}\n`);
       // 20 = semantic stop; 21 = repairable conflict or plan correction.
       // Their owners select the outcome; typed closer faults were handled above.

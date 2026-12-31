@@ -25,6 +25,15 @@ export const PROTECTED_PATH_REPAIR = 'remediation-protected-paths';
 export const DOC_CURRENCY_OWED = 'doc-currency-owed';
 export const BUILDER_OWNED_STOP_CODES = Object.freeze([REQUIRED_CHECKS_FAILED, PROTECTED_PATH_REPAIR, DOC_CURRENCY_OWED]);
 
+// Live-head HTTP failures that require restoring access for the named credential.
+export const LIVE_HEAD_CREDENTIAL_STOPS = new Set([
+  'live-head-hammer-credential-401',
+  'live-head-hammer-credential-403',
+  'live-head-worker-credential-401',
+  'live-head-worker-credential-403',
+  'live-head-worker-credential-404',
+]);
+
 export const HAMMER_INFRASTRUCTURE_OUTCOMES = new Set([
   'overload-deferred',
   'hammer-command-error',
@@ -72,6 +81,7 @@ export const HAMMER_INFRASTRUCTURE_OUTCOMES = new Set([
   'conflict-base-unavailable',
   'checkout-timeout',
   'live-head-read-failed',
+  ...LIVE_HEAD_CREDENTIAL_STOPS,
   'pr-mergeability-unknown',
   'withdrawn-review-dismissal-failed',
   'terminal-review-evidence-unavailable',

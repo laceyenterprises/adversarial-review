@@ -173,10 +173,11 @@ function harness(root, lastPhase, endedStatus = 'failed') {
     logger: quiet,
   };
   const identity = { repo: REPO, prNumber: PR, headSha: HEAD };
-  const endCurrent = (phase = lastPhase, failureClass) => {
-    const record = readAmaCloserDispatchRecord(root, identity);
+  const endCurrent = (phase = lastPhase, failureClass, headSha = HEAD) => {
+    const launchIdentity = { ...identity, headSha };
+    const record = readAmaCloserDispatchRecord(root, launchIdentity);
     const runId = `wrun_synthetic-${state.launches}`;
-    updateAmaCloserDispatchRecord(root, identity, current => ({ ...current, workerRunId: runId }));
+    updateAmaCloserDispatchRecord(root, launchIdentity, current => ({ ...current, workerRunId: runId }));
     if (phase) recordHammerPhase(phase, { env: { HAM_HQ_ROOT: join(root, 'hq'),
       HQ_LAUNCH_REQUEST_ID: record.launchRequestId, HQ_WORKER_RUN_ID: runId } });
     if (failureClass) state.failureClasses.set(record.launchRequestId, failureClass);
@@ -256,49 +257,109 @@ test('live-pack audit parking requires an exact head and ignores diagnostic suff
   assert.equal(auditedCloserHeadPark({ headSha: HEAD, attempts }, OTHER), null);
 });
 
-test('one retry per original unknown code on a head, followed by an operator park', async t => {
+test('three matching unknown stops across heads page once and block a fourth launch', async t => {
   const root = scratch(t);
   const { state, deps, endCurrent, identity } = harness(root, null, 'succeeded');
-  const alerts = [];
-  t.after(setUnregisteredStopCodeSink(alert => alerts.push(alert.code)));
-  const run = (at, head = HEAD) => {
+  t.after(setUnregisteredStopCodeSink(() => {}));
+  const retryEvents = [];
+  deps.logger = { ...quiet, info(message) {
+    if (message.startsWith('{')) {
+      const event = JSON.parse(message);
+      if (event.event === 'ama_closer.inconclusive_owned_retry') retryEvents.push(event);
+    }
+  } };
+  const readStatus = deps.readLaunchRequestStatusImpl;
+  let priorProbe;
+  let priorProbes = 0;
+  deps.readLaunchRequestStatusImpl = options => {
+    if (options.includeRetryChain && options.launchRequestId === state.ended) {
+      priorProbes++;
+      if (priorProbe) return priorProbe;
+    }
+    return readStatus(options);
+  };
+  const run = (at, head) => {
     const args = dispatchArgs(root, minutes(at), { reviewState: { headSha: head }, prMetadata: { headSha: head } });
     args.dispatchContext.reviewedSha = head;
-    args.cfg.closerInconclusiveRetry = { surfaceAfterAttempts: 1 };
     return maybeDispatchAmaCloser({ ...args, ...deps });
   };
-  const stop = reason => recordHammerEarlyFailure(reason, { final: true, env: {
-    HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
-    HAM_TARGET_REMEDIATION_SHA: HEAD, HQ_LAUNCH_REQUEST_ID: state.ended,
-  } });
-  assert.equal((await run(0)).dispatched, true);
-  // The incident had distinct invented codes before the loop could repeat one.
-  endCurrent();
-  stop('live-pack-operator-required');
-  stop('live-pack-operator-required');
-  const first = await run(15);
-  assert.equal(first.reason, 'closer-inconclusive-retry-backoff');
-  assert.equal(first.retryAfterMs, 5 * 60_000);
-  assert.equal(readCloserInconclusiveRetries(root, identity).heads[HEAD].reason, UNREGISTERED_STOP_CODE);
-  assert.equal((await run(19)).reason, 'closer-inconclusive-retry-backoff');
-  assert.equal((await run(20)).dispatched, true);
-  endCurrent();
-  stop('live-pack-edit-forbidden');
-  assert.equal((await run(35)).reason, 'closer-inconclusive-retry-backoff');
-  assert.equal((await run(55)).dispatched, true);
-  endCurrent();
-  stop('live-pack-operator-required:changed-diagnostic');
-  for (const at of [60, 120, 1440]) {
-    const held = await run(at);
-    assert.equal(held.reason, 'unregistered-stop-code-repeated', JSON.stringify(held));
+  const heads = [HEAD, OTHER, 'e'.repeat(40), 'f'.repeat(40)];
+  for (const [i, head] of heads.slice(0, 3).entries()) {
+    if (i > 0) {
+      const paced = await run(i * 30 - 15, head);
+      assert.equal(paced.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(paced));
+      assert.equal(paced.ownedRetry.attempt, i);
+    }
+    const launched = await run(i * 30, head);
+    assert.equal(launched.dispatched, true, JSON.stringify(launched));
+    endCurrent(null, undefined, head);
+    recordHammerEarlyFailure(`synthetic-unknown-stop:detail-${i}`, { final: true, env: {
+      HAM_HQ_ROOT: join(root, 'hq'), HAM_REPO: REPO, HAM_PR_NUMBER: String(PR),
+      HAM_TARGET_REMEDIATION_SHA: head, HQ_LAUNCH_REQUEST_ID: state.ended,
+    } });
+  }
+  // The controller has released its active lease, but the ledger can still
+  // be settling. Exercise prior-series reconciliation without the lease probe.
+  updateAmaCloserLease({ rootDir: root, ...identity, headSha: heads[2], status: 'terminal',
+    terminalOutcome: 'failed-without-merge', now: minutes(79) });
+  for (const [offset, probe] of [
+    { ok: false },
+    { ok: true, row: { status: 'running' } },
+    { ok: true, row: { status: 'failed' }, retryChainUnreadable: true },
+    { ok: true, row: { status: 'failed' }, liveRetryLaunchRequestId: 'lrq_retry' },
+  ].entries()) {
+    priorProbe = probe;
+    const held = await run(80 + offset, heads[3]);
+    assert.equal(held.reason, 'dispatch-status-unknown', JSON.stringify(held));
+    assert.equal(held.recoveryWait, true);
+    assert.equal(state.launches, 3);
+    assert.equal(readCloserInconclusiveRetries(root, identity).prStop.attempt, 2);
+  }
+  priorProbe = null;
+  const probesBeforeSettlement = priorProbes;
+  for (const at of [90, 120]) {
+    const held = await run(at, heads[3]);
+    assert.equal(held.reason, 'closer-pr-stop-repeated', JSON.stringify(held));
     assert.equal(held.needsOperator, true);
     assert.equal(held.skipMergeAgent, true);
   }
-  assert.deepEqual(alerts, ['live-pack-operator-required', 'live-pack-edit-forbidden']);
-  assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced').length, 0);
+  assert.equal(priorProbes, probesBeforeSettlement + 1, 'a recorded prior stop needs no further ledger probe');
   assert.equal(state.launches, 3);
-  const moved = await run(1460, OTHER);
-  assert.equal(moved.dispatched, true, JSON.stringify(moved));
+  assert.equal(state.alerts.filter(alert => alert.options?.event === 'ama_closer.inconclusive_retry_surfaced').length, 1);
+  const doc = readCloserInconclusiveRetries(root, identity);
+  assert.deepEqual(retryEvents.map(event => event.attempt), [1, 2, 3]);
+  assert.equal(retryEvents.at(-1).stopCode, 'synthetic-unknown-stop');
+  assert.equal(retryEvents.at(-1).nextAttemptAt, doc.prStop.nextAttemptAt);
+  assert.equal(doc.prStop.attempt, 3);
+  assert.ok(doc.prStop.surfacedAt);
+  assert.deepEqual(Object.values(doc.heads).map(entry => entry.attempt), [1, 1, 1]);
+
+  // The runtime owner's re-drive removes only the PR hold and keeps receipts.
+  delete doc.prStop;
+  writeFileSync(closerInconclusiveRetryFilePath(root, identity), JSON.stringify(doc));
+  assert.equal((await run(150, heads[3])).dispatched, true);
+  assert.equal(state.launches, 4);
+});
+
+test('a changed original stop code resets PR counting; a revision releases the park', t => {
+  const root = scratch(t), identity = { repo: REPO, prNumber: PR };
+  const now = minutes(20);
+  const policy = closerInconclusiveRetryPolicy({ closerInconclusiveRetry: { surfaceAfterAttempts: 2 } });
+  const stop = (launchRequestId, originalReason) => recordCloserInconclusiveRetry(root, identity, {
+    headSha: HEAD, launchRequestId, originalReason, reason: UNREGISTERED_STOP_CODE, policy,
+    now, reviewServiceRevision: 'synthetic-before',
+  });
+  stop('synthetic-1', 'unknown-a');
+  stop('synthetic-2', 'unknown-b');
+  assert.equal(readCloserInconclusiveRetries(root, identity).prStop.attempt, 1);
+  stop('synthetic-3', 'unknown-b:new-diagnostic');
+  const incomplete = stop('synthetic-without-code', undefined);
+  assert.equal(incomplete.prStop, null);
+  const doc = readCloserInconclusiveRetries(root, identity);
+  assert.equal(evaluateCloserInconclusiveRetryGate(doc, { headSha: OTHER, now,
+    reviewServiceRevision: 'synthetic-before' }).parked, true);
+  assert.equal(evaluateCloserInconclusiveRetryGate(doc, { headSha: OTHER, now,
+    reviewServiceRevision: 'synthetic-after' }).entry, null);
 });
 
 test('an unwritable unregistered-stop retry record holds and pages once for the head', async t => {

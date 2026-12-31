@@ -467,9 +467,11 @@ test('the shipped hammer close runs with no tty and closed stdin, holds the leas
   assert.equal(JSON.parse(readFileSync(join(f.run, 'terminal-remediation.json'), 'utf8')).commit.sha, f.shas.head);
 });
 
-for (const [label, primaryStatus, workerStatus, stderrOnly] of [
+for (const [label, primaryStatus, workerStatus, stderrOnly, rateLimitHeader] of [
   ['primary success', 200, null],
   ['primary non-404 overrides stderr', 403, null],
+  ['primary rate limit in response headers', 403, null, false, 'x-ratelimit-remaining: 0'],
+  ['primary secondary rate limit in response headers', 403, null, false, 'retry-after: 60'],
   ['fallback success', 404, 200],
   ['fallback failure', 404, 404],
   ['fallback from multiline stderr', 404, 200, true],
@@ -483,7 +485,7 @@ case "$GH_TOKEN $#" in
   'synthetic-hammer 3')
     echo hammer >> ${shellQuote(calls)}
     status=${primaryStatus}
-    ${stderrOnly ? "echo 'fixture gh diagnostic' >&2" : "printf 'HTTP/2 %s\\n\\n' \"$status\""} ;;
+    ${stderrOnly ? "echo 'fixture gh diagnostic' >&2" : `printf 'HTTP/2 %s\\n' "$status"; ${rateLimitHeader ? `printf '%s\\n' ${shellQuote(rateLimitHeader)}; ` : ''}printf '\\n'`} ;;
   'synthetic-worker 2')
     echo worker >> ${shellQuote(calls)}
     status=${workerStatus ?? 97} ;;
@@ -506,10 +508,16 @@ exit 1
     const success = (workerStatus ?? primaryStatus) === 200;
     assert.equal(result.status, success ? 0 : 1, result.stderr);
     assert.equal(result.closeResult.liveHeadReadRoute, route);
-    assert.equal(result.closeResult.outcome, success ? 'merged' : 'starting-pr-state-unavailable');
+    const credentialReason = `live-head-${workerStatus === null ? 'hammer' : 'worker'}-credential-${workerStatus ?? primaryStatus}`;
+    assert.equal(result.closeResult.outcome, success ? 'merged' : rateLimitHeader ? 'starting-pr-state-unavailable' : credentialReason);
     assert.equal(readFileSync(calls, 'utf8'), workerStatus === null ? 'hammer\n' : 'hammer\nworker\n');
     if (!success) {
-      assert.ok(result.stderr.includes(`HAM helper failure reason=close-live-head-failed route=${route}`), result.stderr);
+      const helperReason = rateLimitHeader ? 'close-live-head-failed' : credentialReason;
+      assert.ok(result.stderr.includes(`HAM helper failure reason=${helperReason} route=${route}`), result.stderr);
+      if (!rateLimitHeader) {
+        const audit = readAmaAuditEntry(f.dir, f.auditIdentity.repo, f.auditIdentity.prNumber, f.shas.reviewed);
+        assert.equal(audit?.attempts?.find(attempt => attempt.launchRequestId === 'lrq_fixture')?.reason, credentialReason);
+      }
       assert.equal(result.closeResult.stage, 'live-head-read');
       assert.ok(!f.events().includes('acquire'));
     }

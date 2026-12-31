@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { HAMMER_INFRASTRUCTURE_OUTCOMES, HAMMER_STOP_ORIGINS, hammerStopOrigin, closerFaultRecovery,
   setUnregisteredStopCodeSink } from '../src/ama/hammer-stop-origin.mjs';
+import { isPrScopedCloserStop } from '../src/ama/closer-inconclusive-retry.mjs';
 import { recordHammerEarlyFailure, CloserCorrectionRequired } from '../src/ama/hammer-terminal-audit.mjs';
 import { runHelperStep } from '../bin/hammer-helper-step.mjs';
 import { recordHammerRetryDispatch, refundCloserSelfError, readHammerRetryCapLedger,
@@ -49,6 +50,12 @@ test('every registered stop reason has a pinned origin; new reasons require an e
     assert.equal(hammerStopOrigin('new-stop'), 'infrastructure');
     for (const reason of ['__proto__', 'toString']) assert.throws(() => hammerStopOrigin(reason), /Malformed/);
   } finally { restore(); }
+});
+
+test('the worker credential 404 is registered for PR-wide operator escalation', () => {
+  const reason = 'live-head-worker-credential-404';
+  assert.equal(HAMMER_STOP_ORIGINS[reason], 'infrastructure');
+  assert.equal(isPrScopedCloserStop(reason), true);
 });
 
 test('command errors remain closer faults without legacy infrastructure membership', async () => {

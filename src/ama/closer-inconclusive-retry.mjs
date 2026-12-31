@@ -1,6 +1,6 @@
 // INCONCLUSIVERETRY-01b: a closer result that cannot conclude is an owned
-// retry with backoff. It is never a closer failure, never spends closer budget
-// and never ends the PR's automated path.
+// retry with backoff. It spends no closer budget. Repeated head-independent
+// stops park the PR until recovery.
 //
 // One classifier and one owned-retry record, shared by the ended-launch
 // observation in dispatch-closer and the closure-budget escalation.
@@ -20,7 +20,7 @@ import { join } from 'node:path';
 
 import { writeFileAtomic } from '../atomic-write.mjs';
 import { REVIEW_SERVICE_REVISION } from '../review-service-revision.mjs';
-import { LIVE_PACK_OPERATOR_EDIT, registeredHammerStopOrigin, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
+import { LIVE_HEAD_CREDENTIAL_STOPS, LIVE_PACK_OPERATOR_EDIT, registeredHammerStopOrigin, UNREGISTERED_STOP_CODE } from './hammer-stop-origin.mjs';
 import { isHarnessFault, SOCKET_PATH_HARNESS_FAULT } from '../harness-fault.mjs';
 
 export const CLOSER_INCONCLUSIVE_RETRY_OWNER = 'watcher';
@@ -64,25 +64,14 @@ function code(value) {
   return text === SOCKET_PATH_HARNESS_FAULT ? text : text.split(':')[0];
 }
 
-// The audit is already keyed by head. Count distinct launches, ignoring
-// diagnostic suffixes and duplicate receipts from one launch.
+export function isPrScopedCloserStop(reason) {
+  return reason === UNREGISTERED_STOP_CODE || LIVE_HEAD_CREDENTIAL_STOPS.has(reason);
+}
+
 export function auditedCloserHeadPark(audit, headSha) {
-  if (!headSha) return null;
-  if (audit?.headSha !== headSha || audit.status === 'succeeded') return null;
-  const firstLaunchByCode = new Map();
-  for (const attempt of audit.attempts || []) {
-    if (attempt.outcome === 'failed-without-merge' && code(attempt.reason) === LIVE_PACK_OPERATOR_EDIT) {
-      return LIVE_PACK_OPERATOR_EDIT;
-    }
-    if (attempt.outcome !== 'deferred' || attempt.reason !== UNREGISTERED_STOP_CODE
-      || !attempt.launchRequestId || typeof attempt.originalReason !== 'string') continue;
-    const [originalCode] = attempt.originalReason.split(':');
-    if (!originalCode) continue;
-    const firstLaunch = firstLaunchByCode.get(originalCode);
-    if (firstLaunch && firstLaunch !== attempt.launchRequestId) return 'unregistered-stop-code-repeated';
-    firstLaunchByCode.set(originalCode, attempt.launchRequestId);
-  }
-  return null;
+  if (!headSha || audit?.headSha !== headSha || audit.status === 'succeeded') return null;
+  return audit.attempts?.some(attempt => attempt.outcome === 'failed-without-merge'
+    && code(attempt.reason) === LIVE_PACK_OPERATOR_EDIT) ? LIVE_PACK_OPERATOR_EDIT : null;
 }
 
 /**
@@ -141,8 +130,8 @@ export function closerInconclusiveRetryPolicy(cfg = null) {
 // The first N-1 retries keep the next-pass cadence the HAMSELFERRORS-01
 // in-run correction already uses. From attempt N on, the delay doubles.
 export function closerInconclusiveRetryDelayMs(attempt, policy = CLOSER_INCONCLUSIVE_RETRY_DEFAULTS, reason) {
-  // Unclassified infrastructure has no known short-lived recovery condition.
-  const firstPacedAttempt = reason === UNREGISTERED_STOP_CODE ? 1 : policy.surfaceAfterAttempts;
+  // These stops have no known short-lived recovery condition.
+  const firstPacedAttempt = isPrScopedCloserStop(reason) ? 1 : policy.surfaceAfterAttempts;
   if (attempt < firstPacedAttempt) return 0;
   return Math.min(policy.backoffMaxMs, policy.backoffBaseMs * 2 ** (attempt - firstPacedAttempt));
 }
@@ -174,6 +163,13 @@ export function readCloserInconclusiveRetries(rootDir, identity) {
       || !parsed.heads || typeof parsed.heads !== 'object' || Array.isArray(parsed.heads)
       || Object.values(parsed.heads).some(entry => !entry || typeof entry !== 'object'
         || (entry.launches !== undefined && !Array.isArray(entry.launches)))) throw new Error('shape');
+    const stop = parsed.prStop;
+    if (stop !== undefined && (!isPrScopedCloserStop(stop?.reason) || !stop.stopCode
+      || !stop.headSha || !stop.launchRequestId || !Number.isSafeInteger(stop.attempt) || stop.attempt < 1
+      || !Number.isSafeInteger(stop.surfaceAfterAttempts) || stop.surfaceAfterAttempts < 1
+      || !Number.isFinite(Date.parse(stop.lastAttemptAt)) || !Number.isFinite(Date.parse(stop.nextAttemptAt)))) {
+      throw new Error('PR stop shape');
+    }
     return parsed;
   } catch { return { ...emptyRecord(identity), __corrupt: true }; }
 }
@@ -187,6 +183,12 @@ function writeRecord(rootDir, identity, doc) {
   writeFileAtomic(file, `${JSON.stringify({ ...doc, heads: Object.fromEntries(heads) }, null, 2)}\n`);
 }
 
+export function hasRecordedCloserRetryLaunch(doc, { headSha, launchRequestId, reason }) {
+  const heads = isPrScopedCloserStop(reason) ? Object.values(doc.heads) : [doc.heads[headSha]];
+  return doc.prStop?.launchRequestId === launchRequestId
+    || heads.some(head => head?.launches?.some(launch => launch?.launchRequestId === launchRequestId));
+}
+
 /**
  * Record one inconclusive ended launch. Idempotent per launch: the closer
  * re-observes an ended launch on every pass until it is replaced.
@@ -194,7 +196,7 @@ function writeRecord(rootDir, identity, doc) {
  */
 export function recordCloserInconclusiveRetry(rootDir, identity, {
   headSha, launchRequestId, reason, now = new Date().toISOString(), policy = CLOSER_INCONCLUSIVE_RETRY_DEFAULTS,
-  reviewServiceRevision = REVIEW_SERVICE_REVISION, sourcePublished = false,
+  reviewServiceRevision = REVIEW_SERVICE_REVISION, sourcePublished = false, originalReason = null,
 } = {}) {
   if (!headSha || !launchRequestId) return { recorded: false, reason: 'identity-missing', entry: null };
   const current = readCloserInconclusiveRetries(rootDir, identity);
@@ -202,31 +204,55 @@ export function recordCloserInconclusiveRetry(rootDir, identity, {
   const doc = current;
   const prior = doc.heads[headSha];
   const launches = Array.isArray(prior?.launches) ? prior.launches : [];
-  if (launches.some(launch => launch?.launchRequestId === launchRequestId)) {
+  const prScoped = isPrScopedCloserStop(reason);
+  if (hasRecordedCloserRetryLaunch(doc, { headSha, launchRequestId, reason })) {
     return { recorded: false, reason: 'already-recorded', entry: prior };
   }
   const attempt = Number(prior?.attempt || 0) + 1;
   const nextAttemptAt = new Date(Date.parse(now) + closerInconclusiveRetryDelayMs(attempt, policy, reason)).toISOString();
   const entry = {
     owner: CLOSER_INCONCLUSIVE_RETRY_OWNER, attempt, reason, lastAttemptAt: now, nextAttemptAt,
-    // The owner must act again by this time; a retry is due, never a park.
+    // An ordinary retry is due at this time.
     deadline: nextAttemptAt,
     surfaceAfterAttempts: policy.surfaceAfterAttempts,
     surfacedAt: prior?.surfacedAt || null,
     reviewServiceRevision: reviewServiceRevision || null,
     launches: [...launches, { launchRequestId, reason, at: now, ...(sourcePublished && { sourcePublished }) }].slice(-MAX_LAUNCHES),
   };
+  const stopCode = reason === UNREGISTERED_STOP_CODE ? code(originalReason) : code(reason);
+  if (prScoped && stopCode) entry.prScoped = true;
+  const latest = !doc.prStop || Date.parse(now) >= Date.parse(doc.prStop.lastAttemptAt);
+  if (entry.prScoped && latest) {
+    const previous = doc.prStop;
+    const sameStop = previous?.reason === reason && previous.stopCode === stopCode
+      && !retryRevisionChanged(previous, reviewServiceRevision);
+    const stopAttempt = sameStop ? previous.attempt + 1 : 1;
+    const retryAt = new Date(Date.parse(now) + closerInconclusiveRetryDelayMs(stopAttempt, policy, reason)).toISOString();
+    doc.prStop = { owner: entry.owner, reason, stopCode, headSha, launchRequestId,
+      attempt: stopAttempt, lastAttemptAt: now, nextAttemptAt: retryAt, deadline: retryAt,
+      surfaceAfterAttempts: policy.surfaceAfterAttempts, surfacedAt: sameStop ? previous.surfacedAt : null,
+      reviewServiceRevision: entry.reviewServiceRevision };
+  } else if (latest && !prScoped) {
+    delete doc.prStop;
+  }
   writeRecord(rootDir, identity, { ...doc, heads: { ...doc.heads, [headSha]: entry } });
-  return { recorded: true, entry };
+  return { recorded: true, entry, prStop: entry.prScoped && latest ? doc.prStop : null };
 }
 
-export function markCloserInconclusiveRetrySurfaced(rootDir, identity, { headSha, now }) {
+export function markCloserInconclusiveRetrySurfaced(rootDir, identity, { headSha, now, prStopLaunchId }) {
   const doc = readCloserInconclusiveRetries(rootDir, identity);
-  const entry = doc.heads?.[headSha];
+  const entry = prStopLaunchId ? doc.prStop : doc.heads?.[headSha];
+  if (prStopLaunchId && entry?.launchRequestId !== prStopLaunchId) return null;
   if (doc.__corrupt || !entry || entry.surfacedAt) return entry || null;
   const surfaced = { ...entry, surfacedAt: now };
-  writeRecord(rootDir, identity, { ...doc, heads: { ...doc.heads, [headSha]: surfaced } });
+  writeRecord(rootDir, identity, prStopLaunchId ? { ...doc, prStop: surfaced }
+    : { ...doc, heads: { ...doc.heads, [headSha]: surfaced } });
   return surfaced;
+}
+
+function retryRevisionChanged(entry, revision) {
+  // An unknown revision proves no deployment change.
+  return Boolean(entry?.reviewServiceRevision && revision && entry.reviewServiceRevision !== revision);
 }
 
 /**
@@ -236,14 +262,16 @@ export function markCloserInconclusiveRetrySurfaced(rootDir, identity, { headSha
  * recorded under the new revision and paces normally again.
  */
 export function evaluateCloserInconclusiveRetryGate(doc, { headSha, now, reviewServiceRevision = REVIEW_SERVICE_REVISION }) {
-  const entry = doc?.heads?.[headSha] || null;
+  const head = doc?.heads?.[headSha];
+  const prStop = retryRevisionChanged(doc?.prStop, reviewServiceRevision) ? null : doc?.prStop;
+  const entry = prStop || (head?.prScoped ? null : head) || null;
+  const parked = Boolean(prStop && prStop.attempt >= prStop.surfaceAfterAttempts);
   const nowMs = typeof now === 'number' ? now : Date.parse(now);
   const retryAfterMs = entry ? Date.parse(entry.nextAttemptAt) - nowMs : NaN;
-  // Both revisions must be known: an unknown one proves no deployment change.
-  const revisionChanged = Boolean(entry?.reviewServiceRevision && reviewServiceRevision
-    && entry.reviewServiceRevision !== reviewServiceRevision);
+  const revisionChanged = retryRevisionChanged(entry, reviewServiceRevision);
   return { wait: !revisionChanged && Number.isFinite(retryAfterMs) && retryAfterMs > 0,
     retryAfterMs: revisionChanged ? 0 : Math.max(0, retryAfterMs || 0), entry,
+    ...(parked ? { parked: true } : {}),
     ...(revisionChanged ? { revisionChanged: true } : {}) };
 }
 

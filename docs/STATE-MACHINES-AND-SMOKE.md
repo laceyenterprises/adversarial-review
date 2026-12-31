@@ -1847,6 +1847,13 @@ With no reviewed SHA, AMA refuses new dispatch with `ama-reviewed-head-unavailab
 (or `ama-head-unavailable` if neither head is known), after reconciling existing
 closer custody. A durably deduplicated closure-wait alert identifies the missing
 evidence. Wake targets never replace live-head metadata or reviewed provenance.
+
+For PR-wide closer stop admission, the offline cross-head fixture verifies
+that an unreadable or live predecessor blocks a successor until settlement.
+After the attempt is recorded, parked ticks use persisted retry evidence
+without another predecessor ledger probe. The controller fixture checks the
+credential reason in the terminal audit and rate-limit handling on a 403.
+
 The handoff smoke verifies shared routing and attempt rearming. Offline coverage:
 `node test/run-tests.mjs test/hammer-wake-next-action.test.mjs
  test/event-driven-hammer-wake.test.mjs test/wake-closeout.test.mjs`.
@@ -2039,12 +2046,13 @@ For `companion-submodule-pr-missing`, the watcher exposes
 from the first watcher-verified base gitlink releases ordinary closer admission
 with the original launch still charged. The offline `inconclusiveretry-01b`
 fixture verifies a mismatched audit anchor and one successor after either event.
-It also verifies one retry per unregistered code on the same head, a hold after
-the second distinct launch reports that code, a fresh retry on head movement,
-and a single operator notice for an unwritable retry record. The registered
-`live-pack-operator-edit` refusal parks on the first audit. After normal
-deployment, observe natural wait and release receipts. A parked head should
-show no further hammer launches while its head is unchanged.
+It also verifies that one original unregistered code across three heads pages
+once, that a fourth head stays parked, and that changing the code resets the
+PR counter. Offline controller fixtures verify the registered worker credential
+404 before lease acquisition. After normal deployment, observe natural stop
+receipts and confirm that a PR parked for a repeated credential or unregistered
+stop has no successor launch after its head changes. `live-pack-operator-edit`
+still parks the audited head on its first stop.
 
 Packaging stops and deferrals retain earlier deterministic hammer refusals until
 success. Packaging-only audit history also reasserts an unreleased persisted

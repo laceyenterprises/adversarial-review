@@ -12,7 +12,7 @@
         "src/ama/closure-budget-escalation.mjs"
       ],
       "owner": "watcher AMA closer",
-      "unregisteredStopBackoff": "Ended audited unregistered-stop-code deferrals record the existing receipt. The exponential interval starts at attempt one and surfaceAfterAttempts controls the once-per-head notice.",
+      "prStop": "Optional PR-wide series for ended credential stops or the same original unregistered code. Backoff starts at attempt one. At surfaceAfterAttempts the watcher pages once and parks the PR.",
       "semantics": "Ended infrastructure stops are paced and deduplicated by launch. Validation failures use ordinary charged remediation and the live-head audit."
     }
   ]

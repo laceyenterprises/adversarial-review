@@ -254,7 +254,11 @@ ham_close_read close-live-head "$HAM_CLOSE_ROOT/bin/hammer-pr-read.mjs" "$HAM_RE
   --close-live-head > "$HAM_RUN_DIR/close-live-head.json" || ham_close_live_status=$?
 ham_close_live_route=$(jq -er '.liveHeadReadRoute // empty' "$HAM_RUN_DIR/close-live-head.json" 2>/dev/null) \
   || ham_close_live_route=unavailable
-[ "$ham_close_live_status" -eq 0 ] || ham_close_finish "$ham_close_live_status" starting-pr-state-unavailable
+if [ "$ham_close_live_status" -ne 0 ]; then
+  ham_close_live_reason=$(jq -er '.reason // empty' "$HAM_RUN_DIR/close-live-head.json" 2>/dev/null) \
+    || ham_close_live_reason=starting-pr-state-unavailable
+  ham_close_finish "$ham_close_live_status" "$ham_close_live_reason"
+fi
 ham_close_live_head=$(jq -er '.headRefOid | select(type == "string") | select(test("^[0-9a-fA-F]{40}$"))' \
   "$HAM_RUN_DIR/close-live-head.json") || ham_close_finish 1 starting-pr-state-unavailable
 # CONFLICTCONVERGE-01: GitHub's own verdict on the head this pass starts from.

@@ -75,7 +75,10 @@ const noopPreflight = async ({ model }) => (
     : { claudeCli: '/tmp/fake-claude' }
 );
 
-test('REVIEWSTALL-01: stall marker crosses the reviewer child boundary as cancelled', async () => {
+for (const [stderr, failureClass, state] of [
+  ['provider overloaded\n[reviewer-stalled] no progress', 'reviewer-stalled', 'cancelled'],
+  ['[reviewer-stalled] no progress\nSelected model is at capacity.', 'provider-overloaded', 'failed'],
+]) test(`reviewer child stall settles as ${state} with ${failureClass}`, async () => {
   const rootDir = makeRoot();
   try {
     const adapter = createCliDirectReviewerRuntimeAdapter({
@@ -83,7 +86,7 @@ test('REVIEWSTALL-01: stall marker crosses the reviewer child boundary as cancel
       spawnCapturedImpl: async () => {
         // The parent sees stderr from the child, not its Error object.
         throw Object.assign(new Error('Command failed with code 1'), {
-          stderr: '[reviewer-stalled] no first output; previous diagnostic: provider overloaded',
+          stderr,
           exitCode: 1,
         });
       },
@@ -94,8 +97,8 @@ test('REVIEWSTALL-01: stall marker crosses the reviewer child boundary as cancel
       timeoutMs: 5000, sessionUuid: 'fixture-stall', forbiddenFallbacks: ['api-key'],
     });
     assert.equal(result.ok, false);
-    assert.equal(result.failureClass, 'reviewer-stalled');
-    assert.equal(readReviewerRunRecord(rootDir, 'fixture-stall').state, 'cancelled');
+    assert.equal(result.failureClass, failureClass);
+    assert.equal(readReviewerRunRecord(rootDir, 'fixture-stall').state, state);
   } finally { rmSync(rootDir, { recursive: true, force: true }); }
 });
 const TEST_HQ_PARENT_SESSION = 'session:test:hq';

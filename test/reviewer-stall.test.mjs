@@ -9,6 +9,27 @@ import { isReviewerStall, reviewerStallOptions } from '../src/reviewer-stall.mjs
 import { __test__ as harness } from '../src/reviewer-harness.mjs';
 import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { classifyReviewerFailure } from '../src/adapters/reviewer-runtime/cli-direct/classification.mjs';
+import { reviewerSignalAwareFailureClass } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
+import { REVIEWER_STALLED_EXIT_CODE } from '../src/reviewer-outcomes.mjs';
+
+test('both CLI-direct classifiers require terminal capacity evidence to reclassify a stall', () => {
+  const stalled = '[reviewer-stalled] Command no output for 180000ms';
+  const refusal = JSON.stringify({
+    type: 'error',
+    message: 'Reconnecting... 1/5 (Selected model is at capacity. Please try a different model.)',
+  });
+  for (const [stdout, stderr, expected] of [
+    [`{"type":"turn.started"}\n${refusal}\n`, '', 'provider-overloaded'],
+    ['', 'Selected model is at capacity.\n', 'provider-overloaded'],
+    ['', `${stalled}\nstdout tail:\n${refusal}\n    at fixture (fixture.mjs:1:1)`, 'provider-overloaded'],
+    ['progress\n', '', 'reviewer-stalled'],
+    [`${refusal}\n{"type":"turn.started"}\n`, '', 'reviewer-stalled'],
+  ]) {
+    const captured = { stdout, stderr };
+    assert.equal(reviewerSignalAwareFailureClass(captured, '', REVIEWER_STALLED_EXIT_CODE), expected);
+    assert.equal(classifyReviewerFailure(stalled, null, null, captured), expected);
+  }
+});
 
 test('REVIEWSTALL-01: stall classification accepts errors and raw log strings', () => {
   for (const error of [

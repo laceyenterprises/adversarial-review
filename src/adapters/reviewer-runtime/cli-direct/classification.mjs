@@ -2,7 +2,7 @@ import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE,
 import { CLI_RESOLUTION_TRANSIENT_FAILURE_CLASS, isReviewCliResolutionFailure } from '../../../review-cli-resolver.mjs';
 import { PROGRESS_TIMEOUT_REASON_PREFIX } from '../../../reviewer-timeout-reason.mjs';
 import { REVIEWER_PROMPT_TOO_LARGE_EXIT_CODE, REVIEWER_CHUNK_BUDGET_EXCEEDED_EXIT_CODE, REPOSITORY_STATE_BUSY_EXIT_CODE } from '../../../reviewer-outcomes.mjs';
-import { hasProviderCapacitySignal } from '../../../provider-capacity-signal.mjs';
+import { hasProviderCapacitySignal, hasTerminalProviderCapacitySignal } from '../../../provider-capacity-signal.mjs';
 import {
   QUOTA_EXHAUSTED_FAILURE_CLASS,
   detectQuotaExhaustion,
@@ -53,6 +53,12 @@ function hasProviderOverloadedSignal(value) {
   return hasProviderCapacitySignal(value);
 }
 
+function classifyReviewerStall(stdout, stderr) {
+  return hasTerminalProviderCapacitySignal(stdout) || hasTerminalProviderCapacitySignal(stderr)
+    ? PROVIDER_OVERLOADED_FAILURE_CLASS
+    : 'reviewer-stalled';
+}
+
 // Vendor refusal is deterministic for the configured model, not a PR failure.
 function parseReviewerModelUnavailable(value) {
   const text = String(value || '');
@@ -91,7 +97,9 @@ function classifyReviewerFailure(stderr, exitCode, errorCode = null, details = {
   if (isReviewCliResolutionFailure(details)
     || /review CLI resolution unavailable for |\[cli-resolution-transient\]/i.test(text)
     || resolutionUnknown) return CLI_RESOLUTION_TRANSIENT_FAILURE_CLASS;
-  if (details?.reviewerStalled === true || text.includes('[reviewer-stalled]')) return 'reviewer-stalled';
+  if (details?.reviewerStalled === true || text.includes('[reviewer-stalled]')) {
+    return classifyReviewerStall(details?.stdout, details?.stderr ?? text);
+  }
   if (exitCode === REPOSITORY_STATE_BUSY_EXIT_CODE && /(?:^|\n)\[repository-state-busy\]/.test(lower)) {
     return 'repository-state-busy';
   }
@@ -355,6 +363,7 @@ export {
   REVIEWER_EMPTY_OUTPUT_FAILURE_CLASS,
   TOKEN_REFRESH_PENDING_FAILURE_CLASS,
   classifyReviewerFailure,
+  classifyReviewerStall,
   hasProviderOverloadedSignal,
   isReviewerSubprocessTimeout,
 };

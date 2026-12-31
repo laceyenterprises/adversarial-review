@@ -8,9 +8,11 @@ existing `hasTerminalProviderCapacitySignal` already recognizes that event.
 The proposal builds on the watchdog introduced in
 [REVIEWSTALL-01](../../src/adapters/reviewer-runtime/changes/REVIEWSTALL-01.md).
 
-The proposed reclassification is deferred because the default execution
-fallback can switch reviewer families after a single `provider-overloaded`
-failure:
+REVIEWSTALLCAP-02 implements the reclassification at both CLI-direct
+classification sites. A stalled run with terminal provider capacity evidence
+in either captured stream is classified `provider-overloaded`. Other stalls
+remain `reviewer-stalled`. The existing overload settlement switches reviewer
+families after one capacity refusal on the same head:
 
 - `settleReviewerAttempt` in `src/reviewer-spawn-settle.mjs` records the failure
   with `recordCascadeFailure` and calls `markPendingUpstream`. The corresponding

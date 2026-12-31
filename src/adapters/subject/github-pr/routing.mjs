@@ -335,8 +335,10 @@ function geminiMayReviewBuilder(builderClassInput, routeTable = ROUTE_BY_BUILDER
 // PR). It is enumerable on purpose, so every `{ ...baseRoute }` downstream keeps it.
 const GEMINI_REMEDIATED_HEAD_REASON = 'gemini-remediated-head';
 export function routeExcludesReviewer(route, model) {
+  const target = normalizeReviewerModel(model);
+  if (!target) return false;
   return (Array.isArray(route?.excludedReviewerModels) ? route.excludedReviewerModels : [])
-    .some((excluded) => normalizeReviewerModel(excluded) === model);
+    .some((excluded) => normalizeReviewerModel(excluded) === target);
 }
 
 // applyGeminiReviewerRoute — layers the gemini always-on/fallback selection on

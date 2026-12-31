@@ -2711,7 +2711,6 @@ async function runReviewSubjectPhases(entry, ctx) {
         const discoveryDepthEngaged = ['first-pass', 'rereview'].some(
           (kind) => firstPassSpilloverController?.depthPressure?.(kind)?.engaged,
         );
-        const excludedReviewerModels = route.excludedReviewerModels || [];
         let fallbackWorkerClasses;
         if (depthPressure?.reason === 'review-max-wait') {
           const spillModel = route.geminiReviewerSelection?.replacedReviewerModel
@@ -2726,7 +2725,7 @@ async function runReviewSubjectPhases(entry, ctx) {
           fallbackWorkerClasses = spillBlocked ? [] : [spillModel === 'claude' ? 'claude-code' : spillModel];
         } else {
           fallbackWorkerClasses = reviewWorkerClassFallback(process.env)
-            .filter((workerClass) => !excludedReviewerModels.includes(workerClass));
+            .filter((workerClass) => !routeExcludesReviewer(route, workerClass));
         }
         const rwfDecision = await resolveReviewerWorkerClassWithFallback({
           reviewerRuntimeAdapter: domainReviewerRuntimeAdapter || reviewerRuntimeState.adapter,

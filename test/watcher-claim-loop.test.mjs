@@ -14,6 +14,7 @@ import { hammerRetryCapFilePath } from '../src/ama/hammer-retry-cap.mjs';
 import { acquireAmaCloserLease, updateAmaCloserLease } from '../src/ama/closer-lease.mjs';
 import { withClosureEvaluationReadCache } from '../src/closure-evaluation-cache.mjs';
 import { wakeConflictingRereviewOwner } from '../src/conflicting-rereview.mjs';
+import { routeExcludesReviewer } from '../src/adapters/subject/github-pr/routing.mjs';
 
 const REPO_ROOT = path.resolve(new URL('..', import.meta.url).pathname);
 const SUMMARY_MARKER = '@@WATCHER_CLAIM_LOOP_SUMMARY@@';
@@ -3523,6 +3524,14 @@ for (const [codexSpill, expected] of [['overloaded', 'gemini'], ['healthy', 'cod
     assert.equal(summary.depthDiagnostics.spillCommits || 0, expected === 'codex' ? 1 : 0, output);
   });
 }
+
+test('Reviewer exclusions match normalized model and worker-class names', () => {
+  const route = { excludedReviewerModels: ['claude', 'unrecognized'] };
+  assert.equal(routeExcludesReviewer(route, ' Claude-Code '), true);
+  assert.equal(routeExcludesReviewer({ excludedReviewerModels: ['claude-code'] }, 'claude'), true);
+  assert.equal(routeExcludesReviewer(route, 'codex'), false);
+  assert.equal(routeExcludesReviewer(route, 'unrecognized'), false);
+});
 
 test('Overdue Gemini preference recovers from unreadable Claude spill quota through AFH', () => {
   const { summary, output } = runDepthDiscoveryScenario({ depthEngaged: false, ageSpill: true, quotaProbeFailure: true });

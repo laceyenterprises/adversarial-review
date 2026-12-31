@@ -1067,7 +1067,9 @@ new PR
   logs `reason=review-max-wait` (depth-triggered spills retain
   `reason=queue-depth-pressure`). The max-wait decision keeps the selected
   reviewer if the spill target is excluded or reaches the execution-failure
-  fallback threshold for the same head and reviewer model. An eligible PR can
+  fallback threshold for the same head and reviewer model. Wait, depth and
+  burst fallback compare route exclusions using normalized reviewer model names.
+  An eligible PR can
   spill at its next admission point, subject to alternate reviewer and
   credential capacity. Age spills use reservations and refunds independently
   of the depth lever's per-tick budget.

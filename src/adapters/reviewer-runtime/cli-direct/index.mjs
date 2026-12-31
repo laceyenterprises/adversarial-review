@@ -102,7 +102,7 @@ function reviewerSignalAwareFailureClass(err, classificationText, exitCode, deta
   const stdoutTail = tailText(err?.stdout || '');
   const stderrTail = tailText(err?.stderr || '');
   if (exitCode === REVIEWER_STALLED_EXIT_CODE || err?.reviewerStalled || String(classificationText).includes('[reviewer-stalled]')) {
-    return classifyReviewerStall(stdoutTail, stderrTail);
+    return classifyReviewerStall(stdoutTail, err?.stderr == null ? tailText(classificationText || '') : stderrTail);
   }
   const messageTail = tailText(err?.message || '');
   const quotaText = [stdoutTail, stderrTail, messageTail].filter(Boolean).join('\n');

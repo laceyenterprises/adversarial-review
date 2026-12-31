@@ -2,6 +2,7 @@ const PROVIDER_CONTEXT_RE = /\b(?:provider|model|backend|upstream|server|service
 const OVERLOAD_FORWARD_RE = /\b(?:provider|model|backend|upstream|server|service|anthropic|claude|openai|codex|gemini|api)\b[\s\S]{0,160}\boverloaded\b/i;
 const OVERLOAD_REVERSE_RE = /\boverloaded\b[\s\S]{0,160}\b(?:provider|model|backend|upstream|server|service|anthropic|claude|openai|codex|gemini|api)\b/i;
 const CAPACITY_RE = /\b(?:api|service|server|backend|provider|model)\s+(?:is\s+)?(?:at|over)\s+capacity\b/i;
+const STACK_FRAME_RE = /^[ \t]+at[ \t]+.+(?::\d+:\d+\)?|\(index \d+\)|\(native\)|<anonymous>\)?)\s*$/;
 
 export function hasProviderCapacitySignal(value, { httpStatuses = [529], allowBare529 = true } = {}) {
   const text = String(value || '');
@@ -18,30 +19,39 @@ export function hasProviderCapacitySignal(value, { httpStatuses = [529], allowBa
 
 // Worker logs are JSONL for Codex and may be plain stderr for Claude/Gemini.
 // Examine the tail only so an earlier recovered turn does not control a later exit.
-export function hasTerminalProviderCapacitySignal(logText) {
+export function readTerminalProviderDiagnostic(logText) {
   const lines = String(logText || '').slice(-64 * 1024).split(/\r?\n/).slice(-100);
   const jsonl = lines.some((line) => { try { return typeof JSON.parse(line) === 'object'; } catch { return false; } });
   for (const line of lines.reverse()) {
-    if (!line.trim()) continue;
+    if (!line.trim() || STACK_FRAME_RE.test(line)) continue;
     let event;
     try { event = JSON.parse(line); } catch { event = null; }
     if (event && typeof event === 'object') {
       if (event.type === 'turn.failed' || event.type === 'error'
         || (event.type === 'result' && event.is_error === true)) {
-        const diagnostic = [event.message, typeof event.error === 'string' ? event.error : event.error?.message,
+        const text = [event.message, typeof event.error === 'string' ? event.error : event.error?.message,
           event.error?.code,
           event.error?.status == null ? null : `status ${event.error.status}`,
           event.status == null ? null : `status ${event.status}`,
           event.code == null ? null : `code ${event.code}`]
           .filter((value) => value !== undefined && value !== null).join(' ');
-        return hasProviderCapacitySignal(diagnostic, { httpStatuses: [429, 503, 529], allowBare529: false })
-          || /\b(?:at capacity|overloaded)\b/i.test(diagnostic);
+        return { text, structured: true };
       }
-      return false;
+      return null;
     } else {
       if (jsonl) continue;
-      return hasProviderCapacitySignal(line, { httpStatuses: [429, 503, 529], allowBare529: false });
+      return { text: line, structured: false };
     }
   }
-  return false;
+  return null;
+}
+
+export function isProviderCapacityDiagnostic({ text, structured }) {
+  return hasProviderCapacitySignal(text, { httpStatuses: [429, 503, 529], allowBare529: false })
+    || (structured && /\b(?:at capacity|overloaded)\b/i.test(text));
+}
+
+export function hasTerminalProviderCapacitySignal(logText) {
+  const diagnostic = readTerminalProviderDiagnostic(logText);
+  return diagnostic !== null && isProviderCapacityDiagnostic(diagnostic);
 }

@@ -77,7 +77,8 @@ const noopPreflight = async ({ model }) => (
 
 for (const [stderr, failureClass, state] of [
   ['provider overloaded\n[reviewer-stalled] no progress', 'reviewer-stalled', 'cancelled'],
-  ['[reviewer-stalled] no progress\nSelected model is at capacity.', 'provider-overloaded', 'failed'],
+  ['[reviewer-stalled] no progress\nSelected model is at capacity.\n    at fixture (fixture.mjs:1:1)', 'provider-overloaded', 'failed'],
+  ['[reviewer-stalled] no progress\nHTTP 429: quota exhausted.', 'quota-exhausted', 'failed'],
 ]) test(`reviewer child stall settles as ${state} with ${failureClass}`, async () => {
   const rootDir = makeRoot();
   try {

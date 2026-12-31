@@ -2,7 +2,7 @@ import { parseReviewerBudgetDeferral, REVIEWER_GITHUB_BUDGET_DEFERRED_EXIT_CODE,
 import { CLI_RESOLUTION_TRANSIENT_FAILURE_CLASS, isReviewCliResolutionFailure } from '../../../review-cli-resolver.mjs';
 import { PROGRESS_TIMEOUT_REASON_PREFIX } from '../../../reviewer-timeout-reason.mjs';
 import { REVIEWER_PROMPT_TOO_LARGE_EXIT_CODE, REVIEWER_CHUNK_BUDGET_EXCEEDED_EXIT_CODE, REPOSITORY_STATE_BUSY_EXIT_CODE } from '../../../reviewer-outcomes.mjs';
-import { hasProviderCapacitySignal, hasTerminalProviderCapacitySignal } from '../../../provider-capacity-signal.mjs';
+import { hasProviderCapacitySignal, isProviderCapacityDiagnostic, readTerminalProviderDiagnostic } from '../../../provider-capacity-signal.mjs';
 import {
   QUOTA_EXHAUSTED_FAILURE_CLASS,
   detectQuotaExhaustion,
@@ -54,7 +54,11 @@ function hasProviderOverloadedSignal(value) {
 }
 
 function classifyReviewerStall(stdout, stderr) {
-  return hasTerminalProviderCapacitySignal(stdout) || hasTerminalProviderCapacitySignal(stderr)
+  const diagnostics = [readTerminalProviderDiagnostic(stdout), readTerminalProviderDiagnostic(stderr)].filter(Boolean);
+  if (diagnostics.some(({ text }) => detectQuotaExhaustion(text, { providerDiagnostic: true }).isQuotaExhausted)) {
+    return QUOTA_EXHAUSTED_FAILURE_CLASS;
+  }
+  return diagnostics.some(isProviderCapacityDiagnostic)
     ? PROVIDER_OVERLOADED_FAILURE_CLASS
     : 'reviewer-stalled';
 }

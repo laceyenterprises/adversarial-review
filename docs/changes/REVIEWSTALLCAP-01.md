@@ -9,10 +9,14 @@ The proposal builds on the watchdog introduced in
 [REVIEWSTALL-01](../../src/adapters/reviewer-runtime/changes/REVIEWSTALL-01.md).
 
 REVIEWSTALLCAP-02 implements the reclassification at both CLI-direct
-classification sites. A stalled run with terminal provider capacity evidence
-in either captured stream is classified `provider-overloaded`. Other stalls
-remain `reviewer-stalled`. The existing overload settlement switches reviewer
-families after one capacity refusal on the same head:
+classification sites. Both read the terminal diagnostic in each captured
+stream, skipping trailing Node stack frames. If stderr is absent, they use
+the available classification text for that stream. Terminal hard quota
+evidence uses the existing `quota-exhausted` hold, including when the
+provider reports HTTP 429. Other terminal capacity evidence is classified
+`provider-overloaded`. Stalls without either signal remain `reviewer-stalled`.
+The existing overload settlement switches reviewer families after one capacity
+refusal on the same head:
 
 - `settleReviewerAttempt` in `src/reviewer-spawn-settle.mjs` records the failure
   with `recordCascadeFailure` and calls `markPendingUpstream`. The corresponding

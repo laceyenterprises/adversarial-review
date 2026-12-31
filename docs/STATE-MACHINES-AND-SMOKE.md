@@ -2681,10 +2681,11 @@ verified post timestamp later than the latest failure. A live recovery
 observation pairs the watcher's recovery log with the ordinary posted review
 record. See [reviewer outage handling](STATE-MACHINE.md) for the retry rules.
 
-A watchdog stall with terminal provider capacity evidence settles the runtime
-record as `failed` and enters the review row's existing overload backoff. A
-stall without that evidence settles the runtime record as `cancelled` and
-releases the claim through the existing stall path.
+A watchdog stall with terminal hard quota evidence settles the runtime record
+as `failed` and uses the existing quota hold. Other terminal provider capacity
+evidence settles the runtime record as `failed` and enters the existing overload
+backoff. A stall without either signal settles the runtime record as `cancelled`
+and releases the claim through the existing stall path.
 
 Known dead ends below are proposals, all **enforcement=missing**. Existing retry,
 heartbeat, stall-page and attempt caps are conditional recovery, not universal

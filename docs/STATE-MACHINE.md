@@ -306,8 +306,9 @@ and retry each tick. The legacy `expires_at` is a load-scaled waiting-notice
 threshold (900-second nominal), never a refusal deadline. After that threshold
 the queued notice shows the observed wait, including review-population retry
 backoff, pending bounce recovery, native merge custody, and an active drain
-that holds queued candidates. The watcher edits the notice when the rendered
-message changes and can replace a deleted comment on the next update.
+that holds queued candidates in an enabled reviewer pool. The watcher edits
+the notice when the rendered message changes and can replace a deleted comment
+on the next update.
 Head movement, terminal PR or exhausted ceilings
 produce `refused` intent and a visible explanation. Notice failures remain durable
 delivery debt. A positively unstarted runtime launch returns its own consumed intent

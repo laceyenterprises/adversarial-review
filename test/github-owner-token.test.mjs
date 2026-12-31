@@ -724,9 +724,14 @@ test('retrigger result failures page by class and retry failed alert delivery', 
   assert.equal(logs.length, 4);
 
   const failures = [
-    ...[new Error(' \n\t '), new Error(''), null, undefined, {}, { message: null }]
+    ...[new Error(' \n\t '), new Error(''), null, undefined, {}, { message: null }, { code: Infinity },
+      new AggregateError([null, { code: NaN }, new Error(' ')], '')]
       .map(failure => [failure, 'unknown error']),
     [Object.assign(new AggregateError([], ''), { code: 'ECONNREFUSED' }), 'ECONNREFUSED'],
+    [{ code: 503 }, '503'],
+    [new AggregateError([new Error(' '), new Error(' connection \n refused '), { code: 'EPIPE' }]), 'connection refused'],
+    [new AggregateError([null, { code: 'EPIPE' }]), 'EPIPE'],
+    [new AggregateError([new Error('inner failure')], 'outer failure'), 'outer failure'],
     ['alert sink unavailable', 'alert sink unavailable'],
   ];
   for (const [index, [failure, expected]] of failures.entries()) {

@@ -2,6 +2,12 @@ import { observeClosureWait, RETRIGGER_REVIEW_FAILURE_ALERT } from './ama/closur
 import { RETRIGGER_REVIEW_LABEL } from './follow-up-retrigger-review-label.mjs';
 import { redactPublicSafeText } from './adapters/comms/github-pr-comments/redaction.mjs';
 
+function alertFailureDetail(error) {
+  const code = error?.code;
+  return [error?.message, Number.isFinite(code) ? String(code) : code, error]
+    .find(value => typeof value === 'string' && value.trim());
+}
+
 export async function reportRetriggerReviewFailure({
   rootDir, repo, prNumber, headSha, error, result, deliverAlert, logger = console,
 }) {
@@ -28,8 +34,13 @@ export async function reportRetriggerReviewFailure({
       source: 'adversarial-watcher', severity: 'SEV2', dedupKey,
     }),
     onAlertFailure: error => {
-      const detail = [error?.message, error?.code, error]
-        .find(value => typeof value === 'string' && value.trim());
+      let detail = alertFailureDetail(error);
+      if (!detail && Array.isArray(error?.errors)) {
+        for (const cause of error.errors) {
+          detail = alertFailureDetail(cause);
+          if (detail) break;
+        }
+      }
       pageFailure = redactPublicSafeText(detail?.trim() || '', 200).replace(/\s+/g, ' ') || 'unknown error';
     },
   });

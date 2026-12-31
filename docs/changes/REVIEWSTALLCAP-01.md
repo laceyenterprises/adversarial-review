@@ -46,3 +46,11 @@ None.
   synthetic settlement probe. One Codex overload left `review_attempts` at
   zero and kept the backoff active. The selector chose Gemini and reported a
   failure count of two.
+
+## REVIEWSTALLCAP-03
+
+Always-on Gemini keeps an overdue review when the replaced reviewer is
+excluded or its same-head execution failures meet the existing fallback
+threshold. Previously, max-wait could send the review back to Codex after a
+capacity refusal. A healthy, eligible replacement still receives the spill.
+The poll admission tests cover all three cases with synthetic data.

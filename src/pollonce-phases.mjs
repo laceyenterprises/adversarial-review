@@ -86,6 +86,7 @@ import {
   describeCrossModelReviewWaiver,
   REVIEWER_ROUTE_BY_MODEL,
 
+  routeExcludesReviewer,
   routeSubject,
 } from './adapters/subject/github-pr/routing.mjs';
 import { observeHoldRelease, ensureHoldReleaseSchema, holdReleaseRoute, markHoldReleaseRouted } from './operator-hold-release.mjs';
@@ -274,6 +275,7 @@ import {
   resolveGeminiReviewerModeForWatcher,
   reviewPopulationRetryDecision,
   invalidateReviewerRouteCache,
+  reviewerExecFailureBlocksSpill,
   selectReviewerRouteForAttempt,
   shouldBypassPrimaryReviewerQuotaHold,
 } from './reviewer-route-selection.mjs';
@@ -2709,14 +2711,28 @@ async function runReviewSubjectPhases(entry, ctx) {
         const discoveryDepthEngaged = ['first-pass', 'rereview'].some(
           (kind) => firstPassSpilloverController?.depthPressure?.(kind)?.engaged,
         );
+        const excludedReviewerModels = route.excludedReviewerModels || [];
+        let fallbackWorkerClasses;
+        if (depthPressure?.reason === 'review-max-wait') {
+          const spillModel = route.geminiReviewerSelection?.replacedReviewerModel
+            || (reviewerAuthorClass === 'codex' ? 'claude' : 'codex');
+          const spillBlocked = routeExcludesReviewer(route, spillModel)
+            || reviewerExecFailureBlocksSpill({
+              cascadeState: readCascadeState(ROOT, { repo: repoPath, prNumber }),
+              currentRow: existing,
+              headSha: subject.headSha || subject.ref?.revisionRef || null,
+              reviewerModel: spillModel,
+            });
+          fallbackWorkerClasses = spillBlocked ? [] : [spillModel === 'claude' ? 'claude-code' : spillModel];
+        } else {
+          fallbackWorkerClasses = reviewWorkerClassFallback(process.env)
+            .filter((workerClass) => !excludedReviewerModels.includes(workerClass));
+        }
         const rwfDecision = await resolveReviewerWorkerClassWithFallback({
           reviewerRuntimeAdapter: domainReviewerRuntimeAdapter || reviewerRuntimeState.adapter,
           authorClass: reviewerAuthorClass,
           primary: primaryReviewerWorkerClass,
-          fallbackWorkerClasses: depthPressure?.reason === 'review-max-wait'
-            ? [route.geminiReviewerSelection?.replacedReviewerModel === 'claude' ? 'claude-code'
-              : route.geminiReviewerSelection?.replacedReviewerModel || (reviewerAuthorClass === 'codex' ? 'claude-code' : 'codex')]
-            : reviewWorkerClassFallback(process.env).filter((workerClass) => !(route.excludedReviewerModels || []).includes(workerClass)),
+          fallbackWorkerClasses,
           depthPressure,
           blockedClaudeWorkerClasses: blockedClaudeWorkerClasses(),
           blockedCodexCorporate: blockedCodexCorporate(),

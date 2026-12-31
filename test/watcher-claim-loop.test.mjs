@@ -2961,7 +2961,7 @@ test('REBASETRAILER-01: a non-closer rebase of a closer commit refreshes the rev
   assert.ok(gateInputs.every((input) => input?.suppressed !== true), output);
 });
 
-function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOutcome = null, stalePriority = false, ageSpill = false, lateAccountHold = false, rereviewAge = null, primaryClaude = false, accountEvidence = 'ready', pooledAccountStale = null, quotaProbeFailure = false, lateLaunchMode = null } = {}) {
+function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOutcome = null, stalePriority = false, ageSpill = false, lateAccountHold = false, rereviewAge = null, primaryClaude = false, accountEvidence = 'ready', pooledAccountStale = null, quotaProbeFailure = false, lateLaunchMode = null, codexSpill = null } = {}) {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-depth-discovery-'));
   try {
     const loaderPath = path.join(tmp, 'loader.mjs');
@@ -2978,6 +2978,11 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
         import { REVIEWER_ROUTE_BY_MODEL } from '${fileUrl('src', 'adapters', 'subject', 'github-pr', 'routing.mjs')}';
         export * from '${routeUrl}?actual';
         export function selectReviewerRouteForAttempt(args) {
+          if (${Boolean(codexSpill)}) {
+            const route = actual.selectReviewerRouteForAttempt(args);
+            if (${codexSpill === 'excluded'}) return { ...route, excludedReviewerModels: ['codex'] };
+            return route;
+          }
           if (${quotaProbeFailure}) return actual.selectReviewerRouteForAttempt(args);
           return { ...actual.selectReviewerRouteForAttempt(args), ...REVIEWER_ROUTE_BY_MODEL.${primaryClaude ? 'claude' : 'gemini'},
             timeoutFallback: { fromReviewerModel: 'codex', toReviewerModel: '${primaryClaude ? 'claude' : 'gemini'}',
@@ -2990,7 +2995,7 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
         export * from '${fallbackUrl}?actual';
         export async function resolveReviewerWorkerClassWithFallback(args) {
           return actual.resolveReviewerWorkerClassWithFallback({ ...args,
-            execFileImpl: async () => ({ stdout: ${JSON.stringify(JSON.stringify(primaryClaude
+            execFileImpl: async () => ({ stdout: ${JSON.stringify(JSON.stringify(codexSpill ? codexAccountFixture() : primaryClaude
               ? accountEvidence === 'missing' ? {} : claudeAccountFixture({ corpReady: accountEvidence !== 'held', primaryReady: accountEvidence !== 'held' })
               : lateAccountHold ? claudeAccountFixture() : fleetStatusWithClaudeAccountEvidence([
               { provider: 'google', authPath: 'oauth', state: 'ok' },
@@ -3164,14 +3169,27 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
         }
       `;
     }
-    const loader = buildLoaderSource().replace('  return nextLoad(url, context);', `
+    const baseLoader = buildLoaderSource(codexSpill ? {
+      cascadeRootDir: tmp,
+      subject101Overrides: { title: '[claude-code] Synthetic spill', builderClass: 'claude-code', authorRef: 'fixture-builder' },
+    } : {});
+    const fixtureRepo = baseLoader.match(/const REPO = '([^']+)'/)[1];
+    const synthetic = source => codexSpill ? source.replaceAll(fixtureRepo, 'example/adversarial-review') : source;
+    const loader = baseLoader.replace('  return nextLoad(url, context);', `
+      if (${Boolean(codexSpill)} && url === ${JSON.stringify(fileUrl('src', 'watcher.mjs'))}) {
+        const loaded = await nextLoad(url, context);
+        return { ...loaded, source: loaded.source.toString().replace(
+          "const config = JSON.parse(readFileSync(join(ROOT, 'config.json'), 'utf8'));",
+          "const config = JSON.parse(readFileSync(join(ROOT, 'config.json'), 'utf8')); config.org = 'example';"
+        ) };
+      }
       const source = new Map(${JSON.stringify(Object.entries(sources))}).get(url);
       if (source) return { format: 'module', shortCircuit: true, source };
       return nextLoad(url, context);
     `);
-    writeFileSync(loaderPath, loader);
+    writeFileSync(loaderPath, synthetic(loader));
     writeFileSync(registerPath, buildRegisterSource(loaderPath));
-    writeFileSync(runnerPath, buildRunnerSource({
+    writeFileSync(runnerPath, synthetic(buildRunnerSource({
       expectPollError: drainOutcome === 'throw',
       freshHeads: stalePriority ? { 998: 'old-head' } : {},
       // Depth is memoized at discovery; model the already-queued production backlog.
@@ -3182,6 +3200,10 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
             .run('laceyenterprises/adversarial-review', '2026-05-15T12:00:00Z', '2026-05-15T12:01:00Z');
           db.prepare("UPDATE reviewed_prs SET rereview_requested_at = ?, head_wait_started_at = ?, revision_ref = 'sha-happy-101' WHERE pr_number = 101")
             .run(new Date(Date.now() - ${rereviewAge} * 1000).toISOString(), new Date(Date.now() - ${rereviewAge} * 1000).toISOString());
+        }
+        if (${codexSpill === 'overloaded'}) {
+          db.prepare("UPDATE reviewed_prs SET reviewer = 'codex', review_status = 'pending-upstream', reviewer_head_sha = revision_ref, failure_message = ?, infra_auto_recover_attempts = 1 WHERE pr_number = 101")
+            .run('[provider-overloaded] synthetic capacity refusal');
         }
         if (${stalePriority}) {
           const insert = db.prepare("INSERT INTO reviewed_prs (repo, pr_number, reviewed_at, reviewer, pr_state, review_status, review_attempts) VALUES (?, 999, ?, 'gemini', 'open', 'failed', 1)");
@@ -3194,10 +3216,14 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
         assert.equal(globalThis.__retainedWakeStore.matches({ repoPath: 'laceyenterprises/adversarial-review',
           prNumber: 998, headSha: 'old-head' }), true, 'unconfirmed absence must not delete durable priority');
       ` : '',
-    }));
+    })));
     const quotaFixtureEnv = installGhFixture(tmp);
+    if (codexSpill) {
+      const ghPath = path.join(tmp, 'gh');
+      writeFileSync(ghPath, synthetic(readFileSync(ghPath, 'utf8')));
+    }
     const configPath = path.join(tmp, 'gemini-always-on.yaml');
-    if (quotaProbeFailure) writeFileSync(configPath, 'version: 1\nreviewer:\n  gemini:\n    mode: always-on\n');
+    if (quotaProbeFailure || codexSpill) writeFileSync(configPath, 'version: 1\nreviewer:\n  gemini:\n    mode: always-on\n');
     if (primaryClaude && accountEvidence !== 'ready') {
       const payload = accountEvidence === 'missing' ? {} : claudeAccountFixture({ corpReady: false, primaryReady: false });
       writeQuotaHqFixture(quotaFixtureEnv.AGENT_OS_HQ_BIN, payload);
@@ -3207,6 +3233,12 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
         cwd: REPO_ROOT, encoding: 'utf8', timeout: 30000,
         env: fixtureEnv({ ...quotaFixtureEnv, GH_GEMINI_REVIEWER_TOKEN: 'fixture-gemini',
           GH_CLAUDE_REVIEWER_TOKEN: 'fixture-claude',
+          ...(codexSpill ? {
+            AGENT_OS_CONFIG_PATH: configPath,
+            ADVERSARIAL_REVIEW_STATE_DIR: tmp,
+            GH_CODEX_REVIEWER_TOKEN: 'fixture-codex',
+            AGENT_OS_REVIEWER_EXEC_FALLBACK_THRESHOLD: '2',
+          } : {}),
           ...(quotaProbeFailure ? {
             HQ_BIN: '/usr/bin/false',
             ADVERSARIAL_REVIEW_STATE_DIR: tmp,
@@ -3478,6 +3510,19 @@ test('REVIEWSPILL-01 production admission spills overdue requests before Gemini 
   assert.equal(spill.subjectContext.crossModelReviewWaived, false);
   assert.equal(summary.depthDiagnostics.report?.engagementSpilloverReviews, 2);
 });
+
+for (const [codexSpill, expected] of [['overloaded', 'gemini'], ['healthy', 'codex'], ['excluded', 'gemini']]) {
+  test(`Overdue Gemini re-review selects ${expected} with Codex spill target ${codexSpill}`, () => {
+    const { summary, output } = runDepthDiscoveryScenario({
+      codexSpill, depthEngaged: false, ageSpill: true, rereviewAge: 1200,
+    });
+    assert.match(output, /reviewer-preference .*#101 .*always-on-third-reviewer.*replaced reviewer=codex/);
+    const spawn = summary.reviewerSpawns.find(entry => entry.subjectContext.prNumber === 101);
+    assert.equal(spawn?.subjectContext.reviewerModel, expected, output);
+    assert.equal(/review-wait-spill .*pr=101 .*to=codex/.test(output), expected === 'codex', output);
+    assert.equal(summary.depthDiagnostics.spillCommits || 0, expected === 'codex' ? 1 : 0, output);
+  });
+}
 
 test('Overdue Gemini preference recovers from unreadable Claude spill quota through AFH', () => {
   const { summary, output } = runDepthDiscoveryScenario({ depthEngaged: false, ageSpill: true, quotaProbeFailure: true });

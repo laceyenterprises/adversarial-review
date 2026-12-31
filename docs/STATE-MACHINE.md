@@ -1065,10 +1065,12 @@ new PR
   `rereview_requested_at`. Gemini credential saturation compares this durable
   wait against 480 seconds for first-pass or 900 seconds for re-review; a spill
   logs `reason=review-max-wait` (depth-triggered spills retain
-  `reason=queue-depth-pressure`). Every past-bound PR can spill at its next
-  admission point, bounded by alternate reviewer and credential capacity rather
-  than the depth lever's per-tick spill count. Reservations and refunds remain;
-  age spills do not consume or replenish the pre-bound depth budget.
+  `reason=queue-depth-pressure`). The max-wait decision keeps the selected
+  reviewer if the spill target is excluded or reaches the execution-failure
+  fallback threshold for the same head and reviewer model. An eligible PR can
+  spill at its next admission point, subject to alternate reviewer and
+  credential capacity. Age spills use reservations and refunds independently
+  of the depth lever's per-tick budget.
   The existing max-wait environment overrides
   can set either bound to zero to disable it.
 - `malformed` is intentionally sticky.

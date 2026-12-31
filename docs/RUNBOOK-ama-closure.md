@@ -7564,8 +7564,10 @@ ordinary review dispatch, re-review handling and closure evaluation continue.
 The watcher warns per PR/head with the read reason using a process-local
 4096-entry LRU cache; evicted keys may warn again.
 The unknown result is retained in suppression, so it cannot certify a closer
-exemption as if tenure were absent. An available build launch without `tenureId` uses the
-existing untenured behavior.
+exemption as if tenure were absent. A stable opener with a canonical
+`interactive.<harness>.<pr>` launch ID for the PR uses the untenured behavior
+without a launch lookup. An available dispatched build launch without
+`tenureId` also uses the untenured behavior.
 When an exact-head completion identifies another stage of the same tenure,
 the reviewer also excludes that stage's harness family using the existing
 reviews-next-round family predicate. A completion without a launch ID, or a

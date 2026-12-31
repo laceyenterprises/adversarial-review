@@ -1,6 +1,7 @@
 import { readDaemonBuildIdentity } from './daemon-worker-identity.mjs';
 import { readDispatchLaunches, readWorkerObservation, prepareDispatchReadContext } from './dispatch-read-client.mjs';
 import { isCrossModelReviewWaived, normalizeBuilderClass, normalizeReviewerModel } from './adapters/subject/github-pr/routing.mjs';
+import { KNOWN_TAGS } from './adapters/subject/github-pr/title-tagging.mjs';
 import Database from 'better-sqlite3';
 import { join } from 'node:path';
 import { loadRoleConfig } from './role-config.mjs';
@@ -19,6 +20,15 @@ const TENURE_READ_ERRORS = new Set([
 export function tenureReadRefusal(error) {
   const code = TENURE_READ_ERRORS.has(error?.message) ? error.message : 'tenure-read-failed';
   return `tenure-evidence-unavailable:${code}`;
+}
+
+// Agent OS writes this identity for `hq pr sign` and `hq pr open --interactive-session`.
+export function isInteractivePrOpener(opener, prNumber) {
+  const launchId = opener?.launch_request_id;
+  const number = Number(prNumber);
+  if (typeof launchId !== 'string' || !Number.isSafeInteger(number) || number < 1) return false;
+  const [, harness] = launchId.split('.');
+  return KNOWN_TAGS.includes(harness) && launchId === `interactive.${harness}.${number}`;
 }
 
 // Read the stable PR opener, not the most recent remediation completion.
@@ -45,6 +55,7 @@ export async function readPrTenure({ repo, prNumber, env = process.env,
   }
   const opener = identity.rows?.[0];
   if (!opener?.launch_request_id) throw new Error('tenure-build-launch-missing');
+  if (isInteractivePrOpener(opener, prNumber)) return null;
   const launches = await readLaunchesImpl({ launch_request_ids: [opener.launch_request_id] },
     { ...options, env });
   const launch = launches?.ok && launches.rows?.find(row => row.launch_request_id === opener.launch_request_id);

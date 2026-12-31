@@ -47,8 +47,7 @@ record through the runtime owner before retrying, using the runbook's
 Preserve the corrupt bytes and every head's accounting; do not reset the file
 to bypass the hold. A new head requires its own
 ended-launch evidence.
-When an ended unregistered stop cannot write its retry record for the live
-head, `retry-record-unwritable` holds admission and issues a separate
+When an ended head-independent stop cannot write its retry record, `retry-record-unwritable` holds admission and issues a separate
 deduplicated closure-wait notice.
 `closure-budget-escalation` reads `launches[].launchRequestId` across heads and
 refunds each open series charge whose launch is listed (CLOSERRETRYREFUND-01:
@@ -60,9 +59,14 @@ Dispatch still reads historical `canonical-validation-deferred` launch outcomes
 for infrastructure refunds and per-head retry pacing. `sourcePublished: true`
 records launch-bound publication.
 
-Ended, audited `unregistered-stop-code` deferrals also write this receipt.
-Their `nextAttemptAt` uses the configured exponential delay starting at the
-first attempt. `surfaceAfterAttempts` still controls the once-per-head notice.
+Optional `prStop` records the latest head-independent stop series. It carries
+`owner`, `reason`, `stopCode` (the original code for `unregistered-stop-code`),
+`headSha`, `launchRequestId`, `attempt`, `lastAttemptAt`, `nextAttemptAt`,
+`deadline`, `surfaceAfterAttempts`, `surfacedAt`, and `reviewServiceRevision`.
+Backoff starts at attempt one. The threshold parks the PR and surfaces once
+per series. Per-head launch receipts continue to support refunds. A `prScoped`
+head entry delegates pacing to `prStop`. Older records without `prStop` remain
+readable and begin PR-wide counting on the next newly recorded stop.
 
 `reviewServiceRevision` (optional, CLOSERRETRYREFUND-01) is the service revision
 that recorded the entry's latest launch. When the running revision differs, the

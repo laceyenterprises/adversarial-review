@@ -2,6 +2,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fetchHammerPr, writeHammerFullReviews } from '../src/hammer-pr-read.mjs';
+import { LIVE_HEAD_CREDENTIAL_STOPS } from '../src/ama/hammer-stop-origin.mjs';
 import { loadAwareTimeoutMs } from '../src/load-aware-timeout.mjs';
 import { meteredExecFile, parseGhApiHttpEnvelope } from '../src/metered-gh.mjs';
 const [repo, prNumber, ...args] = process.argv.slice(2);
@@ -10,14 +11,17 @@ const fields = jsonIndex >= 0 ? args[jsonIndex + 1] : '';
 const jqIndex = args.indexOf('--jq');
 let liveHeadReadRoute;
 
+function httpStatus(error) {
+  return parseGhApiHttpEnvelope(error.stdout).status
+    ?? Number(/^gh: .*\(HTTP (\d{3})\)\s*$/m.exec(String(error.stderr || ''))?.[1]);
+}
+
 async function closeLiveHead() {
   liveHeadReadRoute = 'github-rest-hammer-reader';
   try {
     return await fetchHammerPr(repo, prNumber, { withChecks: false });
   } catch (error) {
-    const { status } = parseGhApiHttpEnvelope(error.stdout);
-    if (status !== 404 && !(status === undefined
-      && /^gh: Not Found \(HTTP 404\)\s*$/m.test(String(error.stderr || '').trim()))) throw error;
+    if (httpStatus(error) !== 404) throw error;
   }
   liveHeadReadRoute = 'github-rest-worker-credential';
   return fetchHammerPr(repo, prNumber, { withChecks: false, read: async path => {
@@ -44,7 +48,12 @@ try {
   }
 } catch (err) {
   if (liveHeadReadRoute) {
-    process.stdout.write(`${JSON.stringify({ liveHeadReadRoute })}\n`);
+    const credential = liveHeadReadRoute === 'github-rest-worker-credential' ? 'worker' : 'hammer';
+    const rateLimited = err.budgetDeferred === true || /rate limit/i.test(String(err.stderr || ''));
+    const reason = `live-head-${credential}-credential-${httpStatus(err)}`;
+    process.stdout.write(`${JSON.stringify({ liveHeadReadRoute,
+      ...(!rateLimited && LIVE_HEAD_CREDENTIAL_STOPS.has(reason) && { reason }),
+    })}\n`);
   }
   const message = err.budgetDeferred === true ? 'GitHub rate limit budget deferred' : err.stderr || err.message;
   process.stderr.write(`${message}\n`);

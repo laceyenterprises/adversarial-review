@@ -23,7 +23,7 @@ import { readLaunchWorldRefusal, worldRefusalLeaseOutcome } from './closer-head-
 import { refundCloserSelfError } from './hammer-retry-cap.mjs';
 import { CLOSER_INCONCLUSIVE_BACKOFF_REASON, CLOSER_INCONCLUSIVE_WAIT_CLASS, classifyCloserOutcome,
   auditedCloserHeadPark, closerInconclusiveNotice, closerInconclusiveRetryPolicy, evaluateCloserInconclusiveRetryGate,
-  markCloserInconclusiveRetrySurfaced, readCloserInconclusiveRetries, recordCloserInconclusiveRetry,
+  isPrScopedCloserStop, markCloserInconclusiveRetrySurfaced, readCloserInconclusiveRetries, recordCloserInconclusiveRetry,
 } from './closer-inconclusive-retry.mjs';
 import { repositoryObservationCache } from '../repository-state-cache.mjs';
 import { withRepositoryStateCycle } from '../repository-state-lock.mjs';
@@ -470,16 +470,16 @@ export function namedAmaNoDispatchReason(reason, reasons = []) {
 // INCONCLUSIVERETRY-01b: the watcher owns an inconclusive ended launch. Record
 // it, surface it once from attempt N on, and pace the next ordinary dispatch.
 async function ownInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, launchRequestId, reason,
-  currentHeadSha = headSha, sourcePublished = false, cfg, now, deliverAlertImpl, logger }) {
+  currentHeadSha = headSha, originalReason, sourcePublished = false, cfg, now, deliverAlertImpl, logger }) {
   if (Number.isFinite(now)) now = new Date(now).toISOString();
   try {
     const owned = recordCloserInconclusiveRetry(rootDir, { repo, prNumber }, { headSha, launchRequestId,
-      reason, now, sourcePublished, policy: closerInconclusiveRetryPolicy(cfg) });
+      reason, originalReason, now, sourcePublished, policy: closerInconclusiveRetryPolicy(cfg) });
     if (owned.recorded) logAmaCloserDispatchEvent(logger, 'ama_closer.inconclusive_owned_retry', {
       repo, prNumber, headSha, launchRequestId, ...owned.entry, launches: undefined });
     else if (owned.reason === 'retry-record-unreadable') {
       logger?.warn?.(`[ama-closer] ${owned.reason} for ${repo}#${prNumber} at ${headSha}`);
-      if (currentHeadSha === headSha) {
+      if (currentHeadSha === headSha || isPrScopedCloserStop(reason)) {
         try {
           await observeClosureWait({ rootDir, repo, prNumber, headSha, waitClass: 'retry-record-unreadable',
             reason: 'Closer retry record is unreadable. Preserve it and restore the validated retry record before retrying this head.',
@@ -495,7 +495,7 @@ async function ownInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, la
     }
   } catch (error) {
     logger?.warn?.(`[ama-closer] inconclusive retry record failed for ${repo}#${prNumber}: ${error?.message || error}`);
-    if (reason === UNREGISTERED_STOP_CODE && currentHeadSha === headSha) {
+    if (isPrScopedCloserStop(reason)) {
       try {
         await observeClosureWait({ rootDir, repo, prNumber, headSha, waitClass: 'retry-record-unwritable',
           reason: 'Closer retry record could not be written. Restore write access before retrying this head.',
@@ -509,8 +509,8 @@ async function ownInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, la
         needsOperator: true, reason: 'retry-record-unwritable' });
     }
   }
-  return currentHeadSha === headSha
-    ? gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, now, deliverAlertImpl, logger }) : null;
+  return currentHeadSha === headSha || isPrScopedCloserStop(reason)
+    ? gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha: currentHeadSha, now, deliverAlertImpl, logger }) : null;
 }
 
 // Refund an inconclusive launch's charge in full. Best effort: a missed refund
@@ -566,23 +566,29 @@ async function voidHostRestartLostCloser({ rootDir, hqRoot, repo, prNumber, reco
   }
 }
 
-async function gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, now, deliverAlertImpl, logger }) {
+async function gateInconclusiveCloserRetry({ rootDir, repo, prNumber, headSha, now, deliverAlertImpl, logger, prOnly = false }) {
   const identity = { repo, prNumber };
-  const { wait, retryAfterMs, entry } = evaluateCloserInconclusiveRetryGate(
+  const { wait, retryAfterMs, entry, parked } = evaluateCloserInconclusiveRetryGate(
     readCloserInconclusiveRetries(rootDir, identity), { headSha, now });
-  if (!entry) return null;
-  if (entry.reason !== UNREGISTERED_STOP_CODE && entry.attempt >= entry.surfaceAfterAttempts && !entry.surfacedAt) {
+  if (!entry || (prOnly && !entry.stopCode)) return null;
+  if ((parked || entry.reason !== UNREGISTERED_STOP_CODE && entry.attempt >= entry.surfaceAfterAttempts) && !entry.surfacedAt) {
+    const reason = parked
+      ? `Closer stopped ${entry.attempt} times on this PR (${entry.stopCode}). Restore access or repair the named stop, then re-drive the PR.`
+      : closerInconclusiveNotice({ entry });
     try {
-      await observeClosureWait({ rootDir, repo, prNumber, headSha, reason: closerInconclusiveNotice({ entry }),
-        waitClass: CLOSER_INCONCLUSIVE_WAIT_CLASS, immediate: true, now: Date.parse(now),
+      await observeClosureWait({ rootDir, repo, prNumber, headSha: parked ? entry.headSha : headSha, reason,
+        waitClass: parked ? `${CLOSER_INCONCLUSIVE_WAIT_CLASS}:${entry.launchRequestId}` : CLOSER_INCONCLUSIVE_WAIT_CLASS, immediate: true, now: Date.parse(now),
         pageImpl: message => deliverAlertImpl(message, { event: 'ama_closer.inconclusive_retry_surfaced',
-          payload: { repo, prNumber, headSha, owner: entry.owner, attempt: entry.attempt,
-            reason: entry.reason, nextAttemptAt: entry.nextAttemptAt } }) });
-      markCloserInconclusiveRetrySurfaced(rootDir, identity, { headSha, now });
+          payload: { repo, prNumber, headSha: parked ? entry.headSha : headSha, owner: entry.owner,
+            attempt: entry.attempt, reason: entry.reason, nextAttemptAt: entry.nextAttemptAt,
+            ...(parked && { stopCode: entry.stopCode }) } }) });
+      markCloserInconclusiveRetrySurfaced(rootDir, identity, { headSha, now, prStopLaunchId: parked ? entry.launchRequestId : null });
     } catch (error) {
       logger?.warn?.(`[ama-closer] inconclusive retry notice failed; retry next pass: ${error?.message || error}`);
     }
   }
+  if (parked) return noAmaDispatch({ dispatched: false, skipMergeAgent: true, needsOperator: true,
+    reason: 'closer-pr-stop-repeated' });
   if (!wait) return null;
   return noAmaDispatch({ dispatched: false, skipMergeAgent: true, recoveryWait: true,
     reason: CLOSER_INCONCLUSIVE_BACKOFF_REASON, retryAfterMs,
@@ -5841,8 +5847,9 @@ async function maybeDispatchAmaCloserAttempt({
   const reviewedHeadRecord = readAmaCloserDispatchRecord(rootDir, reviewedHeadDispatchIdentity);
   // HAMBG-02: reconcile this review series' newest hammer launch, not only the
   // record at the reviewed head. See selectNewerHammerLaunchRecord.
+  const prDispatchRecords = listAmaCloserDispatchRecordsForPr(rootDir, { repo, prNumber });
   const newerLaunchRecord = selectNewerHammerLaunchRecord(
-    listAmaCloserDispatchRecordsForPr(rootDir, { repo, prNumber }),
+    prDispatchRecords,
     { reviewedSha, reviewedHeadSha: dispatchRecordHeadSha, reviewedHeadRecord },
   );
   let existingDispatchIdentity = newerLaunchRecord
@@ -5932,9 +5939,11 @@ async function maybeDispatchAmaCloserAttempt({
   const queuedHead = prMetadata?.headSha;
   const sourceAttempt = existingRecordAudit?.attempts?.at(-1);
   const sourceRetryAudit = existingRecordAudit?.status === 'deferred'
-    && ['canonical-validation-deferred', UNREGISTERED_STOP_CODE].includes(sourceAttempt?.reason)
+    && (sourceAttempt?.reason === 'canonical-validation-deferred' || isPrScopedCloserStop(sourceAttempt?.reason))
     && sourceAttempt.launchRequestId === existingRecord?.launchRequestId ? existingRecordAudit : null;
-  const parkAudit = queuedParkAudit || sourceRetryAudit;
+  const preferSourceStop = sourceRetryAudit && isPrScopedCloserStop(sourceAttempt.reason)
+    && queuedParkAudit?.attempts?.at(-1)?.launchRequestId !== existingRecord.launchRequestId;
+  const parkAudit = preferSourceStop ? sourceRetryAudit : queuedParkAudit || sourceRetryAudit;
   const parkAttempt = parkAudit?.attempts?.at(-1);
   const parkReason = parkAttempt?.reason;
   const deferredPark = parkAudit?.status === 'deferred'
@@ -5952,11 +5961,28 @@ async function maybeDispatchAmaCloserAttempt({
       reason: 'current-head-ham-terminal-remediation-needs-operator', needsOperator: true });
   }
   let parkLedger = null;
+  // A new reviewed series can replace the dispatch owner before the watcher has
+  // observed the prior launch's stop. Reconcile that stop without adopting its lease.
+  const priorSeriesRecord = !existingRecord && isHammerWorkerClass(workerClass)
+    ? prDispatchRecords.filter(record => record.launchRequestId && record.headSha !== queuedHead)
+      .sort((a, b) => Date.parse(b.dispatchedAt) - Date.parse(a.dispatchedAt))[0] : null;
+  let priorSeriesStop = null;
+  if (priorSeriesRecord) {
+    try {
+      const audit = readAmaAuditEntry(hqRoot, repo, prNumber, priorSeriesRecord.headSha);
+      const attempt = audit?.attempts?.at(-1);
+      if (audit?.status === 'deferred' && attempt?.launchRequestId === priorSeriesRecord.launchRequestId
+        && isPrScopedCloserStop(attempt.reason)) priorSeriesStop = attempt;
+    } catch (error) {
+      logger?.warn?.(`[ama-closer] prior series audit unreadable for ${repo}#${prNumber}: ${error.message}`);
+    }
+  }
+  const readAbortRecord = infrastructureReadPark ? existingRecord : priorSeriesStop ? priorSeriesRecord : null;
   // A later authoritative cancellation/ownership loss must not borrow an
   // earlier read-abort refund. Unknown or live launch state keeps custody.
-  const infrastructureAbortProbe = infrastructureReadPark && existingRecord?.launchRequestId
+  const infrastructureAbortProbe = readAbortRecord?.launchRequestId
     ? await Promise.resolve().then(() => readLaunchRequestStatusImpl({
-      launchRequestId: existingRecord.launchRequestId, rootDir, hqRoot,
+      launchRequestId: readAbortRecord.launchRequestId, rootDir, hqRoot,
       ledgerTarget: dispatchContext.ledgerTarget, ledgerDbPath: dispatchContext.ledgerDbPath,
       env, signal, includeRetryChain: true,
     })).catch(() => ({ ok: false })) : null;
@@ -5965,8 +5991,16 @@ async function maybeDispatchAmaCloserAttempt({
     && (!infrastructureAbortProbe.row?.ticket_ref
       || isAmaHammerLaunchTicket(infrastructureAbortProbe.row.ticket_ref, prNumber))
     && ['succeeded', 'failed'].includes(infrastructureAbortProbe.row?.status);
+  if (priorSeriesStop && endedReadAbort) {
+    const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
+      headSha: priorSeriesRecord.headSha, currentHeadSha: queuedHead,
+      launchRequestId: priorSeriesRecord.launchRequestId, reason: priorSeriesStop.reason,
+      originalReason: priorSeriesStop.originalReason, cfg, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
+    if (backoff) return backoff;
+  }
   const validationPark = parkReason === 'canonical-validation-deferred';
-  const pacedReadPark = validationPark || parkReason === UNREGISTERED_STOP_CODE;
+  const prScopedStop = isPrScopedCloserStop(parkReason);
+  const pacedReadPark = validationPark || prScopedStop;
   let pacedRetryHead = existingRecord?.headSha;
   // A live-head audit can describe an unpushed repair. Move its retry only
   // when the ended run also recorded publication of that exact head.
@@ -6023,11 +6057,12 @@ async function maybeDispatchAmaCloserAttempt({
     });
     // The read-abort fast path bypasses ordinary ended-launch accounting.
     // Record deferred validation and unknown stops with the retry owner here.
-    if ((parkLedger && validationPark) || parkReason === UNREGISTERED_STOP_CODE) {
+    if ((parkLedger && validationPark) || prScopedStop) {
       const backoff = await ownInconclusiveCloserRetry({ rootDir, repo, prNumber,
         headSha: pacedRetryHead, currentHeadSha: queuedHead,
         sourcePublished: pacedRetryHead !== existingRecord.headSha, launchRequestId: existingRecord.launchRequestId,
-        reason: parkReason, cfg, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
+        reason: parkReason, originalReason: parkAttempt.originalReason, cfg,
+        now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
       if (backoff) {
         finalizeAmaCloserLeaseBestEffort({ rootDir, leaseIdentity: existingRecordLeaseIdentity,
           terminalOutcome: `retryable-${parkReason}`, launchRequestId: existingRecord.launchRequestId,
@@ -7838,11 +7873,14 @@ async function maybeDispatchAmaCloserAttempt({
     env, signal, now: dispatchContext.dispatchedAt, readExecutionVerdictsImpl, ...options,
   });
   let usingLifetimeRearm = false;
+  if (isHammerWorkerClass(workerClass)) {
+    const inconclusiveBackoff = await gateInconclusiveCloserRetry({ rootDir, repo, prNumber,
+      headSha: prMetadata.headSha, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger,
+      prOnly: ownerProofRecovery });
+    if (inconclusiveBackoff) return inconclusiveBackoff;
+  }
   if (isHammerWorkerClass(workerClass) && !ownerProofRecovery) {
     let hammerRetryLedger = readHammerRetryCapLedger(rootDir, hammerCapIdentity);
-    const inconclusiveBackoff = await gateInconclusiveCloserRetry({ rootDir, repo, prNumber,
-      headSha: prMetadata.headSha, now: dispatchContext.dispatchedAt, deliverAlertImpl, logger });
-    if (inconclusiveBackoff) return inconclusiveBackoff;
     const hammerLifetimeDispatchCeiling = normalizeHammerLifetimeDispatchCeiling(
       cfg?.hammerLifetimeDispatchCeiling,
     );

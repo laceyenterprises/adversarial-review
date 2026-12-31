@@ -6335,13 +6335,22 @@ class. An inconclusive outcome:
 Attempts below N retry on the next pass. From attempt N the delay doubles from
 the base up to the max, and one notice goes through the existing closure-wait
 page (`class=closer-inconclusive`, event `ama_closer.inconclusive_retry_surfaced`).
-An audited `unregistered-stop-code` enters this same owner from the ended
-infrastructure read-abort path, with backoff starting on the first attempt.
-It skips the closure-wait notice and uses the existing alert deduplicated by
-code and UTC day.
-Two distinct launches reporting the same original code on one PR head park it
-as `unregistered-stop-code-repeated`. Diagnostic suffixes do not change the
-code. A new head permits a fresh retry. For the hammer edit pre-check, a
+Audited `unregistered-stop-code` deferrals with the same original code and
+registered `live-head-*-credential-*` deferrals use one counter per PR. The
+watcher strips diagnostic suffixes, counts each ended launch once, and starts
+exponential backoff at attempt one. At N, the watcher sends one notice through
+the same closure-wait path and returns `closer-pr-stop-repeated`, even if the
+PR head moves. A different observed stop starts a new series. A new
+review-service revision releases the hold and the next stop starts at one.
+
+For an operator re-drive after restoring credential access or fixing the named
+stop, coordinate with the watcher owner to atomically remove only `prStop` from
+the validated retry record while its writer is quiescent. Preserve `heads` for
+launch deduplication and refund accounting. `live-head-worker-credential-404`
+names the worker credential used by the fallback live-head read. The daily
+unregistered-code registry alert remains available for code registration work.
+
+For the hammer edit pre-check, a
 direct review connection refusal falls back to the closer's metered `gh api`
 route when the launcher supplied an HTTPS proxy and the profile is not `full`.
 If the review read still ends in a connect refusal, the helper reports

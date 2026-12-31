@@ -28,7 +28,8 @@ function auditFaultStop(attempts, launchRequestId) {
   const own = attempts.filter(attempt => attempt?.launchRequestId === launchRequestId);
   if (!own.length || own.some(attempt => attempt.outcome === 'succeeded')) return null;
   const stops = own.filter(attempt => typeof attempt.reason === 'string' && attempt.reason.trim());
-  const classes = stops.map(attempt => ({ ...classifyCloserOutcome({ reason: attempt.reason }), startedAt: attempt.startedAt }));
+  const classes = stops.map(attempt => ({ ...classifyCloserOutcome({ reason: attempt.reason }),
+    startedAt: attempt.startedAt, originalReason: attempt.originalReason }));
   return classes.length && classes.every(value => value.kind === 'inconclusive') ? classes.at(-1) : null;
 }
 
@@ -80,7 +81,7 @@ export function refundInconclusiveExhaustion({ rootDir, repo, prNumber, headSha 
     const retryAt = Math.min(replayMs, Number.isFinite(lastAttempt) ? Math.max(lastAttempt, anchor) : anchor);
     try {
       const record = recordRetryImpl(rootDir, identity, { headSha: charge.headSha, launchRequestId: charge.launchRequestId,
-        reason: stop.reason, now: new Date(retryAt).toISOString() });
+        reason: stop.reason, originalReason: stop.originalReason, now: new Date(retryAt).toISOString() });
       const recordedAt = Date.parse(record?.entry?.lastAttemptAt);
       if (Number.isFinite(recordedAt)) lastAttemptByHead.set(charge.headSha, recordedAt);
     } catch { /* Pacing is best effort; the refund below is still owed. */ }

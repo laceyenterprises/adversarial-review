@@ -506,7 +506,8 @@ exit 1
     const success = (workerStatus ?? primaryStatus) === 200;
     assert.equal(result.status, success ? 0 : 1, result.stderr);
     assert.equal(result.closeResult.liveHeadReadRoute, route);
-    assert.equal(result.closeResult.outcome, success ? 'merged' : 'starting-pr-state-unavailable');
+    assert.equal(result.closeResult.outcome, success ? 'merged'
+      : `live-head-${workerStatus === null ? 'hammer' : 'worker'}-credential-${workerStatus ?? primaryStatus}`);
     assert.equal(readFileSync(calls, 'utf8'), workerStatus === null ? 'hammer\n' : 'hammer\nworker\n');
     if (!success) {
       assert.ok(result.stderr.includes(`HAM helper failure reason=close-live-head-failed route=${route}`), result.stderr);

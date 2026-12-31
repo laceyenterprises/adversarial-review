@@ -1,0 +1,39 @@
+# Reviewer capacity refusals during stalls
+
+## Summary
+
+A synthetic Codex JSONL tail ending with a reconnect-at-capacity error
+reproduced `reviewer-stalled` at both CLI-direct classification sites. The
+existing `hasTerminalProviderCapacitySignal` already recognizes that event.
+The proposal builds on the watchdog introduced in
+[REVIEWSTALL-01](../../src/adapters/reviewer-runtime/changes/REVIEWSTALL-01.md).
+
+The proposed reclassification is deferred because the default execution
+fallback can switch reviewer families after a single `provider-overloaded`
+failure:
+
+- `settleReviewerAttempt` in `src/reviewer-spawn-settle.mjs` records the failure
+  with `recordCascadeFailure` and calls `markPendingUpstream`. The corresponding
+  SQL in `src/review-state-db.mjs` increments `infra_auto_recover_attempts` and
+  leaves `review_attempts` untouched.
+- `shouldBackoffReviewerSpawn` in `src/reviewer-cascade.mjs` honors the recorded
+  retry window for the PR, including when the watcher selects an alternate.
+- `reviewerExecFailureSignal` in `src/reviewer-route-selection.mjs` considers
+  both the recorded overload count and a row-derived count of
+  `infra_auto_recover_attempts + 1`. After one overload those counts are one
+  and two, respectively. The higher count meets the default threshold of two
+  on the same head and reviewer family.
+
+## Interface changes
+
+None.
+
+## Verification
+
+- `node --test test/reviewer-stall.test.mjs` with a temporary capacity-tail
+  assertion reproduced the baseline failure. It expected `provider-overloaded`
+  and received `reviewer-stalled`.
+- `node --test test/watcher-cascade-resilience.test.mjs` passed with a temporary
+  synthetic settlement probe. One Codex overload left `review_attempts` at
+  zero and kept the backoff active. The selector chose Gemini and reported a
+  failure count of two.

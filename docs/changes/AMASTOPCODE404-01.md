@@ -22,6 +22,8 @@ while rate-limited HTTP 403 responses stay on the read-failure path.
 
 Offline fixtures exercise cross-head admission, stop-code changes, revision
 release, per-head backoff, and credential stop registration and emission.
+The hammer retry-cap fixture also verifies that credential stops pace same-head
+retries at five and ten minutes while refunding the ended launches.
 
 - `npm run lint` completed with zero errors.
 - `npm run typecheck:contracts` passed, including the state projection check.

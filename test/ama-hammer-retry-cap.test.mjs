@@ -1,6 +1,6 @@
 import './helpers/rate-limit-state-isolation.mjs';
 import { HAMMER_RETRYABLE_READ_OUTCOMES, hammerPhaseAttempt } from '../src/ama/hammer-phase-outcome.mjs';
-import { UNREGISTERED_STOP_CODE } from '../src/ama/hammer-stop-origin.mjs';
+import { isPrScopedCloserStop } from '../src/ama/closer-inconclusive-retry.mjs';
 import fsExt from 'fs-ext';
 import { openSync, closeSync } from 'node:fs';
 import { maybeDispatchAmaClosureFor } from '../src/ama-closure-orchestration.mjs';
@@ -528,10 +528,11 @@ for (const reason of HAMMER_RETRYABLE_READ_OUTCOMES) {
         attempt: hammerPhaseAttempt({ outcome: 'failed-without-merge', reason, launchRequestId: endedLaunch }),
         now: at(observedAt - 1) });
       let result = await run(at(observedAt));
-      if (reason === UNREGISTERED_STOP_CODE) {
+      if (isPrScopedCloserStop(reason)) {
         const delayMinutes = i === 1 ? 5 : 10;
         assert.equal(result.reason, 'closer-inconclusive-retry-backoff', JSON.stringify(result));
         assert.equal(result.retryAfterMs, delayMinutes * 60_000);
+        assert.equal(result.ownedRetry.attempt, i);
         const refunded = readHammerRetryCapLedger(rootDir, identity);
         assert.equal(refunded.attemptCount, 0);
         assert.equal(refunded.targetAttemptCount, 0);

@@ -256,6 +256,7 @@ test('a new triage obligation resets retry exhaustion from an older transition',
 
 test('idempotently re-queueing the same triage obligation preserves retry state', async () => {
   await withTempRoot(async (root) => {
+    const attemptAt = '2026-09-07T05:30:00.000Z';
     queuePendingTriageSync(root, {
       repo: MERGED_ROW.repo,
       prNumber: MERGED_ROW.pr_number,
@@ -270,6 +271,7 @@ test('idempotently re-queueing the same triage obligation preserves retry state'
       operatorSurface: { syncTriageStatus: async () => { throw new Error('502'); } },
       buildSubjectRef: (record) => record,
       logger: { error() {} },
+      now: () => new Date(attemptAt),
       maxAttempts: 12,
     });
 
@@ -284,7 +286,7 @@ test('idempotently re-queueing the same triage obligation preserves retry state'
 
     const { record } = listPendingTriageSyncs(root)[0];
     assert.equal(record.attempts, 1);
-    assert.match(record.lastAttemptAt, /^2026-/);
+    assert.equal(record.lastAttemptAt, attemptAt);
     assert.equal(record.lastError.message, '502');
   });
 });

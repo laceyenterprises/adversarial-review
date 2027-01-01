@@ -1087,7 +1087,9 @@ fences charged release. See the [release contract](data-model/review-findings.md
 
 Initial preparation for a declared knowledge-base repository requires one
 policy-permitted `KB-Source-Agent` across non-merge commits through each
-recorded reviewed head. The existing same-branch publisher uses the verified
+recorded reviewed head. When a head is absent from the PR commit list, the
+collector checks its ancestry against the PR base. Unavailable or incomplete
+ancestry keeps the batch held for recheck. The existing same-branch publisher uses the verified
 agent retained on the batch. Missing, conflicting or disallowed attribution records
 `batch-kb-source-agent-unattributable`. An uninterrupted commit-read outage
 becomes a visible hold after the configured timeout and preserves the dispatch

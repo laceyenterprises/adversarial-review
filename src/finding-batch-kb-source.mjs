@@ -61,8 +61,9 @@ function commitSourceAgent(message) {
   return values.length === 1 && values[0] ? values[0] : null;
 }
 
-async function readCommitLines(read, endpoint, selector) {
-  const fields = '{sha, parents: [.parents[].sha], commit: {message: .commit.message}}';
+const commitFields = '{sha, parents: [.parents[].sha], commit: {message: .commit.message}}';
+
+async function readCommitLines(read, endpoint, selector, fields = commitFields) {
   const stdout = await read(endpoint, '--paginate', '--jq', `${selector} | ${fields} | @json`);
   const commits = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   if (!commits.every(commit => isCommitSha(commit?.sha)
@@ -74,13 +75,13 @@ async function readCommitLines(read, endpoint, selector) {
   return commits;
 }
 
-async function readPrCommits(read, repo, prNumber, heads) {
+async function readPrCommits(read, repo, prNumber, heads, readPr) {
   const pr = `repos/${repo}/pulls/${prNumber}`;
   const commits = await readCommitLines(read, `${pr}/commits?per_page=100`, '.[]');
   const listed = new Set(commits.map(commit => commit.sha.toLowerCase()));
   if (commits.length < 250 || [...heads].every(head => listed.has(head))) return commits;
 
-  const { base, head } = JSON.parse(await read(pr));
+  const { base, head } = await readPr();
   if (!isCommitSha(base?.sha) || !isCommitSha(head?.sha)) throw Error('malformed pull request refs');
   const expanded = await readCommitLines(read,
     `repos/${repo}/compare/${base.sha}...${head.sha}?per_page=100`, '.commits[]');
@@ -90,6 +91,18 @@ async function readPrCommits(read, repo, prNumber, heads) {
     throw Error('comparison does not extend the pull request commit listing');
   }
   return expanded;
+}
+
+async function readReviewedCommits(read, repo, readPr, reviewedHead) {
+  const { base } = await readPr();
+  if (!isCommitSha(base?.sha)) throw Error('malformed pull request base');
+  const commits = await readCommitLines(read, `repos/${repo}/compare/${base.sha}...${reviewedHead}?per_page=100`,
+    '.total_commits as $total | .commits[]', `${commitFields} + {total: $total}`);
+  if (commits.at(-1)?.sha.toLowerCase() !== reviewedHead
+    || !commits.every(commit => commit.total === commits.length && commit.parents?.every(isCommitSha))) {
+    throw Error('incomplete or malformed reviewed head comparison');
+  }
+  return commits;
 }
 
 export async function findingBatchKbSource({ policy, repo, sources, env, execFileImpl, signal, logger }) {
@@ -109,19 +122,28 @@ export async function findingBatchKbSource({ policy, repo, sources, env, execFil
 
   let agent;
   for (const [prNumber, reviewedHeads] of heads) {
+    let pr;
+    const readPr = async () => pr ??= JSON.parse(await read(`repos/${repo}/pulls/${prNumber}`));
     let commits;
     try {
-      commits = await readPrCommits(read, repo, prNumber, reviewedHeads);
+      commits = await readPrCommits(read, repo, prNumber, reviewedHeads, readPr);
     } catch {
       return { deferred: `source PR #${prNumber} commit read unavailable or malformed` };
     }
     const positions = new Map(commits.map((commit, index) => [commit.sha.toLowerCase(), index]));
-    const reviewedPositions = [...reviewedHeads].map(head => positions.get(head));
-    if (reviewedPositions.includes(undefined)) {
+    const reviewedIndex = Math.max(-1, ...[...reviewedHeads].map(head => positions.get(head) ?? -1));
+    const selected = new Map(commits.slice(0, reviewedIndex + 1).map(commit => [commit.sha.toLowerCase(), commit]));
+    try {
+      for (const head of reviewedHeads) {
+        if (positions.has(head)) continue;
+        for (const commit of await readReviewedCommits(read, repo, readPr, head)) {
+          selected.set(commit.sha.toLowerCase(), commit);
+        }
+      }
+    } catch {
       return { detail: `source PR #${prNumber} commits do not match the reviewed head`, recheck: true };
     }
-    const reviewedIndex = reviewedPositions.reduce((latest, index) => Math.max(latest, index), 0);
-    const reviewedCommits = commits.slice(0, reviewedIndex + 1).filter(commit => !(commit.parents?.length > 1));
+    const reviewedCommits = [...selected.values()].filter(commit => !(commit.parents?.length > 1));
     if (!reviewedCommits.length) return { detail: `source PR #${prNumber} has no reviewed non-merge commits` };
     const attributed = reviewedCommits.map(commit => ({ sha: commit.sha,
       source: commitSourceAgent(commit.commit.message) }));

@@ -641,7 +641,7 @@ async function recoverMissingCiWithinRepositoryState({ rootDir, repo, prNumber, 
   if ((missingCiVerdicts.get(verdictKey) ?? 0) > nowMs) return none('deferred');
 
   const identity = `missing-ci:${repo.toLowerCase()}:${headSha}`;
-  const prior = readReservation(reservationPath(rootDir, identity));
+  const prior = missingCiCloseReservation(rootDir, repo, headSha);
   if (prior?.state === 'close-unconfirmed') return none('close-unconfirmed');
   const recover = async () => {
     const reservation = reserve(rootDir, identity, { prNumber, state: 'reserved' });
@@ -809,6 +809,13 @@ export async function recoverInfrastructureChecks(args = {}, ...rest) {
 export async function recoverCancelledChecks(args = {}, ...rest) {
   return withRepositoryStateCycle(args.rootDir, () =>
     recoverCancelledChecksWithinRepositoryState(canonicalRepositoryArguments(args.rootDir, args), ...rest));
+}
+
+// Share the recovery owner's reservation lookup, including legacy file migration.
+export function missingCiCloseReservation(rootDir, repo, headSha) {
+  const canonical = resolveRepositoryName(rootDir, repo);
+  const identity = `missing-ci:${canonical.toLowerCase()}:${headSha}`;
+  return readReservation(reservationPath(rootDir, identity));
 }
 
 export async function recoverMissingCi(args = {}, ...rest) {

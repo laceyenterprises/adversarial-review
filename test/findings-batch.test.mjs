@@ -8,9 +8,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { resetLoadAwareTimeoutCachesForTesting } from '../src/load-aware-timeout.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import fsExt from 'fs-ext';
 import { openReviewStateDb, ensureReviewStateSchema } from '../src/review-state.mjs';
 import { beginReviewerPass } from '../src/reviewer-pass-tokens.mjs';
 import { updateReviewerPassBodyCapture } from '../src/review-body-capture.mjs';
@@ -978,7 +979,7 @@ test('FINDINGSBATCH-01 default PR reader collects merged evidence through gh and
     execFileImpl: async (bin, args, opts) => {
       reads++;
       assert.equal(bin, 'gh');
-      assert.deepEqual(args, ['pr', 'view', '8', '--repo', repo, '--json', 'state,mergedAt,body,headRefOid']);
+      assert.deepEqual(args, ['pr', 'view', '8', '--repo', repo, '--json', 'state,mergedAt,closedAt,body,headRefOid']);
       assert.equal(opts.env.GH_TOKEN, env.GH_TOKEN);
       assert.equal(opts.timeout, 15_000);
       if (response instanceof Error) throw response;
@@ -1539,8 +1540,10 @@ test('legacy recovery releases on definitive evidence through the ordinary custo
       }
       await f.run({ now: reason === 'batch-preparation-failed' ? fixtureNow : fixtureNow + 86400001,
         fetchPr: async () => { throw Error('GraphQL: Could not resolve to a PullRequest with the number of 81. (repository.pullRequest)'); } });
+      const releaseReason = reason === 'Unexpected end of JSON input'
+        ? `batch-succeeded-with-open-findings: ${f.batch.batch_id} (1 open findings)` : reason;
       assert.deepEqual(f.db.prepare('SELECT error,release_reason FROM finding_batches').get(),
-        { error: reason, release_reason: reason });
+        { error: reason, release_reason: releaseReason });
       assert.deepEqual(f.db.prepare('SELECT batch_id,batch_attempts FROM finding_backlog').get(),
         { batch_id: null, batch_attempts: 1 });
       assert.equal(f.dispatches.length, 1);
@@ -1666,7 +1669,7 @@ test('marked branch PR recovery survives a lost artifact rewrite without a live 
   });
 });
 
-test('permanent GitHub read failures remain visible and release aged terminal batches', async t => {
+test('permanent GitHub read failures remain visible and only branch reads allow aged release', async t => {
   for (const boundary of ['numbered PR', 'branch PR']) {
     for (const detail of ['HTTP 401 Bad credentials', 'HTTP 403 Forbidden', 'repository not found', 'Unexpected token in JSON']) {
       await t.test(`${boundary}: ${detail}`, async t => {
@@ -1677,8 +1680,12 @@ test('permanent GitHub read failures remain visible and release aged terminal ba
         await f.run(options);
         assert.equal(f.db.prepare('SELECT error FROM finding_batches').get().error, detail);
         await f.run({ ...options, now: fixtureNow + 86400001 });
-        assert.ok(f.db.prepare('SELECT released_at FROM finding_batches').get().released_at);
-        assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 1);
+        assert.equal(Boolean(f.db.prepare('SELECT released_at FROM finding_batches').get().released_at), boundary === 'branch PR');
+        assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, boundary === 'branch PR' ? 1 : 0);
+        if (boundary === 'numbered PR') {
+          assert.equal(JSON.parse(f.db.prepare('SELECT hold_json FROM finding_batches').get().hold_json).reason,
+            'batch-result-pr-unreadable');
+        }
       });
     }
   }
@@ -2221,7 +2228,7 @@ test('FINDINGSSHAPE-01 valid unmerged publication clears stale errors without se
     await f.run();
     assert.equal(f.db.prepare('SELECT error FROM finding_batches').get().error, 'batch-pr-evidence-mismatch');
     f.publication.prs = [{ ...f.pr, state }];
-    await f.run({ fetchPr: async () => ({ ...f.pr, state }) });
+    await f.run({ fetchPr: async () => ({ ...f.pr, state, closedAt: new Date(fixtureNow).toISOString() }) });
     const stored = f.db.prepare('SELECT * FROM finding_batches').get();
     assert.equal(stored.error, null);
     assert.equal(stored.completed_at, null);
@@ -2544,8 +2551,10 @@ test('FINDINGSSHAPE-01 hourly collection publishes a prepared batch without a ne
   rmSync(f.outputPath);
   const ticker = createFindingBatchTicker(f.options);
   const now = Date.parse('2026-01-02T01:00:00Z');
+  f.launches[0].status = 'running';
   await ticker.tick(now);
   writeFileSync(f.outputPath, JSON.stringify(f.result));
+  f.launches[0].status = 'succeeded';
   await ticker.tick(now + 3600000);
   assert.equal(f.dispatches.length, 2);
   assert.equal(f.db.prepare('SELECT count(*) n FROM finding_batches').get().n, 1);
@@ -3147,4 +3156,142 @@ test('FINDINGSCONTINUE-01 decision-blocked and canceled source handoffs are unch
     assert.equal(f.handoffs.length, 1);
     assert.equal(f.dispatches.length, 2);
   });
+});
+
+test('closed result PR releases once after a succeeded continuation and publisher', async t => {
+  const f = await continuationFixture(t);
+  await f.go();
+  const publisher = f.launches.at(-1);
+  writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+  let reads = 0;
+  const fetchPr = async () => { reads++; return { ...f.pr, state: 'CLOSED', closedAt: new Date(fixtureNow).toISOString() }; };
+  for (const status of ['running', 'blocked_needs_decision', 'unrecognized']) {
+    publisher.status = status;
+    await f.go({ fetchPr });
+    assert.equal(f.get().released_at, null, status);
+  }
+  publisher.status = 'succeeded';
+  await f.go({ fetchPr, readLaunches: async () => ({ ok: false }) });
+  assert.equal(f.get().released_at, null);
+  for (const pr of [f.pr, { ...f.pr, state: null }]) {
+    await f.go({ fetchPr: async () => pr });
+    assert.equal(f.get().released_at, null);
+  }
+  const lock = openSync(join(dirname(f.outputPath), 'publish.lock'), 'a');
+  try {
+    fsExt.flockSync(lock, 'exnb');
+    await f.go({ fetchPr });
+    assert.equal(f.get().released_at, null);
+  } finally { closeSync(lock); }
+  assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+  await f.go({ fetchPr });
+  assert.equal(f.get().released_at, null);
+  const observation = JSON.parse(readFileSync(join(dirname(f.outputPath), 'closed-pr-observation.json'), 'utf8'));
+  assert.ok(observation.observedAt >= fixtureNow);
+  const readsBeforeConfirmation = reads;
+  await f.go({ fetchPr, now: observation.observedAt + 60_000 });
+  assert.equal(reads - readsBeforeConfirmation, 2);
+  assert.ok(f.get().released_at);
+  assert.equal(f.get().completed_at, null);
+  assert.match(f.get().release_reason, new RegExp(`#${f.pr.number}\\b`));
+  const readsAtRelease = reads;
+  await f.go({ fetchPr });
+  assert.equal(reads, readsAtRelease);
+  assert.deepEqual(f.db.prepare('SELECT batch_id,batch_attempts,outcome FROM finding_backlog').get(),
+    { batch_id: null, batch_attempts: 1, outcome: null });
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM finding_batch_releases').get().n, 1);
+});
+
+test('a reopened result PR retains the batch and a new close gets its own grace period', async t => {
+  const f = await publicationFixture(t);
+  writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+  const closed = { ...f.pr, state: 'CLOSED', closedAt: new Date(fixtureNow).toISOString() };
+  await f.run({ fetchPr: async () => closed });
+  let reads = 0;
+  await f.run({ now: fixtureNow + 65_000, fetchPr: async () => ++reads === 1 ? closed : f.pr });
+  assert.equal(reads, 2);
+  const reclosed = { ...closed, closedAt: new Date(fixtureNow + 65_000).toISOString() };
+  await f.run({ now: fixtureNow + 70_000, fetchPr: async () => reclosed });
+  assert.equal(f.db.prepare('SELECT released_at FROM finding_batches').get().released_at, null);
+  assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+});
+
+test('missing-CI reservations retain a closed result PR after grace and timeout', async t => {
+  for (const [scenario, receipt] of Object.entries({
+    'interrupted close': { state: 'reserved' },
+    'failed reopen': { state: 'reserved', closedAt: new Date(fixtureNow).toISOString() },
+    'unconfirmed close': { state: 'close-unconfirmed' },
+  })) await t.test(scenario, async t => {
+    const f = await publicationFixture(t);
+    writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+    const fetchPr = async () => ({ ...f.pr, state: 'CLOSED', closedAt: new Date(fixtureNow).toISOString() });
+    await f.run({ fetchPr });
+    const dir = join(f.rootDir, 'data', 'ci-recovery');
+    const key = createHash('sha256').update(`missing-ci:${repo}:${head}`).digest('hex');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ prNumber: f.pr.number, ...receipt }));
+    await f.run({ fetchPr, now: fixtureNow + DAY + 1 });
+    const row = f.db.prepare('SELECT released_at,hold_json FROM finding_batches').get();
+    assert.equal(row.released_at, null);
+    assert.equal(JSON.parse(row.hold_json).reason, 'batch-result-pr-ci-recovery-retained');
+    assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+  });
+});
+
+test('an overdue closed result PR surfaces decision custody even without a settlement error', async t => {
+  const f = await continuationFixture(t);
+  await f.go();
+  f.launches.at(-1).status = 'blocked_needs_decision';
+  writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+  await f.go({ now: fixtureNow + DAY + 1,
+    fetchPr: async () => ({ ...f.pr, state: 'CLOSED', closedAt: new Date(fixtureNow).toISOString() }) });
+  const row = f.db.prepare('SELECT released_at,error,hold_json FROM finding_batches').get();
+  assert.equal(row.released_at, null);
+  assert.equal(row.error, null);
+  assert.equal(JSON.parse(row.hold_json).reason, 'batch-decision-custody-retained');
+});
+
+test('a failed outcomes stat retains custody on the initial read and the release recheck', async t => {
+  for (const duringProbe of [false, true]) await t.test(duringProbe ? 'recheck' : 'initial read', async t => {
+    const f = await publicationFixture(t);
+    rmSync(f.outputPath);
+    // A self-referential symlink reliably produces a non-ENOENT stat error.
+    const failStat = () => symlinkSync(f.outputPath, f.outputPath);
+    if (!duringProbe) failStat();
+    let duringProbeCreated = false;
+    await f.run({ now: fixtureNow + DAY + 1, readLaunches: (...args) => {
+      if (duringProbe && !duringProbeCreated) { failStat(); duringProbeCreated = true; }
+      return f.options.readLaunches(...args);
+    } });
+    assert.equal(duringProbeCreated, duringProbe);
+    assert.equal(f.db.prepare('SELECT released_at FROM finding_batches').get().released_at, null);
+    assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+  });
+});
+
+test('succeeded batch without outcomes spends only the open finding attempt', async t => {
+  const { db, rootDir, pass } = fixture(t);
+  pass(1, body.replace('## Verdict', body.slice(body.indexOf('- **Explain'), body.indexOf('## Verdict'))
+    .replace('src/result.mjs', 'src/another.mjs') + '## Verdict'));
+  db.prepare("UPDATE reviewed_prs SET pr_state='merged'").run();
+  const { claimFindingBatches, runFindingBatches } = await import('../src/findings-batch.mjs');
+  const [batch] = claimFindingBatches(db, '2026-01-02', { now: fixtureNow });
+  const launchId = 'fixture-succeeded';
+  db.prepare('UPDATE finding_batches SET launch_id=?,launched_at=?').run(launchId, new Date(fixtureNow).toISOString());
+  const [settled, open] = db.prepare('SELECT finding_id FROM finding_backlog ORDER BY finding_id').all();
+  db.prepare("UPDATE finding_backlog SET outcome='applied',reason='Fixture outcome',result_pr=81 WHERE finding_id=?").run(settled.finding_id);
+  db.prepare('UPDATE finding_backlog SET batch_attempts=2 WHERE finding_id=?').run(open.finding_id);
+  await runFindingBatches({ db, rootDir, env: { HQ_ROOT: rootDir }, resolutionOnly: true, now: fixtureNow,
+    logger: { warn() {} }, readLaunches: async ({ idempotencyKey }) => ({ ok: true,
+      rows: [publicLaunchRow({ launchId, key: idempotencyKey, ticketRef: `FINDINGS-${batch.batch_id}` })] }) });
+  const row = db.prepare('SELECT completed_at,released_at,release_reason,error FROM finding_batches').get();
+  assert.equal(row.completed_at, null);
+  assert.ok(row.released_at);
+  assert.ok(row.release_reason.includes(batch.batch_id));
+  assert.match(row.release_reason, /1 open finding/);
+  assert.deepEqual(db.prepare('SELECT outcome,batch_attempts,result_pr FROM finding_backlog ORDER BY finding_id').all(), [
+    { outcome: 'applied', batch_attempts: 0, result_pr: 81 },
+    { outcome: 'dropped', batch_attempts: 3, result_pr: null },
+  ]);
+  assert.equal(db.prepare('SELECT disposition FROM finding_batch_releases').get().disposition, 'exhausted');
 });

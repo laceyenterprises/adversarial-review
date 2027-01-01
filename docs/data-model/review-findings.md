@@ -542,9 +542,14 @@ let the collector find the launch or prove absence. Retrying a batch with an
 unchanged attribution problem spends finding attempts without fixing the cause.
 
 The collector automatically uses the same retry accounting when a marked result
-PR closes without merging or a succeeded launch chain leaves open findings
-without an outcomes artifact. It requires readable terminal custody and respects
-`publish.lock`. Release charges only open findings, with the usual third-attempt
+PR remains closed without merging or a succeeded launch chain leaves open
+findings without an outcomes artifact. It requires readable terminal custody
+and respects `publish.lock`. Only `ENOENT` proves the outcomes artifact absent.
+The batch directory stores `closed-pr-observation.json` with `prNumber`,
+`headSha`, `closedAt` and `observedAt` (milliseconds since epoch). A fresh PR
+read at least 60 seconds later must confirm the same close. An unresolved
+missing-CI close or reopen retains custody. Overdue unproven closed-PR custody
+and unreadable numbered PRs surface in `hold_json`. Release charges only open findings, with the usual third-attempt
 exhaustion. An open result PR awaiting settlement or an unreadable PR state
 retains custody.
 
@@ -796,7 +801,8 @@ require a positive PR number (the existing SQLite CHECK), a commit SHA and the
 `Finding-Batch: <batch-id>` body marker. The PR must be merged, or open with a
 matching head enrolled in `reviewed_prs` in an active review-pipeline state.
 An unattached open PR or stale-head attachment stays unresolved. A closed
-unmerged PR triggers the release check after marker validation.
+unmerged PR triggers the release check after marker validation, a persisted
+close observation and a fresh confirmation after the grace period.
 The collector reads body and merge state via `gh pr view` using the retrying
 GitHub transport. Marker lines accept surrounding whitespace, bold or HTML
 comments, while still requiring the exact batch ID. Normal review may rebase the batch PR;

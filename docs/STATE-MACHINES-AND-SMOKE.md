@@ -3,8 +3,11 @@
 ### Findings batch release
 
 A launched batch can release under the publication fence after the keyed
-launches are terminal and the marked result PR closes unmerged. A succeeded
-chain with no outcomes artifact can release its remaining open findings. The
+launches are terminal and a fresh read confirms the same marked, unmerged PR
+close at least 60 seconds after its first persisted observation. Missing-CI
+recovery reservations retain custody while the close or reopen is unresolved.
+A succeeded chain can release its remaining open findings only when the
+outcomes stat confirms the artifact is absent. The
 existing retry accounting preserves settled findings and exhausts the third
 attempt. Offline collector fixtures cover both transitions and custody holds.
 

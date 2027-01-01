@@ -3,16 +3,22 @@
 ## Summary
 
 A synthetic Codex JSONL tail ending with a reconnect-at-capacity error
-reproduced `reviewer-stalled` at both CLI-direct classification sites. The
-existing `hasTerminalProviderCapacitySignal` already recognizes that event.
-The proposal builds on the watchdog introduced in
+reproduced `reviewer-stalled` in `classifyReviewerFailure` in
+`src/adapters/reviewer-runtime/cli-direct/classification.mjs` and
+`reviewerSignalAwareFailureClass` in
+`src/adapters/reviewer-runtime/cli-direct/index.mjs`. The existing
+`hasTerminalProviderCapacitySignal` in `src/provider-capacity-signal.mjs`
+already recognizes that event.
+This builds on the watchdog introduced in
 [REVIEWSTALL-01](../../src/adapters/reviewer-runtime/changes/REVIEWSTALL-01.md).
 
 REVIEWSTALLCAP-02 implements the reclassification at both CLI-direct
 classification sites. Both read the terminal diagnostic in each captured
 stream, skipping trailing Node stack frames. A subprocess report that embeds
-both tails is split back into stdout and stderr before classification. Only
-typed JSON events establish JSONL mode for a stream. If stderr is absent, the
+both tails prefixes each captured line with its stream before classification.
+In an older report that starts with an unescaped stdout section, a later
+`stderr tail:` line cannot prove stderr provenance. Only typed JSON events
+establish JSONL mode for a stream. If stderr is absent, the
 classifiers use the available classification text. Quota markers specific to
 provider diagnostics require stderr or a structured stdout error. Terminal hard quota
 evidence uses the existing `quota-exhausted` hold, including when the
@@ -39,13 +45,15 @@ None.
 
 ## Verification
 
-- `node --test test/reviewer-stall.test.mjs` with a temporary capacity-tail
-  assertion reproduced the baseline failure. It expected `provider-overloaded`
-  and received `reviewer-stalled`.
-- `node --test test/watcher-cascade-resilience.test.mjs` passed with a temporary
-  synthetic settlement probe. One Codex overload left `review_attempts` at
-  zero and kept the backoff active. The selector chose Gemini and reported a
-  failure count of two.
+- `test/reviewer-stall.test.mjs` checks terminal diagnostics through both
+  classifiers, including captured streams carried across the child boundary.
+- `test/watcher-claim-loop.test.mjs` checks that the execution-failure threshold
+  keeps an overdue Gemini re-review away from an overloaded Codex target under
+  both max-wait and depth pressure. The original synthetic settlement probe
+  also observed zero normal attempts, active backoff and a failure count of two
+  after one overload. Any change to this threshold behavior needs to account
+  for the increment from `markPendingUpstream` and the selector's additional
+  `+ 1` on the same head and reviewer family.
 
 ## REVIEWSTALLCAP-03
 

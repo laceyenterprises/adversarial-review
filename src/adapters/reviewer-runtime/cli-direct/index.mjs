@@ -100,10 +100,10 @@ function reviewerSignalAwareFailureClass(err, classificationText, exitCode, deta
     return REVIEWER_GITHUB_BUDGET_DEFERRED;
   }
   const stdoutTail = tailText(err?.stdout || '');
-  const stderrTail = tailText(err?.stderr || '');
   if (exitCode === REVIEWER_STALLED_EXIT_CODE || err?.reviewerStalled || String(classificationText).includes('[reviewer-stalled]')) {
-    return classifyReviewerStall(stdoutTail, err?.stderr == null ? tailText(classificationText || '') : stderrTail);
+    return classifyReviewerStall(stdoutTail, err?.stderr ?? classificationText);
   }
+  const stderrTail = tailText(err?.stderr || '');
   const messageTail = tailText(err?.message || '');
   const quotaText = [stdoutTail, stderrTail, messageTail].filter(Boolean).join('\n');
   if (detectQuotaExhaustion(quotaText).isQuotaExhausted ||

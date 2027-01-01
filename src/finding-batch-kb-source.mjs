@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deployCheckoutFromReviewModule } from './deploy-checkout-path.mjs';
-import { execGhWithRetry } from './gh-cli.mjs';
+import { execGhWithRetry, isTransientGhError } from './gh-cli.mjs';
 
 const moduleRoot = fileURLToPath(new URL('../', import.meta.url));
 
@@ -140,7 +140,13 @@ export async function findingBatchKbSource({ policy, repo, sources, env, execFil
           selected.set(commit.sha.toLowerCase(), commit);
         }
       }
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || error?.name === 'AbortError') {
+        return { deferred: `source PR #${prNumber} reviewed ancestry read aborted` };
+      }
+      if (isTransientGhError(error) || error?.budgetDeferred || error?.authOutage) {
+        return { deferred: `source PR #${prNumber} reviewed ancestry read unavailable` };
+      }
       return { detail: `source PR #${prNumber} commits do not match the reviewed head`, recheck: true };
     }
     const reviewedCommits = [...selected.values()].filter(commit => !(commit.parents?.length > 1));

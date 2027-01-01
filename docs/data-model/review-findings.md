@@ -510,8 +510,12 @@ reads each source PR commit list through the last listed reviewed SHA. If
 GitHub caps the PR listing at 250 commits, a paginated comparison must extend
 the listed prefix through the current PR head when a reviewed SHA is absent.
 For each reviewed SHA still absent, the collector compares the PR's base SHA
-to that reviewed SHA. An unavailable, malformed or incomplete comparison
-keeps the batch held and eligible for recheck. Commit reads use
+to that reviewed SHA. This comparison assumes the current base still separates
+reviewed commits from base history. Retargeting a stacked PR after its original
+base was squash-merged can include commits from that original base. Those
+commits must also pass the trailer checks before attribution can proceed.
+Transient GitHub failures defer the read. A malformed, incomplete or missing
+comparison keeps the batch held and eligible for recheck. Commit reads use
 `gh api --paginate --jq`.
 Every non-merge commit in the reviewed range must name the same agent, and
 the checkout's `kb-repos.json` must permit that agent for the target.
@@ -546,11 +550,15 @@ unchanged attribution problem spends finding attempts without fixing the cause.
 The collector automatically uses the same retry accounting when a marked result
 PR remains closed without merging or a succeeded launch chain leaves open
 findings without an outcomes artifact. It requires readable terminal custody
-and respects `publish.lock`. Only `ENOENT` proves the outcomes artifact absent.
+and respects `publish.lock`. Only `ENOENT` proves the outcomes or publication
+intent artifact absent.
 The batch directory stores `closed-pr-observation.json` with `prNumber`,
 `headSha`, `closedAt` and `observedAt` (milliseconds since epoch). A fresh PR
 read at least 60 seconds later must confirm the same close. An unresolved
-missing-CI close or reopen retains custody. Overdue unproven closed-PR custody
+missing-CI close or reopen retains custody. A closed result PR with a missing
+batch marker records `batch-pr-evidence-mismatch`. A marked close with a
+missing or invalid head or close timestamp logs an evidence mismatch while
+retaining custody. Overdue unproven closed-PR custody
 and unreadable numbered PRs surface in `hold_json`. Release charges only open findings, with the usual third-attempt
 exhaustion. An open result PR awaiting settlement or an unreadable PR state
 retains custody.

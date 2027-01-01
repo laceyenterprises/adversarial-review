@@ -27,11 +27,11 @@ async function closeLiveHead() {
   return fetchHammerPr(repo, prNumber, { withChecks: false, read: async path => {
     // Keep metering, but use the exact credential environment of plain gh api.
     // This read is unconditional and cannot populate the hammer's ETag cache.
-    const { stdout } = await meteredExecFile(promisify(execFile), 'gh', ['api', path], {
+    const { stdout } = await meteredExecFile(promisify(execFile), 'gh', ['api', path, '-i'], {
       credentialEnv: {}, repoCredentialResolved: true,
       timeout: loadAwareTimeoutMs(30_000), killSignal: 'SIGKILL', maxBuffer: 10 * 1024 * 1024,
     });
-    return JSON.parse(stdout);
+    return JSON.parse(parseGhApiHttpEnvelope(stdout).bodyText);
   } });
 }
 

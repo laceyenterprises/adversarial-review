@@ -2962,7 +2962,7 @@ test('REBASETRAILER-01: a non-closer rebase of a closer commit refreshes the rev
   assert.ok(gateInputs.every((input) => input?.suppressed !== true), output);
 });
 
-function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOutcome = null, stalePriority = false, ageSpill = false, lateAccountHold = false, rereviewAge = null, primaryClaude = false, accountEvidence = 'ready', pooledAccountStale = null, quotaProbeFailure = false, lateLaunchMode = null, codexSpill = null } = {}) {
+function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOutcome = null, stalePriority = false, ageSpill = false, lateAccountHold = false, rereviewAge = null, primaryClaude = false, accountEvidence = 'ready', pooledAccountStale = null, quotaProbeFailure = false, lateLaunchMode = null, codexSpill = null, depthFallback = null } = {}) {
   const tmp = mkdtempSync(path.join(tmpdir(), 'watcher-depth-discovery-'));
   try {
     const loaderPath = path.join(tmp, 'loader.mjs');
@@ -3270,7 +3270,7 @@ function runDepthDiscoveryScenario({ burst = false, depthEngaged = true, drainOu
             ADVERSARIAL_AFH_REVIEWER_FALLBACK: 'true',
             AGENT_OS_CONFIG_PATH: configPath,
           } : {}),
-          ADVERSARIAL_REVIEW_REVIEWER_WORKER_CLASS_FALLBACK: codexSpill ? 'codex' : 'claude-code',
+          ADVERSARIAL_REVIEW_REVIEWER_WORKER_CLASS_FALLBACK: depthFallback ?? (codexSpill ? 'codex' : 'claude-code'),
           ADVERSARIAL_REVIEW_ADMISSION_SETTLEMENT_SPLIT: lateLaunchMode ? 'true' : 'false',
           // These scenarios pin depth/burst behavior independently of age.
           ADVERSARIAL_REVIEW_FIRST_PASS_REVIEW_MAX_WAIT_SECONDS: ageSpill ? '480' : '0',
@@ -3562,6 +3562,14 @@ test('Engaged depth cannot spill an overdue Gemini review back to overloaded Cod
   });
   assert.equal(summary.reviewerSpawns.some(entry => entry.subjectContext.prNumber === 101), false, output);
   assert.deepEqual(summary.depthDiagnostics.spillReservations ?? [], [], output);
+  assert.match(output, /review-wait-decision .*pr=101 .*reason=spill-target-exec-failure-threshold/);
+});
+
+test('Max-wait threshold refusal survives a depth pass without Codex in the fallback list', () => {
+  const { summary, output } = runDepthDiscoveryScenario({
+    codexSpill: 'overloaded', depthFallback: 'claude-code', depthEngaged: true, ageSpill: true, rereviewAge: 1200,
+  });
+  assert.equal(summary.reviewerSpawns.some(entry => entry.subjectContext.prNumber === 101), false, output);
   assert.match(output, /review-wait-decision .*pr=101 .*reason=spill-target-exec-failure-threshold/);
 });
 
@@ -5189,8 +5197,11 @@ for (const mode of ['dispatch', 'credential-hold', 'population-hold', 'bounce-ho
             assert.equal(globalThis.bounceWaitRecoveryHead, 'sha-happy-101');
             assert.equal(spawns().length, 0);
             assert.equal(receipt().state, 'pending');
-            assert.deepEqual(JSON.parse(receipt().wait_json), ${JSON.stringify(
-              bounceReason === 'marked-posted' ? null : { reason: bounceReason })});
+            if (${bounceReason === 'marked-posted'}) {
+              assert.equal(receipt().wait_json, null);
+            } else {
+              assert.deepEqual(JSON.parse(receipt().wait_json), ${JSON.stringify({ reason: bounceReason })});
+            }
           } else if (${JSON.stringify(['dispatch', 'credential-hold', 'overdue'].includes(mode))}) {
             assert.equal(spawns().length,1);
             assert.equal(receipt().state,'consumed');

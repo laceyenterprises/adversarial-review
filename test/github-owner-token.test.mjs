@@ -723,6 +723,8 @@ test('retrigger result failures page by class and retry failed alert delivery', 
   assert.equal(pages.length, 5);
   assert.equal(logs.length, 4);
 
+  const circularFailure = new AggregateError([], '');
+  circularFailure.errors.push(circularFailure);
   const failures = [
     ...[new Error(' \n\t '), new Error(''), null, undefined, {}, { message: null }, { code: Infinity },
       new AggregateError([null, { code: NaN }, new Error(' ')], '')]
@@ -731,6 +733,8 @@ test('retrigger result failures page by class and retry failed alert delivery', 
     [{ code: 503 }, '503'],
     [new AggregateError([new Error(' '), new Error(' connection \n refused '), { code: 'EPIPE' }]), 'connection refused'],
     [new AggregateError([null, { code: 'EPIPE' }]), 'EPIPE'],
+    [new AggregateError([new AggregateError([new Error('nested diagnostic')], '')], ''), 'nested diagnostic'],
+    [circularFailure, 'unknown error'],
     [new AggregateError([new Error('inner failure')], 'outer failure'), 'outer failure'],
     ['alert sink unavailable', 'alert sink unavailable'],
   ];

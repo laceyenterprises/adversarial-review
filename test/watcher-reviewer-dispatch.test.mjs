@@ -230,6 +230,25 @@ test('a warmed durable candidate is admitted using its rediscovered panel demand
   assert.deepEqual([geminiCapacity.requiredSeats, geminiCapacity.limit], [3, 2]);
 });
 
+for (const scenario of ['disabled pool', 'empty queue']) {
+  test(`preflight completion skips the drain-state read when there is a ${scenario}`, async () => {
+    const preflight = Promise.withResolvers();
+    const pool = { enabled: true, maxConcurrent: 1 };
+    const queue = [{ ...candidate(101), prepareForDispatch: () => preflight.promise }];
+    let reads = 0;
+    const drain = createReviewerDispatchDrain(options(queue, {
+      reviewerPoolConfig: pool,
+      readWatcherDrainState: () => { reads++; return { active: false }; },
+    }));
+    await drain('poll');
+    assert.equal(reads, 1);
+    if (scenario === 'disabled pool') pool.enabled = false;
+    preflight.resolve(scenario === 'empty queue' ? { refusal: 'durable-refill-ineligible' } : {});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reads, 1);
+  });
+}
+
 test('a refused durable preflight releases its slot before a synchronous admission wake', async () => {
   const reads = [];
   const queue = [101, 102].map(prNumber => createDurableReviewerCandidate({

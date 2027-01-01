@@ -1219,7 +1219,7 @@ async function releaseEndedFindingBatch({ db, batchId, hasOutcomes, env, rootDir
   if (chain.state === 'unreadable') return hold('batch-keyed-launch-probe-unreadable');
   if (unsettled && source && chain.state !== 'malformed' && probe.rows.every(row => matchesFindingBatchLaunch(batch, row))) {
     const publishers = probe.rows.filter(row => row.idempotency_key === findingBatchDispatchKey(batch, true));
-    const publishIntent = existsSync(join(dir, 'publish-intent.json'));
+    const publishIntent = artifactExists(join(dir, 'publish-intent.json'));
     if (publishIntent && !publishers.length && closedPr !== null) return hold('batch-publication-handoff-retained');
     let published = false;
     for (const publisher of publishers) {
@@ -1451,6 +1451,11 @@ export async function runFindingBatches({ db, rootDir, env = process.env, day = 
           if (String(pr?.state).toUpperCase() === 'CLOSED' && !pr.mergedAt) {
             closedPr = closedPrEvidence(batch, result.prNumber, pr);
             if (!closedPr) {
+              if (!hasBatchMarker(pr.body, batch.batch_id)) {
+                readingResultPr = false;
+                throw Error('batch-pr-evidence-mismatch');
+              }
+              logger.warn?.(`[findings-batch] ${batch.batch_id}: batch-result-pr-close-evidence-mismatch`);
               if (batchAgeMs(batch, now) > timeoutMs) setHold(batch, 'batch-result-pr-close-evidence-mismatch');
               return;
             }

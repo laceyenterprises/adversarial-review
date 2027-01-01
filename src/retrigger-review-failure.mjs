@@ -3,9 +3,20 @@ import { RETRIGGER_REVIEW_LABEL } from './follow-up-retrigger-review-label.mjs';
 import { redactPublicSafeText } from './adapters/comms/github-pr-comments/redaction.mjs';
 
 function alertFailureDetail(error) {
-  const code = error?.code;
-  return [error?.message, Number.isFinite(code) ? String(code) : code, error]
-    .find(value => typeof value === 'string' && value.trim());
+  const pending = [error];
+  const visited = new Set();
+  while (pending.length > 0) {
+    const cause = pending.pop();
+    if (visited.has(cause)) continue;
+    visited.add(cause);
+    const code = cause?.code;
+    const detail = [cause?.message, Number.isFinite(code) ? String(code) : code, cause]
+      .find(value => typeof value === 'string' && value.trim());
+    if (detail) return detail;
+    if (Array.isArray(cause?.errors)) {
+      for (let index = cause.errors.length - 1; index >= 0; index--) pending.push(cause.errors[index]);
+    }
+  }
 }
 
 export async function reportRetriggerReviewFailure({
@@ -34,13 +45,7 @@ export async function reportRetriggerReviewFailure({
       source: 'adversarial-watcher', severity: 'SEV2', dedupKey,
     }),
     onAlertFailure: error => {
-      let detail = alertFailureDetail(error);
-      if (!detail && Array.isArray(error?.errors)) {
-        for (const cause of error.errors) {
-          detail = alertFailureDetail(cause);
-          if (detail) break;
-        }
-      }
+      const detail = alertFailureDetail(error);
       pageFailure = redactPublicSafeText(detail?.trim() || '', 200).replace(/\s+/g, ' ') || 'unknown error';
     },
   });

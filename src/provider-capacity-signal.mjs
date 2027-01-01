@@ -54,12 +54,13 @@ export function readTerminalProviderDiagnostic(logText) {
   return null;
 }
 
-export function isProviderCapacityDiagnostic({ text, structured }) {
+export function isProviderCapacityDiagnostic(diagnostic) {
+  if (!diagnostic) return false;
+  const { text, structured = false } = diagnostic;
   return hasProviderCapacitySignal(text, { httpStatuses: [429, 503, 529], allowBare529: false })
     || (structured && /\b(?:at capacity|overloaded)\b/i.test(text));
 }
 
 export function hasTerminalProviderCapacitySignal(logText) {
-  const diagnostic = readTerminalProviderDiagnostic(logText);
-  return diagnostic !== null && isProviderCapacityDiagnostic(diagnostic);
+  return isProviderCapacityDiagnostic(readTerminalProviderDiagnostic(logText));
 }

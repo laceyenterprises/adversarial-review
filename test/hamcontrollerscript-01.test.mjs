@@ -474,6 +474,9 @@ for (const [label, primaryStatus, workerStatus, stderrOnly, rateLimitHeader] of 
   ['primary secondary rate limit in response headers', 403, null, false, 'retry-after: 60'],
   ['fallback success', 404, 200],
   ['fallback failure', 404, 404],
+  ['fallback credential refusal', 404, 403],
+  ['fallback rate limit in response headers', 404, 403, false, 'x-ratelimit-remaining: 0'],
+  ['fallback secondary rate limit in response headers', 404, 403, false, 'retry-after: 60'],
   ['fallback from multiline stderr', 404, 200, true],
 ]) {
   test(`close live-head route records ${label}`, async t => {
@@ -485,17 +488,25 @@ case "$GH_TOKEN $#" in
   'synthetic-hammer 3')
     echo hammer >> ${shellQuote(calls)}
     status=${primaryStatus}
-    ${stderrOnly ? "echo 'fixture gh diagnostic' >&2" : `printf 'HTTP/2 %s\\n' "$status"; ${rateLimitHeader ? `printf '%s\\n' ${shellQuote(rateLimitHeader)}; ` : ''}printf '\\n'`} ;;
-  'synthetic-worker 2')
+    ${stderrOnly ? "echo 'fixture gh diagnostic' >&2" : `printf 'HTTP/2 %s\\n' "$status"; ${rateLimitHeader && workerStatus === null ? `printf '%s\\n' ${shellQuote(rateLimitHeader)}; ` : ''}printf '\\n'`} ;;
+  'synthetic-worker 3')
+    [ "$3" = '-i' ] || exit 99
     echo worker >> ${shellQuote(calls)}
-    status=${workerStatus ?? 97} ;;
+    status=${workerStatus ?? 97}
+    printf 'HTTP/2 %s\\n' "$status"
+    ${rateLimitHeader ? `printf '%s\\n' ${shellQuote(rateLimitHeader)}` : ''}
+    printf '\\n' ;;
   *) exit 98 ;;
 esac
 if [ "$status" = 200 ]; then
   printf '{"head":{"sha":"%s"},"base":{"ref":"main"},"mergeable":true}\\n' "$FIXTURE_LIVE_HEAD"
   exit 0
 fi
-echo 'gh: Not Found (HTTP 404)' >&2
+if [ "$GH_TOKEN" = 'synthetic-worker' ]; then
+  printf 'gh: request refused (HTTP %s)\\n' "$status" >&2
+else
+  echo 'gh: Not Found (HTTP 404)' >&2
+fi
 exit 1
 `, { mode: 0o755 });
     const result = await f.close({

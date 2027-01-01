@@ -1,5 +1,13 @@
 # State machines and smoke verification (SMV v1)
 
+### Findings batch release
+
+A launched batch can release under the publication fence after the keyed
+launches are terminal and the marked result PR closes unmerged. A succeeded
+chain with no outcomes artifact can release its remaining open findings. The
+existing retry accounting preserves settled findings and exhausts the third
+attempt. Offline collector fixtures cover both transitions and custody holds.
+
 ### Required workflow dispatch
 
 A confirmed GitHub 403 records the credential role and redacted message and

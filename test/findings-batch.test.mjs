@@ -524,8 +524,10 @@ test('KB preparation verifies the full reviewed history for each source PR', asy
         return { stdout: '{"launchRequestId":"sample-preparation"}' };
       } });
     await run();
-    assert.deepEqual(reads.map(args => args.slice(0, 4)), [7, 8].map(number =>
-      ['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--paginate', '--jq']));
+    const expectedReads = [7, 8].map(number =>
+      ['api', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--paginate', '--jq']);
+    if (name === 'moved head') expectedReads.push(['api', `repos/${repo}/pulls/8`]);
+    assert.deepEqual(reads.map(args => args.slice(0, 4)), expectedReads);
     const batch = db.prepare('SELECT * FROM finding_batches').get();
     assert.equal(batch.batch_id, pristine.batch_id);
     if (!reason) {
@@ -622,6 +624,48 @@ test('KB attribution checks multiple reviewed heads beyond the PR commit listing
   assert.deepEqual(await run(), { agent: 'Sample-Writer' });
   commits[250].commit.message = 'Update docs\n\nKB-Source-Agent: different-writer';
   assert.deepEqual(await run(), { detail: 'KB-Source-Agent trailers disagree across source commits' });
+});
+
+test('KB attribution checks the ancestry of a force-pushed reviewed head', async t => {
+  const { findingBatchKbSource } = await import('../src/finding-batch-kb-source.mjs');
+  const [base, oldHead, ancestor, currentHead] = ['b', 'c', 'd', 'e'].map(digit => digit.repeat(40));
+  const commit = (sha, agent, parents = [base]) => ({ sha, parents, commit: {
+    message: agent ? `Update docs\n\nKB-Source-Agent: ${agent}` : 'Update docs',
+  } });
+  const listed = [commit(currentHead, 'sample-writer')];
+  const held = { detail: 'source PR #7 commits do not match the reviewed head', recheck: true };
+  const policy = { repos: new Set(['service']),
+    agents: new Map([['sample-writer', { agent: 'Sample-Writer', repos: new Set(['service']) }]]) };
+  for (const [name, ancestry, expected] of [
+    ['matching trailers', [commit(ancestor, 'sample-writer'), commit(oldHead, null, [ancestor, base])], { agent: 'Sample-Writer' }],
+    ['unreadable compare', null, held],
+    ['malformed compare', [commit(ancestor, 'sample-writer')], held],
+    ['incomplete compare', [commit(oldHead, 'sample-writer', [ancestor])], held],
+    ['missing trailer', [commit(ancestor, null), commit(oldHead, 'sample-writer', [ancestor])], {
+      missingCommits: [ancestor], detail: 'source PR #7 has a missing or conflicting KB-Source-Agent trailer',
+    }],
+    ['conflict with listed head', [commit(ancestor, 'other-writer'), commit(oldHead, 'other-writer', [ancestor])], {
+      detail: 'KB-Source-Agent trailers disagree across source commits',
+    }],
+    ['reviewed head still listed', listed, { agent: 'Sample-Writer' }],
+  ]) await t.test(name, async () => {
+    const moved = name !== 'reviewed head still listed';
+    const reads = [];
+    const actual = await findingBatchKbSource({ policy, repo: 'sample/service', logger: {},
+      sources: (moved ? [oldHead, currentHead] : [currentHead]).map(headSha => ({ prNumber: 7, headSha })),
+      execFileImpl: async (_, [, path]) => {
+        reads.push(path);
+        if (path.endsWith('/pulls/7')) return { stdout: JSON.stringify({ base: { sha: base }, head: listed[0] }) };
+        if (path.includes('/compare/')) {
+          if (!ancestry) throw Error('HTTP 404');
+          return { stdout: ancestry.map(commit => JSON.stringify({ ...commit, total: 2 })).join('\n') };
+        }
+        return { stdout: listed.map(commit => JSON.stringify(commit)).join('\n') };
+      } });
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(reads, ['repos/sample/service/pulls/7/commits?per_page=100', ...(moved
+      ? ['repos/sample/service/pulls/7', `repos/sample/service/compare/${base}...${oldHead}?per_page=100`] : [])]);
+  });
 });
 
 test('a verified KB batch retries a dispatcher attribution refusal under the original key', async t => {

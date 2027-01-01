@@ -506,11 +506,13 @@ A definite `hq dispatch` refusal enters existing retryable error accounting
 even if the keyed probe is unreadable.
 
 Before preparation for a declared knowledge-base repository, the collector
-reads each source PR commit list through its stored reviewed SHAs. Every
-reviewed SHA must appear in the list. Multiple reviewed heads on one PR use
-the range through the last of those SHAs in the list. If GitHub caps the PR
-listing at 250 commits, a paginated comparison must extend the listed prefix
-through the current PR head. Reads use `gh api --paginate --jq`.
+reads each source PR commit list through the last listed reviewed SHA. If
+GitHub caps the PR listing at 250 commits, a paginated comparison must extend
+the listed prefix through the current PR head when a reviewed SHA is absent.
+For each reviewed SHA still absent, the collector compares the PR's base SHA
+to that reviewed SHA. An unavailable, malformed or incomplete comparison
+keeps the batch held and eligible for recheck. Commit reads use
+`gh api --paginate --jq`.
 Every non-merge commit in the reviewed range must name the same agent, and
 the checkout's `kb-repos.json` must permit that agent for the target.
 The collector requires exactly one case-insensitive `KB-Source-Agent` key in

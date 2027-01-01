@@ -79,7 +79,7 @@ export function createReviewerDispatchDrain({
               logger.error?.(`[watcher] reviewer refill preflight handoff failed: ${error?.message || error}`);
             }
           }
-          if (readWatcherDrainState().active || !reviewerPoolConfig.enabled) return;
+          if (!reviewerPoolConfig.enabled || reviewerDispatchCandidates.length === 0 || readWatcherDrainState().active) return;
           // Fill the released slot without retrying failed snapshots until a drain.
           startPreparations(reviewerDispatchCandidates.filter(queued => awaitsPreparation(queued)
             && !failedPreparations.has(queued) && !queued.admissionBlocked?.()), reason);

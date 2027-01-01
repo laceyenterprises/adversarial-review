@@ -78,7 +78,7 @@ for (const tenureId of [undefined, null, '', 'ten_fixture']) {
 
 test('interactive opener is untenured without a launch row', async () => {
   const calls = [];
-  assert.equal(await readPrTenure({ repo, prNumber: 7, env: tenureEnabledEnv,
+  assert.equal(await readPrTenure({ repo, prNumber: '7', env: tenureEnabledEnv,
     readBuildIdentityImpl: async () => ({ ok: true, rows: [
       { launch_request_id: 'interactive.claude-code.7', worker_class: 'claude-code', signal_kind: 'pr_opened' },
     ] }),
@@ -102,6 +102,19 @@ for (const launchId of ['lrq_build', 'interactive.claude-code.8', 'interactive.c
     }), { message: 'tenure-build-launch-unavailable' });
   });
 }
+
+test('interactive opener matching does not coerce booleans or noncanonical PR strings', async () => {
+  for (const [prNumber, canonical] of [[true, 1], ['07', 7], [' 7 ', 7], ['7\n', 7]]) {
+    const launchId = `interactive.claude-code.${canonical}`;
+    await assert.rejects(readPrTenure({ repo, prNumber, env: tenureEnabledEnv,
+      readBuildIdentityImpl: async () => ({ ok: true, rows: [{ launch_request_id: launchId }] }),
+      readLaunchesImpl: async selector => {
+        assert.deepEqual(selector, { launch_request_ids: [launchId] });
+        return { ok: true, rows: [] };
+      },
+    }), { message: 'tenure-build-launch-unavailable' });
+  }
+});
 
 test('no confirmed opener still returns null without consulting launches', async () => {
   assert.equal(await readPrTenure({ repo, prNumber: 7, env: tenureEnabledEnv,

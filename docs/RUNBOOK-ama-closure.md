@@ -6353,8 +6353,11 @@ For an operator re-drive after restoring credential access or fixing the named
 stop, coordinate with the watcher owner to atomically remove only `prStop` from
 the validated retry record while its writer is quiescent. Preserve `heads` for
 launch deduplication and refund accounting. `live-head-worker-credential-404`
-names the worker credential used by the fallback live-head read. The daily
-unregistered-code registry alert remains available for code registration work.
+names the worker credential used by the fallback live-head read. Both live-head
+read routes inspect HTTP response headers. A 403 with `Retry-After` or an
+exhausted rate-limit header stays on the read-retry path and spends no credential
+stop attempt. The daily unregistered-code registry alert remains available for
+code registration work.
 
 For the hammer edit pre-check, a
 direct review connection refusal falls back to the closer's metered `gh api`

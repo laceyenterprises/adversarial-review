@@ -636,35 +636,58 @@ test('KB attribution checks the ancestry of a force-pushed reviewed head', async
   const held = { detail: 'source PR #7 commits do not match the reviewed head', recheck: true };
   const policy = { repos: new Set(['service']),
     agents: new Map([['sample-writer', { agent: 'Sample-Writer', repos: new Set(['service']) }]]) };
-  for (const [name, ancestry, expected] of [
+  for (const [name, ancestry, expected, { heads = [oldHead, currentHead], total = ancestry?.length } = {}] of [
     ['matching trailers', [commit(ancestor, 'sample-writer'), commit(oldHead, null, [ancestor, base])], { agent: 'Sample-Writer' }],
+    ['all reviewed heads absent', [commit(oldHead, 'sample-writer')], { agent: 'Sample-Writer' }, { heads: [oldHead] }],
     ['unreadable compare', null, held],
-    ['malformed compare', [commit(ancestor, 'sample-writer')], held],
-    ['incomplete compare', [commit(oldHead, 'sample-writer', [ancestor])], held],
+    ['wrong comparison tip', [commit(ancestor, 'sample-writer')], held],
+    ['invalid parent SHA', [commit(oldHead, 'sample-writer', ['invalid'])], held],
+    ['incomplete compare', [commit(oldHead, 'sample-writer', [ancestor])], held, { total: 2 }],
     ['missing trailer', [commit(ancestor, null), commit(oldHead, 'sample-writer', [ancestor])], {
       missingCommits: [ancestor], detail: 'source PR #7 has a missing or conflicting KB-Source-Agent trailer',
     }],
     ['conflict with listed head', [commit(ancestor, 'other-writer'), commit(oldHead, 'other-writer', [ancestor])], {
       detail: 'KB-Source-Agent trailers disagree across source commits',
     }],
-    ['reviewed head still listed', listed, { agent: 'Sample-Writer' }],
+    ['reviewed head still listed', listed, { agent: 'Sample-Writer' }, { heads: [currentHead] }],
   ]) await t.test(name, async () => {
-    const moved = name !== 'reviewed head still listed';
     const reads = [];
+    let compareArgs;
     const actual = await findingBatchKbSource({ policy, repo: 'sample/service', logger: {},
-      sources: (moved ? [oldHead, currentHead] : [currentHead]).map(headSha => ({ prNumber: 7, headSha })),
-      execFileImpl: async (_, [, path]) => {
+      sources: heads.map(headSha => ({ prNumber: 7, headSha })),
+      execFileImpl: async (_, [, path, ...args]) => {
         reads.push(path);
         if (path.endsWith('/pulls/7')) return { stdout: JSON.stringify({ base: { sha: base }, head: listed[0] }) };
         if (path.includes('/compare/')) {
+          compareArgs = args;
           if (!ancestry) throw Error('HTTP 404');
-          return { stdout: ancestry.map(commit => JSON.stringify({ ...commit, total: 2 })).join('\n') };
+          return { stdout: ancestry.map(commit => JSON.stringify({ ...commit, total })).join('\n') };
         }
-        return { stdout: listed.map(commit => JSON.stringify(commit)).join('\n') };
+        const current = heads.includes(currentHead) ? listed : [commit(currentHead, 'unrelated-writer')];
+        return { stdout: current.map(commit => JSON.stringify(commit)).join('\n') };
       } });
     assert.deepEqual(actual, expected);
+    const moved = heads.includes(oldHead);
     assert.deepEqual(reads, ['repos/sample/service/pulls/7/commits?per_page=100', ...(moved
       ? ['repos/sample/service/pulls/7', `repos/sample/service/compare/${base}...${oldHead}?per_page=100`] : [])]);
+    if (moved) assert.deepEqual(compareArgs, ['--paginate', '--jq',
+      '.total_commits as $total | .commits[] | {sha, parents: [.parents[].sha], commit: {message: .commit.message}} + {total: $total} | @json']);
+  });
+  for (const failure of ['outage', 'abort']) await t.test(failure, async () => {
+    const controller = new AbortController();
+    const call = findingBatchKbSource({ policy, repo: 'sample/service', logger: {}, signal: controller.signal,
+      sources: [{ prNumber: 7, headSha: oldHead }],
+      execFileImpl: async (_, [, path]) => {
+        if (path.endsWith('/pulls/7')) return { stdout: JSON.stringify({ base: { sha: base } }) };
+        if (path.includes('/compare/')) {
+          if (failure === 'abort') controller.abort();
+          throw Error('HTTP 503');
+        }
+        return { stdout: JSON.stringify(listed[0]) };
+      } });
+    assert.deepEqual(await call, {
+      deferred: `source PR #7 reviewed ancestry read ${failure === 'abort' ? 'aborted' : 'unavailable'}`,
+    });
   });
 });
 
@@ -3200,6 +3223,35 @@ test('FINDINGSCONTINUE-01 decision-blocked and canceled source handoffs are unch
     assert.equal(f.handoffs.length, 1);
     assert.equal(f.dispatches.length, 2);
   });
+});
+
+test('invalid closed result PR evidence is diagnosed before timeout and retains custody', async t => {
+  for (const invalid of [{ body: 'unrelated PR' }, { headRefOid: 'invalid' }, { closedAt: null }]) {
+    const f = await publicationFixture(t);
+    const warnings = [];
+    writeFileSync(f.outputPath, JSON.stringify({ ...f.result, prNumber: f.pr.number }));
+    await f.run({ logger: { warn: line => warnings.push(line) }, fetchPr: async () => ({
+      ...f.pr, state: 'CLOSED', closedAt: new Date(fixtureNow).toISOString(), ...invalid,
+    }) });
+    const row = f.db.prepare('SELECT error, released_at, completed_at FROM finding_batches').get();
+    assert.equal(row.released_at, null);
+    assert.equal(row.completed_at, null);
+    const mismatch = invalid.body ? 'batch-pr-evidence-mismatch' : 'batch-result-pr-close-evidence-mismatch';
+    assert.equal(row.error, invalid.body ? mismatch : null);
+    assert.ok(warnings.some(line => line.includes(mismatch)), warnings.join('\n'));
+  }
+});
+
+test('unreadable publication intent retains custody without a visible publisher', async t => {
+  const f = await publicationFixture(t);
+  rmSync(f.outputPath);
+  const intent = join(dirname(f.outputPath), 'publish-intent.json');
+  symlinkSync(intent, intent);
+  const warnings = [];
+  await f.run({ logger: { warn: line => warnings.push(line) } });
+  assert.equal(f.db.prepare('SELECT released_at FROM finding_batches').get().released_at, null);
+  assert.equal(f.db.prepare('SELECT batch_attempts FROM finding_backlog').get().batch_attempts, 0);
+  assert.ok(warnings.some(line => /release check failed: ELOOP.*publish-intent/.test(line)), warnings.join('\n'));
 });
 
 test('closed result PR releases once after a succeeded continuation and publisher', async t => {

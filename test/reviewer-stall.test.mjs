@@ -7,13 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isReviewerStall, reviewerStallOptions } from '../src/reviewer-stall.mjs';
 import { __test__ as harness } from '../src/reviewer-harness.mjs';
-import { spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
+import { formatCapturedFailureDetails, spawnCapturedProcessGroup } from '../src/process-group-spawn.mjs';
 import { classifyReviewerFailure } from '../src/adapters/reviewer-runtime/cli-direct/classification.mjs';
 import { reviewerSignalAwareFailureClass } from '../src/adapters/reviewer-runtime/cli-direct/index.mjs';
 import { REVIEWER_STALLED_EXIT_CODE } from '../src/reviewer-outcomes.mjs';
+import { isProviderCapacityDiagnostic, readTerminalProviderDiagnostic } from '../src/provider-capacity-signal.mjs';
+
+const stalled = '[reviewer-stalled] Command no output for 180000ms';
+const stallReport = (stdout, stderr) => `${stalled}\n${formatCapturedFailureDetails({ stdout, stderr, frameStreams: true })}`;
 
 test('both CLI-direct classifiers require terminal capacity evidence to reclassify a stall', () => {
-  const stalled = '[reviewer-stalled] Command no output for 180000ms';
   const refusal = JSON.stringify({
     type: 'error',
     message: 'Reconnecting... 1/5 (Selected model is at capacity. Please try a different model.)',
@@ -23,8 +26,8 @@ test('both CLI-direct classifiers require terminal capacity evidence to reclassi
   for (const [stdout, stderr, expected] of [
     [`{"type":"turn.started"}\n${refusal}\n`, '', 'provider-overloaded'],
     ['', 'Selected model is at capacity.\n', 'provider-overloaded'],
-    ['', `${stalled}\nstdout tail:\n${refusal}\n${frame}`, 'provider-overloaded'],
-    ['', `${stalled}\nstderr tail:\nSelected model is at capacity.\n${frame}\n${frame}`, 'provider-overloaded'],
+    ['', stallReport(`${refusal}\n${frame}`, ''), 'provider-overloaded'],
+    ['', stallReport('', `Selected model is at capacity.\n${frame}\n${frame}`), 'provider-overloaded'],
     ['', `Selected model is at capacity.\nprogress\n${frame}`, 'reviewer-stalled'],
     ['', `HTTP 429: quota exhausted.\n${frame}`, 'quota-exhausted'],
     [quota, 'HTTP 429: Too Many Requests', 'quota-exhausted'],
@@ -43,19 +46,22 @@ test('both CLI-direct classifiers require terminal capacity evidence to reclassi
 });
 
 test('both CLI-direct classifiers preserve stream boundaries in stall diagnostics', () => {
-  const stalled = '[reviewer-stalled] Command no output for 180000ms';
   const started = '{"type":"turn.started"}';
   const capacity = 'Selected model is at capacity.';
   const frame = '    at fixture (fixture.mjs:1:1)';
   for (const [stdout, stderr, expected] of [
-    ['', `${stalled}\nstdout tail:\n${started}\nstderr tail:\n${capacity}\n${frame}`, 'provider-overloaded'],
-    ['', `${stalled}\r\nstdout tail:\r\n${started}\r\nstderr tail:\r\nHTTP 429: quota exhausted.\r\n${frame}`, 'quota-exhausted'],
+    ['', stallReport(started, `${capacity}\n${frame}`), 'provider-overloaded'],
+    ['', stallReport(started, `HTTP 429: quota exhausted.\n${frame}`).replaceAll('\n', '\r\n'), 'quota-exhausted'],
     ['', `null\n{}\n[]\n${capacity}\n${frame}`, 'provider-overloaded'],
+    ['', stallReport('quoted example\nstderr tail:\nquota_exhausted', ''), 'reviewer-stalled'],
+    ['', `${stalled}\nstdout tail:\nquoted example\nstderr tail:\nquota_exhausted`, 'reviewer-stalled'],
+    ['', `${stalled}\nstderr tail:\nquota_exhausted\nstdout tail:\nprogress`, 'quota-exhausted'],
+    ['', 'diagnostics\nstdout tail:\nquota_exhausted', 'quota-exhausted'],
     ['quota_exhausted', '', 'reviewer-stalled'],
-    ['', `${stalled}\nstdout tail:\nquota_exhausted\nstderr tail:\nprogress`, 'reviewer-stalled'],
+    ['', stallReport('quota_exhausted', 'progress'), 'reviewer-stalled'],
     ['', 'quota_exhausted', 'quota-exhausted'],
     ['{"type":"error","code":"quota_exhausted"}', '', 'quota-exhausted'],
-    ['', `${stalled}\nstdout tail:\n{"type":"error","code":"quota_exhausted"}\nstderr tail:\nprogress`, 'quota-exhausted'],
+    ['', stallReport('{"type":"error","code":"quota_exhausted"}', 'progress'), 'quota-exhausted'],
     ['', `{"type":"error","message":"${capacity}"}\n${started}\n${capacity}`, 'reviewer-stalled'],
   ]) {
     const captured = { stdout, stderr };
@@ -63,6 +69,11 @@ test('both CLI-direct classifiers preserve stream boundaries in stall diagnostic
     assert.equal(reviewerSignalAwareFailureClass(captured, '', REVIEWER_STALLED_EXIT_CODE), expected, context);
     assert.equal(classifyReviewerFailure(stalled, null, null, captured), expected, context);
   }
+});
+
+test('missing provider diagnostics are safe to pass to the capacity predicate', () => {
+  assert.equal(isProviderCapacityDiagnostic(readTerminalProviderDiagnostic('')), false);
+  assert.equal(isProviderCapacityDiagnostic(), false);
 });
 
 test('REVIEWSTALL-01: stall classification accepts errors and raw log strings', () => {

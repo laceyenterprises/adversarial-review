@@ -54,12 +54,36 @@ function hasProviderOverloadedSignal(value) {
 }
 
 function classifyReviewerStall(stdout, stderr) {
-  // Across a child boundary both captured streams can arrive as labeled tails in stderr.
-  const [preamble, ...sections] = String(stderr ?? '').split(/^(stdout|stderr) tail:\r?\n/m);
+  // The child prefixes every captured line so text in stdout cannot open a stderr section.
+  const lines = String(stderr ?? '').split(/\r?\n/);
+  const report = lines.findIndex(line => /\[reviewer-stalled\] Command /.test(line));
+  const tails = { stdout: [], stderr: [] };
+  if (report >= 0) {
+    for (const line of lines.slice(report + 1)) {
+      const frame = /^(stdout|stderr) tail \| (.*)$/.exec(line);
+      if (!frame) break;
+      tails[frame[1]].push(frame[2]);
+    }
+    // Older reports have unescaped section headers. A stderr marker after the
+    // first stdout marker can be literal stdout, so it cannot establish provenance.
+    const legacy = /^(stdout|stderr) tail:$/.exec(lines[report + 1] || '');
+    if (legacy) {
+      const captured = lines.slice(report + 2);
+      const stdoutStart = legacy[1] === 'stderr' ? captured.indexOf('stdout tail:') : -1;
+      if (stdoutStart >= 0) {
+        tails.stderr = captured.slice(0, stdoutStart);
+        tails.stdout = captured.slice(stdoutStart + 1);
+      } else {
+        tails[legacy[1]] = captured;
+      }
+    }
+  }
   const streams = [{ name: 'stdout', text: stdout }];
-  if (sections.length === 0) streams.push({ name: 'stderr', text: preamble });
-  for (let index = 0; index < sections.length; index += 2) {
-    streams.push({ name: sections[index], text: sections[index + 1] });
+  if (tails.stdout.length || tails.stderr.length) {
+    streams.push({ name: 'stdout', text: tails.stdout.join('\n') },
+      { name: 'stderr', text: tails.stderr.join('\n') });
+  } else {
+    streams.push({ name: 'stderr', text: stderr });
   }
   const diagnostics = streams.flatMap(({ name, text }) => {
     const diagnostic = readTerminalProviderDiagnostic(text);

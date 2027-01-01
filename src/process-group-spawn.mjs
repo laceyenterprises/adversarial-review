@@ -50,12 +50,16 @@ function tailText(value, maxBytes = DEFAULT_FAILURE_TAIL_BYTES) {
   return `[truncated to last ${maxBytes} bytes]\n${result}`;
 }
 
-function formatCapturedFailureDetails({ stdout, stderr, maxBytes = DEFAULT_FAILURE_TAIL_BYTES } = {}) {
+function formatCapturedFailureDetails({ stdout, stderr, maxBytes = DEFAULT_FAILURE_TAIL_BYTES, frameStreams = false } = {}) {
   const sections = [];
   const stdoutTail = tailText(stdout, maxBytes).trim();
   const stderrTail = tailText(stderr, maxBytes).trim();
-  if (stdoutTail) sections.push(`stdout tail:\n${stdoutTail}`);
-  if (stderrTail) sections.push(`stderr tail:\n${stderrTail}`);
+  for (const [stream, text] of [['stdout', stdoutTail], ['stderr', stderrTail]]) {
+    if (!text) continue;
+    sections.push(frameStreams
+      ? text.split(/\r?\n/).map(line => `${stream} tail | ${line}`).join('\n')
+      : `${stream} tail:\n${text}`);
+  }
   return sections.join('\n');
 }
 
@@ -550,12 +554,13 @@ function spawnCapturedProcessGroup(command, args, options = {}) {
         resolve({ stdout, stderr, code, signal: closeSignal, ...(note && { abandoned: true }) });
         return;
       }
-      const details = formatCapturedFailureDetails({ stdout, stderr, maxBytes: failureTailBytes });
       const reason = timeoutReason || `failed with code ${code}${closeSignal ? ` signal ${closeSignal}` : ''}`;
       const reviewerStalled = Boolean(stallReviewer && (
         timeoutReason?.startsWith(PROGRESS_TIMEOUT_REASON_PREFIX)
         || timeoutReason?.startsWith(FIRST_OUTPUT_TIMEOUT_REASON_PREFIX)
       ));
+      const details = formatCapturedFailureDetails({ stdout, stderr, maxBytes: failureTailBytes,
+        frameStreams: reviewerStalled });
       const err = new Error(`${reviewerStalled ? '[reviewer-stalled] ' : ''}Command ${reason}${note ? ` (${note})` : ''}${details ? `\n${details}` : ''}`);
       err.reviewerStalled = reviewerStalled;
       err.code = timeoutReason === 'aborted' ? 'ABORT_ERR' : code;

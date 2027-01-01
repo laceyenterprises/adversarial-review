@@ -23,9 +23,10 @@ export function tenureReadRefusal(error) {
 }
 
 // Agent OS writes this identity for `hq pr sign` and `hq pr open --interactive-session`.
-export function isInteractivePrOpener(opener, prNumber) {
+function isInteractivePrOpener(opener, prNumber) {
   const launchId = opener?.launch_request_id;
-  const number = Number(prNumber);
+  const number = typeof prNumber === 'string' && /^[1-9][0-9]*$/.test(prNumber)
+    ? Number(prNumber) : prNumber;
   if (typeof launchId !== 'string' || !Number.isSafeInteger(number) || number < 1) return false;
   const [, harness] = launchId.split('.');
   return KNOWN_TAGS.includes(harness) && launchId === `interactive.${harness}.${number}`;

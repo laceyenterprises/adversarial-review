@@ -3955,7 +3955,10 @@ async function runReviewSubjectPhases(entry, ctx) {
         async reevaluateDepthSpill(waitPressure = null) {
           if (depthSpillReserved) return;
           const decision = await applyWorkerFallback(waitPressure || firstPassSpilloverController?.depthPressure?.(getDepthPassKind()) || null);
-          if (waitPressure || decision.fellBack || this.spillDecisionReason !== 'spill-target-excluded') {
+          const refusalReasons = ['spill-target-excluded', 'spill-target-exec-failure-threshold'];
+          if (refusalReasons.includes(decision.reason)) {
+            this.spillDecisionReason = decision.reason;
+          } else if (waitPressure || decision.fellBack || !refusalReasons.includes(this.spillDecisionReason)) {
             this.spillDecisionReason = decision.claudeAccountHoldReason || decision.reason;
           }
           this.syncDepthSpillRoute(waitPressure?.reason || 'queue-depth-pressure');

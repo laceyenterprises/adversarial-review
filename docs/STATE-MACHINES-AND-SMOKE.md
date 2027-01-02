@@ -2698,7 +2698,10 @@ A watchdog stall with terminal hard quota evidence settles the runtime record
 as `failed` and uses the existing quota hold. Other terminal provider capacity
 evidence settles the runtime record as `failed` and enters the existing overload
 backoff. A stall without either signal settles the runtime record as `cancelled`
-and releases the claim through the existing stall path.
+and releases the claim through the existing stall path. When a subprocess
+reports captured tails, classification uses the first stall command header
+followed by a recognized stream line. The offline reviewer stall tests cover
+earlier header mentions, structured quota evidence, and stdout provenance.
 
 Known dead ends below are proposals, all **enforcement=missing**. Existing retry,
 heartbeat, stall-page and attempt caps are conditional recovery, not universal

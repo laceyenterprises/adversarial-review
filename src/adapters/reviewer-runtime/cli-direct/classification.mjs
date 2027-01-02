@@ -54,19 +54,24 @@ function hasProviderOverloadedSignal(value) {
 }
 
 function classifyReviewerStall(stdout, stderr) {
+  const framedTail = /^(stdout|stderr) tail \| (.*)$/;
+  const legacyTail = /^(stdout|stderr) tail:$/;
   // The child prefixes every captured line so text in stdout cannot open a stderr section.
   const lines = String(stderr ?? '').split(/\r?\n/);
-  const report = lines.findIndex(line => /\[reviewer-stalled\] Command /.test(line));
+  const report = lines.findIndex((line, index) => {
+    const nextLine = lines[index + 1] ?? '';
+    return line.includes('[reviewer-stalled] Command ') && (framedTail.test(nextLine) || legacyTail.test(nextLine));
+  });
   const tails = { stdout: [], stderr: [] };
   if (report >= 0) {
     for (const line of lines.slice(report + 1)) {
-      const frame = /^(stdout|stderr) tail \| (.*)$/.exec(line);
+      const frame = framedTail.exec(line);
       if (!frame) break;
       tails[frame[1]].push(frame[2]);
     }
     // Older reports have unescaped section headers. A stderr marker after the
     // first stdout marker can be literal stdout, so it cannot establish provenance.
-    const legacy = /^(stdout|stderr) tail:$/.exec(lines[report + 1] || '');
+    const legacy = legacyTail.exec(lines[report + 1]);
     if (legacy) {
       const captured = lines.slice(report + 2);
       const stdoutStart = legacy[1] === 'stderr' ? captured.indexOf('stdout tail:') : -1;

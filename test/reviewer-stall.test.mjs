@@ -71,6 +71,25 @@ test('both CLI-direct classifiers preserve stream boundaries in stall diagnostic
   }
 });
 
+test('both CLI-direct classifiers skip stall header mentions without captured tails', () => {
+  const preamble = `${stalled}\nRetry diagnostic recorded`;
+  const reportPrefix = '[reviewer] AI review failed for owner/repo#1: ';
+  const quota = '{"type":"error","code":"quota_exhausted"}';
+  const stack = '    at fixture (fixture.mjs:1:1)';
+  for (const [report, expected] of [
+    [stallReport(`${quota}\n${stack}`, ''), 'quota-exhausted'],
+    [stallReport('quota_exhausted', ''), 'reviewer-stalled'],
+    [`${stalled}\nstdout tail:\n${quota}`, 'quota-exhausted'],
+  ]) {
+    const stderr = `${preamble}\n${reportPrefix}${report}`;
+    assert.equal(reviewerSignalAwareFailureClass({ stderr }, '', REVIEWER_STALLED_EXIT_CODE), expected, stderr);
+    assert.equal(classifyReviewerFailure(stderr, REVIEWER_STALLED_EXIT_CODE), expected, stderr);
+  }
+  const unframed = `${preamble}\nHTTP 429: quota exhausted.`;
+  assert.equal(reviewerSignalAwareFailureClass({ stderr: unframed }, '', REVIEWER_STALLED_EXIT_CODE), 'quota-exhausted');
+  assert.equal(classifyReviewerFailure(unframed, REVIEWER_STALLED_EXIT_CODE), 'quota-exhausted');
+});
+
 test('missing provider diagnostics are safe to pass to the capacity predicate', () => {
   assert.equal(isProviderCapacityDiagnostic(readTerminalProviderDiagnostic('')), false);
   assert.equal(isProviderCapacityDiagnostic(), false);
